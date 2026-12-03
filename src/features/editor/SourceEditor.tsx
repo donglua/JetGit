@@ -78,7 +78,7 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
   return (
     <div className="relative h-full min-h-0 bg-[#1E1F22]">
       {externalConflict && dirty && (
-        <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-3 border-b border-[#765F38] bg-[#403826] px-3 py-2 text-[13px] text-[#E3C48D]">
+        <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-3 border-b border-[#765F38] bg-[#403826] px-3 py-2 text-ui text-[#E3C48D]">
           File changed on disk
           <button className="rounded bg-[#5A513C] px-2 py-1" onClick={() => void load(true)}>Reload from Disk</button>
           <button className="rounded px-2 py-1 hover:bg-[#5A513C]" onClick={() => setExternalConflict(tab.id)}>Keep My Changes</button>

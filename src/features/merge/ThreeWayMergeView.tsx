@@ -117,11 +117,11 @@ export default function ThreeWayMergeView({ tab }: { tab: WorkbenchTab }) {
   if (!data || !mergeState) return <div className="flex h-full items-center justify-center gap-2 text-[#868A91]"><LoaderCircle size={16} className="animate-spin" />Loading conflict…</div>;
   const conflicts = data.regions.flatMap((region) => "conflict" in region ? [region.conflict] : []);
   return <div className="flex h-full min-h-0 flex-col bg-[#1E1F22]">
-    <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b border-[#393B40] bg-[#2B2D30] px-3 py-1.5 text-[13px]">
+    <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b border-[#393B40] bg-[#2B2D30] px-3 py-1.5 text-ui">
       <GitMerge size={15} className="text-[#F75464]" /><span className="max-w-56 truncate" title={tab.path}>{tab.path}</span><span className={`rounded px-1.5 py-0.5 text-[11px] ${remaining ? "bg-[#63363B] text-[#F7A3AC]" : "bg-[#355D3A] text-[#9CD6A5]"}`}>{remaining} unresolved</span>
       <div className="ml-auto flex gap-1"><button onClick={() => chooseAll("ours")} className="rounded px-2 py-1 hover:bg-[#35373B]">Accept Left (Ours)</button><button onClick={() => chooseAll("theirs")} className="rounded px-2 py-1 hover:bg-[#35373B]">Accept Right (Theirs)</button><button onClick={() => { setMergeState(createMergeState(data)); replaceCenter(acceptAllNonConflictingText(data), false); }} className="rounded px-2 py-1 hover:bg-[#35373B]">Apply Non-Conflicting</button><button disabled={saving || (remaining > 0 && !manualEdited)} onClick={() => void apply()} className="flex items-center gap-1 rounded bg-[#3574F0] px-3 py-1 text-white"><Check size={13} />Apply & Mark Resolved</button></div>
     </div>
-    {applyError && <div className="shrink-0 border-b border-[#5E383D] bg-[#38292C] px-3 py-2 text-[13px] text-[#F7A3AC]">{applyError}</div>}
+    {applyError && <div className="shrink-0 border-b border-[#5E383D] bg-[#38292C] px-3 py-2 text-ui text-[#F7A3AC]">{applyError}</div>}
     <div className="grid min-h-0 flex-1 grid-cols-3 gap-px bg-[#393B40]">
       {([["Ours", leftHost], ["Result", centerHost], ["Theirs", rightHost]] as const).map(([label, ref]) => <div key={label} className="flex min-h-0 min-w-0 flex-col bg-[#1E1F22]"><div className="flex h-7 shrink-0 items-center border-b border-[#393B40] px-2 text-xs text-[#868A91]"><Columns3 size={12} className="mr-1" />{label}</div><div ref={ref} className="min-h-0 flex-1 overflow-hidden select-text" /></div>)}
     </div>

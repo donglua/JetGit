@@ -125,7 +125,7 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
     } catch (reason) { setError(asAppError(reason).message); }
   };
   return <div className="flex h-full min-h-0 flex-col bg-[#1E1F22]">
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-[#393B40] bg-[#2B2D30] px-2 text-[13px]">
+    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-[#393B40] bg-[#2B2D30] px-2 text-ui">
       <span className="mr-2 truncate text-[#868A91]" title={tab.path}>{tab.path}{dirty ? " ●" : ""}</span>
       <button title="Side-by-Side" onClick={() => setMode("side")} className={`rounded p-1.5 ${mode === "side" ? "bg-[#2E436E] text-white" : "hover:bg-[#35373B]"}`}><Columns2 size={14} /></button>
       <button title="Unified" onClick={() => setMode("unified")} className={`rounded p-1.5 ${mode === "unified" ? "bg-[#2E436E] text-white" : "hover:bg-[#35373B]"}`}><Rows3 size={14} /></button>

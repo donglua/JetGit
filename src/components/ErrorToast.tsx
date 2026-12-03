@@ -13,14 +13,14 @@ export default function ErrorToast() {
         <div className="min-w-0 flex-1">
           <div className="text-[#F2B8BE] break-words">{errorToast.message}</div>
           {errorToast.stderr && (
-            <button className="mt-2 flex items-center gap-1 text-[13px] text-[#BCBEC4]" onClick={() => setExpanded(!expanded)}>
+            <button className="mt-2 flex items-center gap-1 text-ui text-[#BCBEC4]" onClick={() => setExpanded(!expanded)}>
               {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />} Git output
             </button>
           )}
         </div>
         <button onClick={clearError} aria-label="Dismiss error" className="text-[#868A91] hover:text-white"><X size={15} /></button>
       </div>
-      {expanded && errorToast.stderr && <pre className="max-h-56 overflow-auto border-t border-[#6E353A] p-3 text-[13px] whitespace-pre-wrap text-[#BCBEC4] select-text">{errorToast.stderr}</pre>}
+      {expanded && errorToast.stderr && <pre className="max-h-56 overflow-auto border-t border-[#6E353A] p-3 text-ui whitespace-pre-wrap text-[#BCBEC4] select-text">{errorToast.stderr}</pre>}
     </div>
   );
 }
