@@ -1,0 +1,81 @@
+use std::path::Path;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::error::AppResult;
+use crate::fs::file::TextFileContent;
+use crate::fs::tree::DirEntry;
+use crate::fs::watcher::RepoWatcher;
+
+#[derive(Default)]
+pub struct WatcherState(pub tokio::sync::Mutex<Option<RepoWatcher>>);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RepoChangedPayload {
+    fs_changed: bool,
+    git_changed: bool,
+    paths: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn list_directory(
+    repo_path: String,
+    rel_dir: String,
+    show_ignored: bool,
+) -> AppResult<Vec<DirEntry>> {
+    crate::fs::tree::list_directory(Path::new(&repo_path), &rel_dir, show_ignored).await
+}
+#[tauri::command]
+pub async fn create_entry(repo_path: String, rel_path: String, is_dir: bool) -> AppResult<()> {
+    crate::fs::tree::create_entry(Path::new(&repo_path), &rel_path, is_dir).await
+}
+#[tauri::command]
+pub async fn rename_entry(repo_path: String, old_rel: String, new_rel: String) -> AppResult<()> {
+    crate::fs::tree::rename_entry(Path::new(&repo_path), &old_rel, &new_rel).await
+}
+#[tauri::command]
+pub async fn delete_entry(repo_path: String, rel_path: String) -> AppResult<()> {
+    crate::fs::tree::delete_entry(Path::new(&repo_path), &rel_path).await
+}
+#[tauri::command]
+pub async fn reveal_in_finder(repo_path: String, rel_path: String) -> AppResult<()> {
+    crate::fs::tree::reveal_in_finder(Path::new(&repo_path), &rel_path).await
+}
+#[tauri::command]
+pub async fn read_text_file(repo_path: String, rel_path: String) -> AppResult<TextFileContent> {
+    crate::fs::file::read_text_file(Path::new(&repo_path), &rel_path).await
+}
+#[tauri::command]
+pub async fn write_text_file(
+    repo_path: String,
+    rel_path: String,
+    content: String,
+) -> AppResult<u64> {
+    crate::fs::file::write_text_file(Path::new(&repo_path), &rel_path, &content).await
+}
+#[tauri::command]
+pub async fn watch_repo(
+    app: AppHandle,
+    state: State<'_, WatcherState>,
+    repo_path: String,
+) -> AppResult<()> {
+    let mut slot = state.0.lock().await;
+    let watcher = RepoWatcher::watch(
+        Path::new(&repo_path),
+        move |fs_changed, git_changed, paths| {
+            let _ = app.emit(
+                "repo:changed",
+                RepoChangedPayload {
+                    fs_changed,
+                    git_changed,
+                    paths,
+                },
+            );
+        },
+    )
+    .await?;
+    *slot = Some(watcher);
+    Ok(())
+}

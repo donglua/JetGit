@@ -1,0 +1,243 @@
+import { create } from "zustand";
+import { api } from "../api/tauri";
+import {
+  asAppError, type AppErrorPayload, type BranchInfo, type CommitDetail,
+  type CommitLogItem, type CommitRequest, type FileDiff, type RepoStatus,
+} from "../types/ipc";
+import { toggleHunkSelection, toggleLineSelection, type FileSelectionState } from "../utils/diffSelection";
+import { currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
+
+interface GitState {
+  status: RepoStatus | null;
+  branches: BranchInfo[];
+  logItems: CommitLogItem[];
+  selectedCommit: CommitDetail | null;
+  selectionMap: Record<string, FileSelectionState>;
+  commitMessage: string;
+  amend: boolean;
+  recentMessages: string[];
+  busyAction: string | null;
+  errorToast: AppErrorPayload | null;
+  logLoading: boolean;
+  logHasMore: boolean;
+  logBranch: string | null;
+  logSearch: string;
+  refreshAll: (repoPath: string) => Promise<void>;
+  refreshStatus: (repoPath: string) => Promise<void>;
+  refreshBranches: (repoPath: string) => Promise<void>;
+  setSelection: (path: string, selection: FileSelectionState) => void;
+  toggleFile: (path: string) => void;
+  toggleFolder: (paths: string[], selected: boolean) => void;
+  toggleHunk: (path: string, diff: FileDiff, hunkId: number) => void;
+  toggleLine: (path: string, diff: FileDiff, lineIndex: number) => void;
+  setCommitMessage: (message: string) => void;
+  setAmend: (repoPath: string, amend: boolean) => Promise<void>;
+  commit: (repoPath: string, andPush?: boolean) => Promise<boolean>;
+  rollbackFile: (repoPath: string, path: string, isUntracked?: boolean) => Promise<void>;
+  checkoutBranch: (repoPath: string, name: string) => Promise<void>;
+  createBranch: (repoPath: string, name: string, startPoint?: string | null) => Promise<void>;
+  deleteBranch: (repoPath: string, name: string, force?: boolean) => Promise<void>;
+  mergeBranch: (repoPath: string, name: string) => Promise<void>;
+  sync: (repoPath: string, action: "fetch" | "pull" | "push") => Promise<void>;
+  abortOperation: (repoPath: string) => Promise<void>;
+  initRepo: (repoPath: string) => Promise<void>;
+  loadLog: (repoPath: string, reset?: boolean) => Promise<void>;
+  selectCommit: (repoPath: string, hash: string) => Promise<void>;
+  setLogFilter: (branch: string | null, search: string) => void;
+  clearError: () => void;
+}
+
+const fail = (error: unknown) => useGitStore.setState({ errorToast: asAppError(error), busyAction: null, logLoading: false });
+let statusRequest = 0;
+let branchesRequest = 0;
+let recentMessagesRequest = 0;
+let amendRequest = 0;
+let logRequest = 0;
+let commitDetailRequest = 0;
+
+export const useGitStore = create<GitState>((set, get) => ({
+  status: null, branches: [], logItems: [], selectedCommit: null, selectionMap: {},
+  commitMessage: "", amend: false, recentMessages: [], busyAction: null, errorToast: null,
+  logLoading: false, logHasMore: true, logBranch: null, logSearch: "",
+  refreshAll: async (repoPath) => {
+    await Promise.all([get().refreshStatus(repoPath), get().refreshBranches(repoPath), get().loadLog(repoPath, true)]);
+    const generation = currentRepoGeneration();
+    const request = ++recentMessagesRequest;
+    try {
+      const recentMessages = await api.getRecentCommitMessages(repoPath, 20);
+      if (isCurrentRepoRequest(repoPath, generation) && request === recentMessagesRequest) set({ recentMessages });
+    } catch { /* non-git/unborn */ }
+  },
+  refreshStatus: async (repoPath) => {
+    const generation = currentRepoGeneration();
+    const request = ++statusRequest;
+    try {
+      const status = await api.getStatus(repoPath);
+      if (!isCurrentRepoRequest(repoPath, generation) || request !== statusRequest) return;
+      const paths = [...status.changes, ...status.untracked, ...status.conflicts];
+      set((state) => {
+        const selectionMap = Object.fromEntries(paths.map((file) => [file.path, state.selectionMap[file.path] ?? { kind: "full" }]));
+        return { status, selectionMap, amend: status.isUnbornHead ? false : state.amend };
+      });
+    } catch (error) {
+      if (isCurrentRepoRequest(repoPath, generation) && request === statusRequest) fail(error);
+    }
+  },
+  refreshBranches: async (repoPath) => {
+    const generation = currentRepoGeneration();
+    const request = ++branchesRequest;
+    try {
+      const branches = await api.listBranches(repoPath);
+      if (isCurrentRepoRequest(repoPath, generation) && request === branchesRequest) set({ branches });
+    } catch {
+      if (isCurrentRepoRequest(repoPath, generation) && request === branchesRequest) set({ branches: [] });
+    }
+  },
+  setSelection: (path, selection) => set((state) => ({ selectionMap: { ...state.selectionMap, [path]: selection } })),
+  toggleFile: (path) => set((state) => ({
+    selectionMap: { ...state.selectionMap, [path]: state.selectionMap[path]?.kind === "full" ? { kind: "none" } : { kind: "full" } },
+  })),
+  toggleFolder: (paths, selected) => set((state) => ({
+    selectionMap: { ...state.selectionMap, ...Object.fromEntries(paths.map((path) => [path, { kind: selected ? "full" : "none" }])) },
+  })),
+  toggleHunk: (path, diff, hunkId) => set((state) => ({
+    selectionMap: { ...state.selectionMap, [path]: toggleHunkSelection(diff, state.selectionMap[path] ?? { kind: "full" }, hunkId) },
+  })),
+  toggleLine: (path, diff, lineIndex) => set((state) => ({
+    selectionMap: { ...state.selectionMap, [path]: toggleLineSelection(diff, state.selectionMap[path] ?? { kind: "full" }, lineIndex) },
+  })),
+  setCommitMessage: (commitMessage) => set({ commitMessage }),
+  setAmend: async (repoPath, amend) => {
+    const request = ++amendRequest;
+    const generation = currentRepoGeneration();
+    set({ amend });
+    if (amend) {
+      try {
+        const message = await api.getLastCommitMessage(repoPath);
+        if (request === amendRequest && isCurrentRepoRequest(repoPath, generation) && get().amend) {
+          set({ commitMessage: message });
+        }
+      } catch (error) {
+        if (request === amendRequest && isCurrentRepoRequest(repoPath, generation)) fail(error);
+      }
+    }
+  },
+  commit: async (repoPath, andPush = false) => {
+    const state = get();
+    if (!state.commitMessage.trim() || state.busyAction) return false;
+    const files = [...(state.status?.changes ?? []), ...(state.status?.untracked ?? []), ...(state.status?.conflicts ?? [])];
+    const submittedMessage = state.commitMessage;
+    const request: CommitRequest = {
+      message: submittedMessage, amend: state.amend,
+      selections: files.flatMap((file) => {
+        const selection = state.selectionMap[file.path] ?? { kind: "full" as const };
+        if (selection.kind === "none") return [];
+        return [{ path: file.path, oldPath: file.oldPath, mode: selection.kind === "full" ? "full" : { partial: { selectedLineIndices: selection.selectedLineIndices } } }];
+      }),
+    };
+    set({ busyAction: andPush ? "commit-push" : "commit" });
+    try {
+      const result = await api.executeCommit(repoPath, request, andPush);
+      set((current) => ({
+        commitMessage: current.commitMessage === submittedMessage ? "" : current.commitMessage,
+        amend: false, selectionMap: {}, busyAction: null,
+        ...(result.pushError ? { errorToast: { code: "PUSH_FAILED", message: `Commit succeeded, but push failed: ${result.pushError}` } } : {}),
+      }));
+      await get().refreshAll(repoPath);
+      return true;
+    } catch (error) { fail(error); return false; }
+  },
+  rollbackFile: async (repoPath, path, isUntracked = false) => {
+    if (get().busyAction) return;
+    set({ busyAction: `rollback:${path}` });
+    try { await api.rollbackFile(repoPath, path, isUntracked); await get().refreshStatus(repoPath); }
+    catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
+  checkoutBranch: async (repoPath, name) => {
+    if (get().busyAction) return;
+    set({ busyAction: `checkout:${name}` });
+    try { await api.checkoutBranch(repoPath, name); await get().refreshAll(repoPath); } catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
+  createBranch: async (repoPath, name, startPoint = null) => {
+    if (get().busyAction) return;
+    set({ busyAction: "create-branch" });
+    try { await api.createBranch(repoPath, name, startPoint, true); await get().refreshAll(repoPath); } catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
+  deleteBranch: async (repoPath, name, force = false) => {
+    if (get().busyAction) return;
+    set({ busyAction: `delete:${name}` });
+    try { await api.deleteBranch(repoPath, name, force); await get().refreshBranches(repoPath); } catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
+  mergeBranch: async (repoPath, name) => {
+    if (get().busyAction) return;
+    set({ busyAction: `merge:${name}` });
+    try { await api.mergeBranch(repoPath, name); await get().refreshAll(repoPath); } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    finally { set({ busyAction: null }); }
+  },
+  sync: async (repoPath, action) => {
+    if (get().busyAction) return;
+    set({ busyAction: action });
+    try {
+      if (action === "push") {
+        const status = get().status;
+        const setUpstream = Boolean(status && !status.upstream && !status.isDetached && !status.isUnbornHead);
+        await api.push(repoPath, setUpstream);
+      } else {
+        await api[action](repoPath);
+      }
+      await get().refreshAll(repoPath);
+    } catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
+  abortOperation: async (repoPath) => {
+    if (get().busyAction) return;
+    set({ busyAction: "abort" });
+    try { await api.abortOperation(repoPath); await get().refreshAll(repoPath); } catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
+  initRepo: async (repoPath) => {
+    if (get().busyAction) return;
+    set({ busyAction: "init" });
+    try { await api.initRepo(repoPath); await get().refreshAll(repoPath); } catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
+  loadLog: async (repoPath, reset = false) => {
+    if (get().logLoading && !reset) return;
+    const request = ++logRequest;
+    const generation = currentRepoGeneration();
+    const branch = get().logBranch;
+    const search = get().logSearch || null;
+    const skip = reset ? 0 : get().logItems.length;
+    set({ logLoading: true, ...(reset ? { logItems: [], selectedCommit: null } : {}) });
+    try {
+      const items = await api.getLogPage(repoPath, branch, search, skip, 100);
+      if (request !== logRequest || !isCurrentRepoRequest(repoPath, generation)) return;
+      set((state) => ({ logItems: reset ? items : [...state.logItems, ...items], logHasMore: items.length === 100, logLoading: false }));
+    } catch (error) {
+      if (request !== logRequest || !isCurrentRepoRequest(repoPath, generation)) return;
+      const status = get().status;
+      set((state) => ({
+        logItems: reset ? [] : state.logItems,
+        logHasMore: false,
+        logLoading: false,
+        ...(status?.isGitRepo && !status.isUnbornHead ? { errorToast: asAppError(error) } : {}),
+      }));
+    }
+  },
+  selectCommit: async (repoPath, hash) => {
+    const request = ++commitDetailRequest;
+    const generation = currentRepoGeneration();
+    try {
+      const selectedCommit = await api.getCommitDetail(repoPath, hash);
+      if (request === commitDetailRequest && isCurrentRepoRequest(repoPath, generation)) set({ selectedCommit });
+    } catch (error) {
+      if (request === commitDetailRequest && isCurrentRepoRequest(repoPath, generation)) fail(error);
+    }
+  },
+  setLogFilter: (logBranch, logSearch) => set({ logBranch, logSearch }),
+  clearError: () => set({ errorToast: null }),
+}));

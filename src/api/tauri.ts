@@ -1,0 +1,72 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  BranchInfo, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
+  DirEntry, FileDiff, MergeConflictData, RepoChangedEvent, RepoStatus,
+  SyncResult, TextFileContent,
+} from "../types/ipc";
+
+export const api = {
+  getStatus: (repoPath: string) => invoke<RepoStatus>("get_status", { repoPath }),
+  initRepo: (repoPath: string) => invoke<void>("init_repo", { repoPath }),
+  listDirectory: (repoPath: string, relDir = "", showIgnored = false) =>
+    invoke<DirEntry[]>("list_directory", { repoPath, relDir, showIgnored }),
+  createEntry: (repoPath: string, relPath: string, isDir: boolean) =>
+    invoke<void>("create_entry", { repoPath, relPath, isDir }),
+  renameEntry: (repoPath: string, oldRel: string, newRel: string) =>
+    invoke<void>("rename_entry", { repoPath, oldRel, newRel }),
+  deleteEntry: (repoPath: string, relPath: string) =>
+    invoke<void>("delete_entry", { repoPath, relPath }),
+  revealInFinder: (repoPath: string, relPath: string) =>
+    invoke<void>("reveal_in_finder", { repoPath, relPath }),
+  readTextFile: (repoPath: string, relPath: string) =>
+    invoke<TextFileContent>("read_text_file", { repoPath, relPath }),
+  writeTextFile: (repoPath: string, relPath: string, content: string) =>
+    invoke<number>("write_text_file", { repoPath, relPath, content }),
+  watchRepo: (repoPath: string) => invoke<void>("watch_repo", { repoPath }),
+
+  getWorkingDiff: (repoPath: string, path: string, oldPath?: string | null) =>
+    invoke<FileDiff>("get_working_diff", { repoPath, path, oldPath: oldPath ?? null }),
+  getCommitDiff: (repoPath: string, commitHash: string, path: string, oldPath?: string | null) =>
+    invoke<FileDiff>("get_commit_diff", { repoPath, commitHash, path, oldPath: oldPath ?? null }),
+  rollbackFile: (repoPath: string, path: string, isUntracked = false) =>
+    invoke<void>("rollback_file", { repoPath, path, isUntracked }),
+  rollbackHunk: (repoPath: string, path: string, hunkId: number) =>
+    invoke<string>("rollback_hunk", { repoPath, path, hunkId }),
+  executeCommit: (repoPath: string, request: CommitRequest, commitAndPush = false) =>
+    invoke<CommitResult>("execute_commit", { repoPath, request, commitAndPush }),
+  getLastCommitMessage: (repoPath: string) =>
+    invoke<string>("get_last_commit_message", { repoPath }),
+
+  listBranches: (repoPath: string) => invoke<BranchInfo[]>("list_branches", { repoPath }),
+  checkoutBranch: (repoPath: string, name: string) =>
+    invoke<void>("checkout_branch", { repoPath, name }),
+  createBranch: (repoPath: string, name: string, startPoint?: string | null, checkout = true) =>
+    invoke<void>("create_branch", { repoPath, name, startPoint: startPoint ?? null, checkout }),
+  deleteBranch: (repoPath: string, name: string, force = false) =>
+    invoke<void>("delete_branch", { repoPath, name, force }),
+  mergeBranch: (repoPath: string, name: string) =>
+    invoke<SyncResult>("merge_branch", { repoPath, name }),
+  abortOperation: (repoPath: string) => invoke<void>("abort_operation", { repoPath }),
+  fetch: (repoPath: string) => invoke<SyncResult>("git_fetch", { repoPath }),
+  pull: (repoPath: string, rebase = false) => invoke<SyncResult>("git_pull", { repoPath, rebase }),
+  push: (repoPath: string, setUpstream = false) =>
+    invoke<SyncResult>("git_push", { repoPath, setUpstream }),
+
+  getLogPage: (repoPath: string, branchFilter: string | null, search: string | null, skip: number, limit = 100) =>
+    invoke<CommitLogItem[]>("get_log_page", { repoPath, branchFilter, search, skip, limit }),
+  getCommitDetail: (repoPath: string, hash: string) =>
+    invoke<CommitDetail>("get_commit_detail", { repoPath, hash }),
+  getRecentCommitMessages: (repoPath: string, limit = 20) =>
+    invoke<string[]>("get_recent_commit_messages", { repoPath, limit }),
+  getMergeConflict: (repoPath: string, path: string) =>
+    invoke<MergeConflictData>("get_merge_conflict", { repoPath, path }),
+  applyMergeResolution: (repoPath: string, path: string, resolvedContent: string) =>
+    invoke<void>("apply_merge_resolution", { repoPath, path, resolvedContent }),
+  addToGitignore: (repoPath: string, pattern: string) =>
+    invoke<void>("add_to_gitignore", { repoPath, pattern }),
+};
+
+export function onRepoChanged(callback: (event: RepoChangedEvent) => void): Promise<UnlistenFn> {
+  return listen<RepoChangedEvent>("repo:changed", (event) => callback(event.payload));
+}

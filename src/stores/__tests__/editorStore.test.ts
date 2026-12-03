@@ -1,0 +1,126 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../../api/tauri";
+import { resetSaveQueuesForTests, useEditorStore } from "../editorStore";
+import { useWorkspaceStore } from "../workspaceStore";
+
+vi.mock("../../api/tauri", () => ({
+  api: {
+    writeTextFile: vi.fn(),
+  },
+}));
+
+vi.mock("../gitStore", () => ({
+  useGitStore: {
+    getState: () => ({ refreshStatus: vi.fn().mockResolvedValue(undefined) }),
+    setState: vi.fn(),
+  },
+}));
+
+const mockedWrite = vi.mocked(api.writeTextFile);
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+function resetStores() {
+  vi.unstubAllGlobals();
+  resetSaveQueuesForTests();
+  useWorkspaceStore.setState({ activeRepo: "/repo-a" });
+  useEditorStore.setState({
+    tabs: [], activeTabId: null, previewTabId: null,
+    dirtyContent: {}, externalConflictMtime: {},
+  });
+  mockedWrite.mockReset();
+}
+
+describe("editorStore save isolation and versioning", () => {
+  beforeEach(resetStores);
+
+  it("saves to the repository captured by the tab after switching repositories", async () => {
+    mockedWrite.mockResolvedValue(100);
+    useEditorStore.getState().openSource("foo.txt");
+    const id = useEditorStore.getState().activeTabId!;
+    useEditorStore.getState().setDirtyContent(id, "from A");
+    useWorkspaceStore.setState({ activeRepo: "/repo-b" });
+
+    expect(await useEditorStore.getState().saveActiveTab()).toBe(true);
+    expect(mockedWrite).toHaveBeenCalledWith("/repo-a", "foo.txt", "from A");
+  });
+
+  it("keeps newer edits dirty when an older save completes", async () => {
+    const write = deferred<number>();
+    mockedWrite.mockReturnValue(write.promise);
+    useEditorStore.getState().openSource("foo.txt");
+    const id = useEditorStore.getState().activeTabId!;
+    useEditorStore.getState().setDirtyContent(id, "old");
+    const saving = useEditorStore.getState().saveActiveTab();
+    useEditorStore.getState().setDirtyContent(id, "new");
+
+    write.resolve(100);
+    expect(await saving).toBe(true);
+    expect(useEditorStore.getState().dirtyContent[id]).toBe("new");
+  });
+
+  it("serializes saves for the same tab", async () => {
+    const first = deferred<number>();
+    const second = deferred<number>();
+    mockedWrite.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    useEditorStore.getState().openSource("foo.txt");
+    const id = useEditorStore.getState().activeTabId!;
+    useEditorStore.getState().setDirtyContent(id, "old");
+    const firstSave = useEditorStore.getState().saveActiveTab();
+    useEditorStore.getState().setDirtyContent(id, "new");
+    const secondSave = useEditorStore.getState().saveActiveTab();
+
+    expect(mockedWrite).toHaveBeenCalledTimes(1);
+    first.resolve(100);
+    await vi.waitUntil(() => mockedWrite.mock.calls.length === 2);
+    expect(mockedWrite).toHaveBeenLastCalledWith("/repo-a", "foo.txt", "new");
+    second.resolve(101);
+    expect(await Promise.all([firstSave, secondSave])).toEqual([true, true]);
+    expect(useEditorStore.getState().dirtyContent[id]).toBeUndefined();
+  });
+
+  it("reports save failure without clearing dirty content", async () => {
+    mockedWrite.mockRejectedValue(new Error("read-only"));
+    useEditorStore.getState().openSource("foo.txt");
+    const id = useEditorStore.getState().activeTabId!;
+    useEditorStore.getState().setDirtyContent(id, "unsaved");
+
+    expect(await useEditorStore.getState().saveActiveTab()).toBe(false);
+    expect(useEditorStore.getState().dirtyContent[id]).toBe("unsaved");
+  });
+});
+
+describe("editorStore unsaved preview and close protection", () => {
+  beforeEach(resetStores);
+
+  it("keeps a dirty preview and its buffer when another preview opens", () => {
+    useEditorStore.getState().openSource("a.txt", true);
+    const first = useEditorStore.getState().activeTabId!;
+    useEditorStore.getState().setDirtyContent(first, "draft");
+    useEditorStore.getState().openSource("b.txt", true);
+
+    expect(useEditorStore.getState().dirtyContent[first]).toBe("draft");
+    expect(useEditorStore.getState().tabs.some((tab) => tab.id === first)).toBe(true);
+    expect(useEditorStore.getState().previewTabId).not.toBe(first);
+  });
+
+  it("requires confirmation before closing a dirty tab", () => {
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    vi.stubGlobal("window", { confirm });
+    useEditorStore.getState().openSource("a.txt");
+    const id = useEditorStore.getState().activeTabId!;
+    useEditorStore.getState().setDirtyContent(id, "draft");
+
+    useEditorStore.getState().closeTab(id);
+    expect(useEditorStore.getState().tabs).toHaveLength(1);
+    useEditorStore.getState().closeTab(id);
+    expect(useEditorStore.getState().tabs).toHaveLength(0);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    vi.unstubAllGlobals();
+  });
+});

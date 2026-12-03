@@ -1,0 +1,100 @@
+import { create } from "zustand";
+import { api } from "../api/tauri";
+import { asAppError, type DirEntry } from "../types/ipc";
+import { useGitStore } from "./gitStore";
+import { activateRepo, currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
+
+export type SidebarMode = "project" | "commit";
+interface WorkspaceState {
+  activeRepo: string | null;
+  recentRepos: string[];
+  directoryChildren: Record<string, DirEntry[]>;
+  expandedDirs: string[];
+  showIgnored: boolean;
+  sidebarMode: SidebarMode;
+  sidebarVisible: boolean;
+  logVisible: boolean;
+  openRepo: (path: string) => Promise<void>;
+  loadDirectory: (relDir?: string) => Promise<void>;
+  toggleDirectory: (relDir: string) => Promise<void>;
+  setShowIgnored: (show: boolean) => void;
+  setSidebarMode: (mode: SidebarMode) => void;
+  toggleSidebar: (mode: SidebarMode) => void;
+  toggleLog: () => void;
+}
+
+const readRecent = () => {
+  try { return JSON.parse(localStorage.getItem("jetgit.recentRepos") ?? "[]") as string[]; }
+  catch { return []; }
+};
+const initialRecent = typeof localStorage === "undefined" ? [] : readRecent();
+const initialActive = typeof localStorage === "undefined" ? null : localStorage.getItem("jetgit.activeRepo");
+const directoryRequests = new Map<string, number>();
+
+export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
+  activeRepo: initialActive,
+  recentRepos: initialRecent,
+  directoryChildren: {},
+  expandedDirs: [],
+  showIgnored: false,
+  sidebarMode: "project",
+  sidebarVisible: true,
+  logVisible: false,
+  openRepo: async (path) => {
+    const switched = get().activeRepo !== path;
+    const generation = activateRepo(path);
+    const recentRepos = [path, ...get().recentRepos.filter((repo) => repo !== path)].slice(0, 10);
+    localStorage.setItem("jetgit.activeRepo", path);
+    localStorage.setItem("jetgit.recentRepos", JSON.stringify(recentRepos));
+    set({ activeRepo: path, recentRepos, directoryChildren: {}, expandedDirs: [] });
+    if (switched) {
+      useGitStore.setState({
+        status: null, branches: [], logItems: [], selectedCommit: null, selectionMap: {},
+        commitMessage: "", amend: false, recentMessages: [], busyAction: null, errorToast: null,
+        logLoading: false, logHasMore: true, logBranch: null, logSearch: "",
+      });
+    }
+    try {
+      await api.watchRepo(path);
+      if (!isCurrentRepoRequest(path, generation)) return;
+      await Promise.all([get().loadDirectory(""), useGitStore.getState().refreshAll(path)]);
+    } catch (error) {
+      if (isCurrentRepoRequest(path, generation)) useGitStore.setState({ errorToast: asAppError(error) });
+    }
+  },
+  loadDirectory: async (relDir = "") => {
+    const repo = get().activeRepo;
+    if (!repo) return;
+    const generation = currentRepoGeneration();
+    const showIgnored = get().showIgnored;
+    const key = `${relDir}\0${showIgnored}`;
+    const request = (directoryRequests.get(key) ?? 0) + 1;
+    directoryRequests.set(key, request);
+    try {
+      const children = await api.listDirectory(repo, relDir, showIgnored);
+      if (!isCurrentRepoRequest(repo, generation) || directoryRequests.get(key) !== request) return;
+      set((state) => ({ directoryChildren: { ...state.directoryChildren, [relDir]: children } }));
+    } catch (error) {
+      if (isCurrentRepoRequest(repo, generation) && directoryRequests.get(key) === request) {
+        useGitStore.setState({ errorToast: asAppError(error) });
+      }
+    }
+  },
+  toggleDirectory: async (relDir) => {
+    const expanded = get().expandedDirs.includes(relDir);
+    set((state) => ({ expandedDirs: expanded
+      ? state.expandedDirs.filter((path) => path !== relDir && !path.startsWith(`${relDir}/`))
+      : [...state.expandedDirs, relDir] }));
+    if (!expanded && !get().directoryChildren[relDir]) await get().loadDirectory(relDir);
+  },
+  setShowIgnored: (showIgnored) => {
+    set({ showIgnored, directoryChildren: {}, expandedDirs: [] });
+    void get().loadDirectory("");
+  },
+  setSidebarMode: (sidebarMode) => set({ sidebarMode, sidebarVisible: true }),
+  toggleSidebar: (mode) => set((state) => ({
+    sidebarMode: mode,
+    sidebarVisible: state.sidebarMode === mode ? !state.sidebarVisible : true,
+  })),
+  toggleLog: () => set((state) => ({ logVisible: !state.logVisible })),
+}));
