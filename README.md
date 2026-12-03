@@ -1,0 +1,106 @@
+# JetGit
+
+[中文](README.md) | [English](README.en.md)
+
+JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Rust 构建。应用复刻了 IntelliJ IDEA 的日常代码浏览、轻量编辑与 Git 提交、Diff、历史查看及三方合并体验，无需启动 JVM、Gradle 或重型项目索引。
+
+## 核心能力
+
+### 项目目录树与代码编辑
+
+- **按需加载目录树**：支持打开任意本地目录与切换最近仓库，支持切换显示 `.gitignore` 忽略文件。
+- **文件管理操作**：支持新建文件与目录、重命名、删除及在 Finder 中定位。
+- **多标签代码编辑器**：基于 CodeMirror 6 与 Darcula 深色主题，提供预览标签与固定标签、行号、括号匹配、查找替换（`Cmd+F`）以及外部文件变更检测与冲突提示。
+- **按需加载语法高亮**：支持 Kotlin、Java、Dart、Swift、Rust、TypeScript、JavaScript、Python、Shell、Groovy / Gradle、XML、JSON、YAML、HTML、CSS 与 Markdown。
+
+### 免手动暂存的提交工作流
+
+- **目录分组变更树**：将「Changes」与「Unversioned Files」按目录层级展示并折叠中间路径，支持目录与文件的三态勾选，以及回滚、加入 `.gitignore`、删除未跟踪文件等右键操作。
+- **文件 / Hunk / 行级局部提交**：通过确定性内容合成与隔离的临时 `GIT_INDEX_FILE` 执行提交，无需手动 `git add`，未勾选的工作区修改保持原样。
+- **完整提交流程**：支持 Amend（勾选后自动回填上一条提交信息）、最近提交信息历史复用、Commit 与 Commit and Push，并保留仓库原有的 Git Hooks 校验。
+
+### 可编辑 Diff 视图
+
+- **双模式切换**：支持 Side-by-Side 与 Unified 视图，支持上一处 / 下一处变更跳转。
+- **工作区实时编辑**：右侧工作区窗格可直接修改并保存，保存后自动重算 Hunk 并保留未变动 Hunk 的勾选状态。
+- **行内局部操作**：在工作区 Diff 行槽中支持按 Hunk 或按行勾选提交，以及单 Hunk 一键回滚。
+- **非文本文件处理**：大于 5 MB 或包含二进制数据的文件展示轻量信息卡片；PNG、JPG、JPEG、GIF、WebP 与 SVG 图片提供对比预览。
+
+### 分支管理与远程同步
+
+- **分支弹窗**：支持按名称过滤本地与远程分支，执行切换、新建、删除与合并操作。
+- **远程同步**：工具栏提供 Fetch、Pull、Push 操作及当前分支的 Ahead / Behind 计数展示。
+- **仓库状态处理**：处于 Merge、Rebase 或 Cherry-Pick 状态时，顶部栏显示状态标识与中止入口；非 Git 目录支持一键执行 `git init`。
+
+### Git Log 与提交拓扑图
+
+- **分页历史与拓扑图**：底部可折叠抽屉展示分页提交记录与 SVG 分支拓扑图，支持按本地分支与关键词过滤。
+- **提交详情查看**：选中提交后展示完整提交信息与变更文件树，点击文件即可打开只读历史 Diff。
+
+### 三方冲突合并工具
+
+- **三栏同步编辑**：从 Git 索引阶段（`:1:`、`:2:`、`:3:`）提取 Base、Ours 与 Theirs 内容，以「Ours」「Result」「Theirs」三栏同步滚动展示。
+- **冲突块操作**：支持逐冲突块选择接受 Ours（`>>`）、接受 Theirs（`<<`）、同时保留（`Both`）或忽略（`×`），也支持批量应用非冲突改动与直接编辑中间结果。
+- **一键标记已解决**：确认结果后写入工作区并自动执行 `git add`。
+
+## 快捷键
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Cmd+1` | 切换左侧 Project 面板 |
+| `Cmd+0` | 切换左侧 Commit 面板 |
+| `Cmd+9` | 切换底部 Git Log 抽屉 |
+| `Cmd+S` | 保存当前标签页 |
+| `Cmd+K` | 执行 Commit |
+| `Cmd+Shift+K` | 执行 Commit and Push |
+| `F7` / `Shift+F7` | 在 Diff 视图中跳转到下一处 / 上一处变更 |
+| `Cmd+F` | 在编辑器或 Diff 视图中打开查找面板 |
+
+## 技术栈
+
+- **桌面端与后端**：Tauri v2、Rust（edition 2021）、`tokio`、`similar`、`notify`、`serde`、`base64`
+- **Git 引擎**：异步调用系统 `git` CLI，自动继承本机 SSH Agent、凭据助手、`.gitconfig`、GPG 签名与 Git Hooks
+- **前端界面**：React 19、TypeScript、Vite、Tailwind CSS v4、Zustand、CodeMirror 6、Lucide
+- **测试框架**：Rust `cargo test`（单元测试与临时 Git 仓库集成测试）、Vitest
+
+## 能力边界
+
+- 当前版本面向 macOS 桌面端（通过 Tauri v2 与原生 `WKWebView` 构建），暂未提供 Windows 与 Linux 打包配置。
+- 定位为轻量代码浏览与 Git 工作台，不包含构建系统、调试器、内置终端或 LSP 语义代码索引。
+- 暂不包含交互式 Rebase 编辑器、多窗口工作区与远程 SSH 编辑。
+
+## 开发与构建
+
+### 环境要求
+
+- macOS（Apple Silicon 或 Intel）
+- 系统已安装 `git` CLI
+- Node.js 与 pnpm（构建配置同时依赖 `npm` 执行前端脚本）
+- Rust 工具链与 Xcode Command Line Tools
+
+### 安装与启动
+
+```bash
+# 安装前端依赖
+pnpm install
+
+# 启动 Tauri 开发模式（前端运行在 http://localhost:1420）
+pnpm tauri dev
+```
+
+### 打包应用
+
+```bash
+# 构建 macOS .app 应用包
+pnpm tauri build
+```
+
+### 运行测试
+
+```bash
+# 前端单元测试
+pnpm test
+
+# Rust 后端单元测试与 Git 集成测试
+cargo test --manifest-path src-tauri/Cargo.toml
+```

@@ -1,0 +1,106 @@
+# JetGit
+
+[中文](README.md) | [English](README.en.md)
+
+JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and Rust. It reproduces the daily code-browsing, lightweight editing, and Git commit, diff, history, and 3-way merge workflow of IntelliJ IDEA without requiring a JVM, Gradle, or heavy project indexing.
+
+## Key Features
+
+### Project Tree & Code Editor
+
+- **Lazy-Loaded Directory Tree**: Open any local folder, switch between recent repositories, and toggle visibility for `.gitignore`-ignored files.
+- **File Management**: Create files and folders, rename, delete, and reveal entries in Finder.
+- **Multi-Tab Code Editor**: Powered by CodeMirror 6 with a Darcula dark theme, supporting preview and pinned tabs, line numbers, bracket matching, find and replace (`Cmd+F`), and external disk-change detection with conflict prompts.
+- **On-Demand Syntax Highlighting**: Supports Kotlin, Java, Dart, Swift, Rust, TypeScript, JavaScript, Python, Shell, Groovy / Gradle, XML, JSON, YAML, HTML, CSS, and Markdown.
+
+### Staging-Free Commit Workflow
+
+- **Directory-Grouped Change Tree**: Organizes Changes and Unversioned Files into a directory tree with middle-package folding, tri-state checkboxes on directories and files, and context menu actions for rollback, adding to `.gitignore`, and deleting untracked files.
+- **File / Hunk / Line Partial Commits**: Uses deterministic content synthesis and an isolated temporary `GIT_INDEX_FILE` so commits run without manual `git add`, leaving unchecked working-tree edits untouched.
+- **Complete Commit Flow**: Supports Amend (auto-filling the last commit message when checked), recent commit message history reuse, Commit, and Commit and Push while preserving repository Git hooks.
+
+### Editable Diff Viewer
+
+- **Dual View Modes**: Switch between Side-by-Side and Unified diff modes, and jump between changes (`F7` / `Shift+F7`).
+- **Live Working-Tree Editing**: Edit and save directly in the right-hand working-tree pane; saving recalculates hunks while preserving checkbox states for unchanged hunks.
+- **Inline Partial Controls**: Toggle commit selection per hunk or per line in the diff gutter, or roll back individual hunks in one click.
+- **Non-Text File Handling**: Files larger than 5 MB or containing binary data display a lightweight info card; PNG, JPG, JPEG, GIF, WebP, and SVG files render side-by-side image previews.
+
+### Branch Management & Remote Sync
+
+- **Branch Popover**: Filter local and remote branches by name, check out branches, create new branches, delete branches, and merge branches into the current branch.
+- **Remote Sync**: Toolbar actions for Fetch, Pull, and Push with ahead/behind indicators for the active branch.
+- **Repository State Handling**: Displays a status indicator and abort action during Merge, Rebase, or Cherry-Pick states; offers a one-click `git init` action in non-Git directories.
+
+### Git Log & Commit Graph
+
+- **Paginated History & Topology Graph**: Collapsible bottom drawer displaying paginated commit history with an SVG branch topology graph, filterable by local branch and search keyword.
+- **Commit Details**: Selecting a commit shows its full message, metadata, and directory-grouped changed files tree; clicking any file opens a read-only historical diff.
+
+### 3-Way Merge Conflict Tool
+
+- **Synchronized 3-Pane Editor**: Extracts Base (`:1:`), Ours (`:2:`), and Theirs (`:3:`) stages from the Git index and presents synchronized scrolling across **Ours**, **Result**, and **Theirs** panes.
+- **Per-Conflict Actions**: Accept Ours (`>>`), accept Theirs (`<<`), accept both (`Both`), or dismiss (`×`) for each conflict block, apply non-conflicting changes automatically, or edit the center Result pane directly.
+- **Apply & Mark Resolved**: Writes the resolved buffer to disk and runs `git add` on the file.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Cmd+1` | Toggle left Project panel |
+| `Cmd+0` | Toggle left Commit panel |
+| `Cmd+9` | Toggle bottom Git Log drawer |
+| `Cmd+S` | Save current tab |
+| `Cmd+K` | Commit |
+| `Cmd+Shift+K` | Commit and Push |
+| `F7` / `Shift+F7` | Jump to next / previous change in Diff view |
+| `Cmd+F` | Open find panel in Editor or Diff view |
+
+## Tech Stack
+
+- **Desktop Shell & Backend**: Tauri v2, Rust (edition 2021), `tokio`, `similar`, `notify`, `serde`, `base64`
+- **Git Engine**: Invokes the system `git` CLI asynchronously, inheriting native macOS SSH Agent, credential helpers, `.gitconfig`, GPG signing, and Git hooks
+- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, Zustand, CodeMirror 6, Lucide
+- **Testing**: Rust `cargo test` (unit tests and temporary Git repository integration tests), Vitest
+
+## Scope & Limitations
+
+- Targets macOS desktop (via Tauri v2 and native `WKWebView`); Windows and Linux packaging configurations are not included in v1.
+- Focused on lightweight code browsing and Git workflows—does not include a build system, debugger, built-in terminal, or LSP semantic indexing.
+- Interactive rebase editor, multi-window workspaces, and remote SSH editing are out of scope for v1.
+
+## Development & Build
+
+### Prerequisites
+
+- macOS (Apple Silicon or Intel)
+- System `git` CLI
+- Node.js and pnpm (Tauri build config also uses `npm` for frontend hooks)
+- Rust toolchain and Xcode Command Line Tools
+
+### Setup & Run
+
+```bash
+# Install frontend dependencies
+pnpm install
+
+# Start Tauri in development mode (frontend runs at http://localhost:1420)
+pnpm tauri dev
+```
+
+### Build Application
+
+```bash
+# Build macOS .app bundle
+pnpm tauri build
+```
+
+### Run Tests
+
+```bash
+# Frontend unit tests
+pnpm test
+
+# Rust unit and Git integration tests
+cargo test --manifest-path src-tauri/Cargo.toml
+```
