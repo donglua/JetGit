@@ -23,8 +23,10 @@ html, body, #root {
   height: 100%;
   width: 100%;
   margin: 0;
+}
+body, #root {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
-  font-size: 13px;
+  font-size: 14px;
 }
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }

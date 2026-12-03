@@ -62,7 +62,7 @@ export default function WorkbenchLayout() {
   const workbench = logVisible
     ? <SplitPane direction="vertical" initialSize={Math.max(360, window.innerHeight - 390)} minSize={280} maxSize={1600} className="h-full" first={<EditorArea />} second={<GitLogDrawer />} />
     : <EditorArea />;
-  const railButton = (mode: "project" | "commit", label: string, Icon: typeof Folder, badge?: number) => <button title={label} onClick={() => toggleSidebar(mode)} className={`relative flex h-10 w-10 items-center justify-center ${sidebarVisible && sidebarMode === mode ? "bg-[#35373B] text-white" : "text-[#868A91] hover:text-[#BCBEC4]"}`}><Icon size={18} />{!!badge && <span className="absolute right-0.5 top-0.5 min-w-3.5 rounded-full bg-[#3574F0] px-0.5 text-[9px] leading-3.5 text-white">{badge}</span>}</button>;
+  const railButton = (mode: "project" | "commit", label: string, Icon: typeof Folder, badge?: number) => <button title={label} onClick={() => toggleSidebar(mode)} className={`relative flex h-10 w-10 items-center justify-center ${sidebarVisible && sidebarMode === mode ? "bg-[#35373B] text-white" : "text-[#868A91] hover:text-[#BCBEC4]"}`}><Icon size={18} />{!!badge && <span className="absolute right-0.5 top-0.5 min-w-4 rounded-full bg-[#3574F0] px-1 text-[11px] leading-4 text-white">{badge}</span>}</button>;
   return <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#1E1F22] text-[#BCBEC4]">
     <TopToolbar />
     <div className="flex min-h-0 flex-1">

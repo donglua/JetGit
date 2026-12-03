@@ -35,14 +35,14 @@ function NodeRow({ node, depth, collapsed, toggleCollapsed, disabled, untracked,
       onClick={() => node.isDirectory ? toggleCollapsed(node.path) : openWorkingDiff(node.path, node.file?.oldPath, true)}
       onDoubleClick={() => !node.isDirectory && promoteTab(`working-diff:${repo ?? ""}::${node.path}`)}
       onContextMenu={(event) => onContext(event, node)}
-      className="group flex h-6 cursor-pointer items-center gap-1.5 pr-2 text-xs hover:bg-[#35373B]"
+      className="group flex h-6 cursor-pointer items-center gap-1.5 pr-2 text-[13px] hover:bg-[#35373B]"
       style={{ paddingLeft: 6 + depth * 13 }} title={node.file?.oldPath ? `${node.file.oldPath} → ${node.path}` : node.path}
     >
       <SelectionCheckbox node={node} disabled={disabled} />
       {node.isDirectory ? (isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />) : <span className="w-3" />}
       {node.isDirectory ? <Folder size={13} className="text-[#868A91]" /> : <File size={13} className={color} />}
       <span className={`truncate ${node.isDirectory ? "text-[#BCBEC4]" : color}`}>{node.name}</span>
-      {node.file?.oldPath && <span className="text-[10px] text-[#868A91]">R</span>}
+      {node.file?.oldPath && <span className="text-[11px] text-[#868A91]">R</span>}
       <button onClick={(event) => { event.stopPropagation(); onContext(event, node); }} className="ml-auto hidden p-0.5 text-[#868A91] group-hover:block"><MoreHorizontal size={13} /></button>
     </div>
     {node.isDirectory && !isCollapsed && node.children.map((child) => <NodeRow key={child.path} node={child} depth={depth + 1} collapsed={collapsed} toggleCollapsed={toggleCollapsed} disabled={disabled} untracked={untracked} onContext={onContext} />)}
@@ -84,9 +84,9 @@ export default function ChangeTree({ title, files, untracked = false }: { title:
   };
   if (!files.length) return null;
   return <div className="min-h-0" onClick={() => setMenu(null)}>
-    <div className="flex h-7 items-center px-2 text-[11px] font-medium text-[#A8ADB7]">{title}<span className="ml-2 text-[#868A91]">{files.length}</span></div>
+    <div className="flex h-7 items-center px-2 text-xs font-medium text-[#A8ADB7]">{title}<span className="ml-2 text-[#868A91]">{files.length}</span></div>
     <div>{nodes.map((node) => <NodeRow key={node.path} node={node} depth={0} collapsed={collapsed} toggleCollapsed={toggleCollapsed} disabled={disabled} untracked={untracked} onContext={context} />)}</div>
-    {menu && <div className="fixed z-50 w-44 rounded border border-[#43454A] bg-[#2B2D30] py-1 text-xs shadow-2xl" style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
+    {menu && <div className="fixed z-50 w-44 rounded border border-[#43454A] bg-[#2B2D30] py-1 text-[13px] shadow-2xl" style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
       {!menu.node.isDirectory && <><button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => void action("diff")}>Show Diff</button><button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => void action("source")}>Open Source</button></>}
       <button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => void action("rollback")}>Rollback…</button>
       <button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => void action("ignore")}>Add to .gitignore</button>

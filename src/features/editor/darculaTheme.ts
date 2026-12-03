@@ -21,7 +21,7 @@ const highlight = HighlightStyle.define([
 
 export const darculaTheme = [
   EditorView.theme({
-    "&": { backgroundColor: "#1E1F22", color: "#A9B7C6", fontSize: "13px" },
+    "&": { backgroundColor: "#1E1F22", color: "#A9B7C6", fontSize: "14px" },
     ".cm-content": { caretColor: "#BCBEC4", padding: "8px 0" },
     ".cm-gutters": { backgroundColor: "#1E1F22", color: "#606366", border: "none", paddingLeft: "4px" },
     ".cm-activeLine": { backgroundColor: "#26282E" },

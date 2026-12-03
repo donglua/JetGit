@@ -17,7 +17,7 @@ function TreeEntry({ entry, depth, onContext }: { entry: DirEntry; depth: number
       onClick={open}
       onDoubleClick={() => !entry.isDir && promoteTab(sourceId)}
       onContextMenu={(event) => onContext(event, entry)}
-      className={`group flex h-6 cursor-pointer items-center gap-1.5 pr-2 text-xs hover:bg-[#35373B] ${entry.isIgnored ? "text-[#6E7278]" : "text-[#BCBEC4]"}`}
+      className={`group flex h-6 cursor-pointer items-center gap-1.5 pr-2 text-[13px] hover:bg-[#35373B] ${entry.isIgnored ? "text-[#6E7278]" : "text-[#BCBEC4]"}`}
       style={{ paddingLeft: 8 + depth * 14 }}
       title={entry.relPath}
     >
@@ -63,7 +63,7 @@ export default function ProjectTree() {
     catch (error) { useGitStore.setState({ errorToast: asAppError(error) }); }
   };
   return <div className="flex h-full min-h-0 flex-col bg-[#25272A]" onClick={() => !creating && !renaming && setMenu(null)}>
-    <div className="flex h-9 shrink-0 items-center border-b border-[#393B40] px-3 text-xs font-medium">
+    <div className="flex h-9 shrink-0 items-center border-b border-[#393B40] px-3 text-[13px] font-medium">
       Project
       <div className="ml-auto flex items-center gap-1">
         <button title="New file" onClick={() => { setCreating("file"); setMenu({ x: 0, y: 0, entry: null }); }} className="rounded p-1 hover:bg-[#35373B]"><FilePlus size={14} /></button>
@@ -73,9 +73,9 @@ export default function ProjectTree() {
     </div>
     <div className="min-h-0 flex-1 overflow-auto py-1" onContextMenu={(event) => context(event, null)}>
       {(directoryChildren[""] ?? []).map((entry) => <TreeEntry key={entry.relPath} entry={entry} depth={0} onContext={context} />)}
-      {activeRepo && !directoryChildren[""]?.length && <div className="p-4 text-center text-xs text-[#868A91]">Empty directory</div>}
+      {activeRepo && !directoryChildren[""]?.length && <div className="p-4 text-center text-[13px] text-[#868A91]">Empty directory</div>}
     </div>
-    {menu && !creating && !renaming && <div className="fixed z-50 w-48 rounded border border-[#43454A] bg-[#2B2D30] py-1 text-xs shadow-2xl" style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
+    {menu && !creating && !renaming && <div className="fixed z-50 w-48 rounded border border-[#43454A] bg-[#2B2D30] py-1 text-[13px] shadow-2xl" style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
       <button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => { setCreating("file"); }}>New File…</button>
       <button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => { setCreating("folder"); }}>New Folder…</button>
       {menu.entry && <>
@@ -86,9 +86,9 @@ export default function ProjectTree() {
     </div>}
     {(creating || renaming) && <div className="fixed inset-0 z-[60] flex items-start justify-center bg-black/20 pt-24" onClick={() => { setCreating(null); setRenaming(false); setMenu(null); }}>
       <form onClick={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); void (renaming ? rename() : create()); }} className="w-80 rounded border border-[#43454A] bg-[#2B2D30] p-4 shadow-2xl">
-        <label className="text-xs">{renaming ? "Rename entry" : creating === "folder" ? "New folder" : "New file"}</label>
-        <input autoFocus value={name} onChange={(event) => setName(event.target.value)} className="mt-2 w-full rounded border border-[#43454A] bg-[#1E1F22] px-2 py-1.5 text-xs outline-none focus:border-[#3574F0]" />
-        <div className="mt-3 flex justify-end gap-2"><button type="button" onClick={() => { setCreating(null); setRenaming(false); setMenu(null); }} className="px-2 py-1 text-xs">Cancel</button><button disabled={!name.trim()} className="rounded bg-[#3574F0] px-3 py-1 text-xs text-white">OK</button></div>
+        <label className="text-[13px]">{renaming ? "Rename entry" : creating === "folder" ? "New folder" : "New file"}</label>
+        <input autoFocus value={name} onChange={(event) => setName(event.target.value)} className="mt-2 w-full rounded border border-[#43454A] bg-[#1E1F22] px-2 py-1.5 text-[13px] outline-none focus:border-[#3574F0]" />
+        <div className="mt-3 flex justify-end gap-2"><button type="button" onClick={() => { setCreating(null); setRenaming(false); setMenu(null); }} className="px-2 py-1 text-[13px]">Cancel</button><button disabled={!name.trim()} className="rounded bg-[#3574F0] px-3 py-1 text-[13px] text-white">OK</button></div>
       </form>
     </div>}
   </div>;

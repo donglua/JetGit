@@ -15,7 +15,7 @@ export default function TabBar() {
             onClick={() => setActiveTab(tab.id)}
             onDoubleClick={() => promoteTab(tab.id)}
             onAuxClick={(event) => { if (event.button === 1) closeTab(tab.id); }}
-            className={`group flex min-w-0 max-w-56 cursor-pointer items-center gap-2 border-r border-[#393B40] px-3 text-xs ${active ? "bg-[#1E1F22] text-[#DFE1E5]" : "text-[#868A91] hover:bg-[#35373B]"}`}
+            className={`group flex min-w-0 max-w-56 cursor-pointer items-center gap-2 border-r border-[#393B40] px-3 text-[13px] ${active ? "bg-[#1E1F22] text-[#DFE1E5]" : "text-[#868A91] hover:bg-[#35373B]"}`}
           >
             <Icon size={14} className={tab.type === "merge" ? "text-[#F75464]" : "text-[#548AF7]"} />
             <span className={`truncate ${previewTabId === tab.id ? "italic" : ""}`} title={tab.path}>{tab.title}</span>
