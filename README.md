@@ -13,8 +13,9 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 ### 项目目录树与代码编辑
 
 - **按需加载目录树**：支持打开任意本地目录与切换最近仓库，支持切换显示 `.gitignore` 忽略文件。
+- **快速打开与全局搜索**：提供 Quick Open（`Cmd+P` / `Cmd+Shift+O`）模糊匹配跳转仓库文件，以及全局文本搜索 Find in Files（`Cmd+Shift+F`）按大小写或文件后缀过滤匹配行并直达目标行。
 - **文件管理操作**：支持新建文件与目录、重命名、删除及在 Finder 中定位。
-- **多标签代码编辑器**：基于 CodeMirror 6 与 Darcula 深色主题，提供预览标签与固定标签、行号、括号匹配、查找替换（`Cmd+F`）以及外部文件变更检测与冲突提示。
+- **多标签代码编辑器**：基于 CodeMirror 6，提供深色（Darcula）、浅色与跟随系统主题切换，支持预览标签与固定标签、行号、括号匹配、查找替换（`Cmd+F`）以及外部文件变更检测与冲突提示。
 - **按需加载语法高亮**：支持 Kotlin、Java、Dart、Swift、Rust、TypeScript、JavaScript、Python、Shell、Groovy / Gradle、XML、JSON、YAML、HTML、CSS 与 Markdown。
 
 ### 免手动暂存的提交工作流
@@ -30,11 +31,13 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 - **行内局部操作**：在工作区 Diff 行槽中支持按 Hunk 或按行勾选提交，以及单 Hunk 一键回滚。
 - **非文本文件处理**：大于 5 MB 或包含二进制数据的文件展示轻量信息卡片；PNG、JPG、JPEG、GIF、WebP 与 SVG 图片提供对比预览。
 
-### 分支管理与远程同步
+### 分支管理、标签与远程同步
 
-- **分支弹窗**：支持按名称过滤本地与远程分支，执行切换、新建、删除与合并操作。
-- **远程同步**：工具栏提供 Fetch、Pull、Push 操作及当前分支的 Ahead / Behind 计数展示。
-- **仓库状态处理**：处于 Merge、Rebase、Cherry-Pick 或 Revert 状态时，顶部栏显示状态标识与中止入口；非 Git 目录支持一键执行 `git init`。
+- **分支与标签弹窗**：支持按名称过滤本地分支、远程分支与 Tag，执行分支切换、新建、删除、合并与变基操作，以及轻量与附注标签的创建、查看、推送与删除。
+- **Rebase 工作流**：支持在分支弹窗或 Git Log 右键将当前分支变基到目标分支或提交；发生冲突时进入 Rebasing 状态并禁止普通或局部提交，冲突解决后通过顶部栏「Continue Rebase」继续完成或一键中止。
+- **远程同步与 Push 预览**：工具栏提供 Fetch、Pull（支持 Merge / Rebase 模式切换）与 Push 预览对话框；Push 对话框展示待推送提交列表、支持选择远程仓库、勾选 `-u` 设置上游及 `--force-with-lease` 安全强推，并显示当前分支 Ahead / Behind 计数。
+- **分支与修订比较**：支持将任意分支或提交与当前分支比较，同屏查看 Ahead / Behind 提交与基于三点合并基准（merge-base）的变更文件及只读 Range Diff。
+- **仓库状态与个性化设置**：处于 Merge、Rebase、Cherry-Pick 或 Revert 状态时，顶部栏显示状态标识与中止入口；非 Git 目录支持一键执行 `git init`；设置对话框（`Cmd+,`）支持切换深色 / 浅色 / 跟随系统主题、调整界面与编辑器字号、配置默认 Pull 策略及自定义 Git 可执行文件路径与版本检测。
 
 ### 提交操作与 Stash
 
@@ -66,6 +69,9 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 | `Cmd+0` | 切换左侧 Commit 面板 |
 | `Cmd+2` | 切换左侧 Stashes 面板 |
 | `Cmd+9` | 切换底部 Git Log 抽屉 |
+| `Cmd+P` / `Cmd+Shift+O` | 快速打开仓库文件（Quick Open） |
+| `Cmd+Shift+F` | 全局文本搜索（Find in Files） |
+| `Cmd+,` | 打开设置对话框 |
 | `Cmd+S` | 保存当前标签页 |
 | `Cmd+K` | 执行 Commit |
 | `Cmd+Shift+K` | 执行 Commit and Push |

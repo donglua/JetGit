@@ -13,8 +13,9 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 ### Project Tree & Code Editor
 
 - **Lazy-Loaded Directory Tree**: Open any local folder, switch between recent repositories, and toggle visibility for `.gitignore`-ignored files.
+- **Quick Open & Find in Files**: Fuzzy-match and jump to repository files (`Cmd+P` / `Cmd+Shift+O`), or search across tracked and working files (`Cmd+Shift+F`) with case sensitivity, glob filters, and jump-to-line navigation.
 - **File Management**: Create files and folders, rename, delete, and reveal entries in Finder.
-- **Multi-Tab Code Editor**: Powered by CodeMirror 6 with a Darcula dark theme, supporting preview and pinned tabs, line numbers, bracket matching, find and replace (`Cmd+F`), and external disk-change detection with conflict prompts.
+- **Multi-Tab Code Editor**: Powered by CodeMirror 6 with Dark (Darcula), Light, and System themes, supporting preview and pinned tabs, line numbers, bracket matching, find and replace (`Cmd+F`), and external disk-change detection with conflict prompts.
 - **On-Demand Syntax Highlighting**: Supports Kotlin, Java, Dart, Swift, Rust, TypeScript, JavaScript, Python, Shell, Groovy / Gradle, XML, JSON, YAML, HTML, CSS, and Markdown.
 
 ### Staging-Free Commit Workflow
@@ -30,11 +31,13 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 - **Inline Partial Controls**: Toggle commit selection per hunk or per line in the diff gutter, or roll back individual hunks in one click.
 - **Non-Text File Handling**: Files larger than 5 MB or containing binary data display a lightweight info card; PNG, JPG, JPEG, GIF, WebP, and SVG files render side-by-side image previews.
 
-### Branch Management & Remote Sync
+### Branch Management, Tags & Remote Sync
 
-- **Branch Popover**: Filter local and remote branches by name, check out branches, create new branches, delete branches, and merge branches into the current branch.
-- **Remote Sync**: Toolbar actions for Fetch, Pull, and Push with ahead/behind indicators for the active branch.
-- **Repository State Handling**: Displays a status indicator and abort action during Merge, Rebase, Cherry-Pick, or Revert states; offers a one-click `git init` action in non-Git directories.
+- **Branches & Tags Popover**: Filter local branches, remote branches, and tags by name; check out, create, delete, merge, or rebase branches, and create, inspect, push, or delete lightweight and annotated tags.
+- **Rebase Workflow**: Start branch or commit rebases from the branch popover or Git Log context menu; pauses in `Rebasing` state on conflict (blocking normal and partial commits) and provides **Continue Rebase** and **Abort** actions in the toolbar once conflicts are resolved.
+- **Remote Sync & Push Preview**: Toolbar actions for Fetch, Pull (configurable Merge / Rebase mode), and a Push Preview dialog showing outgoing commits, remote selector, `--set-upstream`, `--force-with-lease`, and ahead/behind counts.
+- **Branch & Revision Comparison**: Compare any branch or revision against current HEAD/branch, inspecting ahead/behind commits and 3-dot merge-base file changes with read-only range diffs.
+- **Repository State & Settings**: Displays a status indicator and abort action during Merge, Rebase, Cherry-Pick, or Revert states, offers one-click `git init` for non-Git directories, and provides a Settings dialog (`Cmd+,`) for theme, UI/editor font sizes, default Pull strategy, and custom Git executable path with version check.
 
 ### Commit Actions & Stash
 
@@ -66,6 +69,9 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 | `Cmd+0` | Toggle left Commit panel |
 | `Cmd+2` | Toggle left Stashes panel |
 | `Cmd+9` | Toggle bottom Git Log drawer |
+| `Cmd+P` / `Cmd+Shift+O` | Quick Open file |
+| `Cmd+Shift+F` | Find in Files |
+| `Cmd+,` | Open Settings |
 | `Cmd+S` | Save current tab |
 | `Cmd+K` | Commit |
 | `Cmd+Shift+K` | Commit and Push |
