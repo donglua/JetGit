@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::error::{AppError, AppResult};
 use crate::git::runner::{GitRunOptions, GitRunner};
 
-const LOG_FORMAT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1e%x00";
+pub(crate) const LOG_FORMAT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1e%x00";
 const DETAIL_FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%B%x00";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -66,7 +66,7 @@ fn without_git_record_newline(mut record: &[u8]) -> &[u8] {
     record
 }
 
-fn parse_log_page(raw: &[u8]) -> AppResult<Vec<CommitLogItem>> {
+pub(crate) fn parse_log_page(raw: &[u8]) -> AppResult<Vec<CommitLogItem>> {
     let mut commits = Vec::new();
     for record in raw.split(|byte| *byte == 0) {
         let record = without_git_record_newline(record);

@@ -52,6 +52,8 @@ pub fn run() {
             commands::git::get_stash_diff,
             commands::git::git_fetch,
             commands::git::git_pull,
+            commands::git::list_remotes,
+            commands::git::get_push_preview,
             commands::git::git_push,
             commands::git::get_log_page,
             commands::git::get_file_blame,

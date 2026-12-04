@@ -11,7 +11,7 @@ import { baseName, parentHint } from "../../utils/paths";
 import BranchPopover from "../branches/BranchPopover";
 
 export default function TopToolbar() {
-  const { activeRepo, recentRepos, openRepo, clearRecentRepos, setQuickOpenVisible, setFindInFilesVisible } = useWorkspaceStore();
+  const { activeRepo, recentRepos, openRepo, clearRecentRepos, setQuickOpenVisible, setFindInFilesVisible, setPushDialogOpen } = useWorkspaceStore();
   const { status, busyAction, sync, abortOperation, continueRebase } = useGitStore();
   const { pullMode, setPullMode, setSettingsOpen } = useSettingsStore();
   const [branchesOpen, setBranchesOpen] = useState(false);
@@ -85,7 +85,16 @@ export default function TopToolbar() {
             </Button>
           </span>
         </div>
-        <SyncButton action="push" icon={Upload} label="Push" />
+        <Button
+          variant="ghost"
+          title="Push commits…"
+          disabled={!status?.isGitRepo || status.isDetached || status.isUnbornHead || !!busyAction}
+          onClick={() => setPushDialogOpen(true)}
+          className="px-2.5 font-normal"
+        >
+          {busyAction === "push" ? <LoaderCircle size={14} className="animate-spin" /> : <Upload size={14} strokeWidth={1.7} />}
+          <span className="max-[760px]:hidden">Push</span>
+        </Button>
       </div>
       {repoMenu.menu && <ContextMenu x={repoMenu.menu.x} y={repoMenu.menu.y} items={repoItems} onClose={repoMenu.close} triggerRef={repoButtonRef} label="Projects" minWidth={260} />}
       {pullMenu.menu && <ContextMenu x={pullMenu.menu.x} y={pullMenu.menu.y} onClose={pullMenu.close} triggerRef={pullTriggerRef} label="Pull options" items={[

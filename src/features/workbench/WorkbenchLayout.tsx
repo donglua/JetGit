@@ -13,6 +13,7 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import CommitPanel from "../commit-panel/CommitPanel";
 import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
+import PushDialog from "../push/PushDialog";
 import FindInFilesDialog from "../search/FindInFilesDialog";
 import QuickOpenDialog from "../search/QuickOpenDialog";
 import CreateTagDialog from "../branches/CreateTagDialog";
@@ -110,6 +111,7 @@ export default function WorkbenchLayout() {
     <StatusBar />
     <SettingsDialog />
     <CreateTagDialog />
+    <PushDialog />
     <QuickOpenDialog />
     <FindInFilesDialog />
     <DialogHost />

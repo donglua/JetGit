@@ -122,6 +122,15 @@ export interface TagInfo {
   message: string | null;
   taggerDate: string | null;
 }
+export interface PushPreview {
+  branch: string;
+  remote: string;
+  remoteBranch: string;
+  hasUpstream: boolean;
+  ahead: number;
+  behind: number;
+  commits: CommitLogItem[];
+}
 export interface SyncResult { stdout: string; stderr: string }
 
 export interface CommitLogItem {

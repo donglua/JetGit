@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   BlameLine, BranchInfo, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
-  DirEntry, FileDiff, MergeConflictData, RepoChangedEvent, RepoStatus,
+  DirEntry, FileDiff, MergeConflictData, PushPreview, RepoChangedEvent, RepoStatus,
   ResetMode, SearchFilesResponse, StashDetail, StashEntry, SyncResult, TagInfo, TextFileContent,
 } from "../types/ipc";
 
@@ -72,8 +72,11 @@ export const api = {
     invoke<void>("reset_to_commit", { repoPath, hash, mode }),
   fetch: (repoPath: string) => invoke<SyncResult>("git_fetch", { repoPath }),
   pull: (repoPath: string, rebase = false) => invoke<SyncResult>("git_pull", { repoPath, rebase }),
-  push: (repoPath: string, setUpstream = false) =>
-    invoke<SyncResult>("git_push", { repoPath, setUpstream }),
+  listRemotes: (repoPath: string) => invoke<string[]>("list_remotes", { repoPath }),
+  getPushPreview: (repoPath: string, remote: string | null = null) =>
+    invoke<PushPreview>("get_push_preview", { repoPath, remote }),
+  push: (repoPath: string, setUpstream = false, remote: string | null = null, forceWithLease = false) =>
+    invoke<SyncResult>("git_push", { repoPath, setUpstream, remote, forceWithLease }),
 
   getLogPage: (repoPath: string, branchFilter: string | null, search: string | null, skip: number, limit = 100, pathFilter: string | null = null) =>
     invoke<CommitLogItem[]>("get_log_page", { repoPath, branchFilter, search, pathFilter, skip, limit }),

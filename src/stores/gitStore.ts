@@ -51,7 +51,11 @@ interface GitState {
   createTag: (repoPath: string, name: string, target: string | null, message: string | null, push?: boolean) => Promise<boolean>;
   deleteTag: (repoPath: string, name: string) => Promise<void>;
   pushTag: (repoPath: string, name: string) => Promise<void>;
-  sync: (repoPath: string, action: "fetch" | "pull" | "push", options?: { rebase?: boolean }) => Promise<void>;
+  sync: (
+    repoPath: string,
+    action: "fetch" | "pull" | "push",
+    options?: { rebase?: boolean; remote?: string | null; setUpstream?: boolean; forceWithLease?: boolean },
+  ) => Promise<boolean>;
   abortOperation: (repoPath: string) => Promise<void>;
   rebaseBranch: (repoPath: string, onto: string) => Promise<void>;
   continueRebase: (repoPath: string) => Promise<void>;
@@ -272,13 +276,13 @@ export const useGitStore = create<GitState>((set, get) => ({
     finally { set({ busyAction: null }); }
   },
   sync: async (repoPath, action, options) => {
-    if (get().busyAction) return;
+    if (get().busyAction) return false;
     set({ busyAction: action });
     try {
       if (action === "push") {
         const status = get().status;
-        const setUpstream = Boolean(status && !status.upstream && !status.isDetached && !status.isUnbornHead);
-        await api.push(repoPath, setUpstream);
+        const setUpstream = options?.setUpstream ?? Boolean(status && !status.upstream && !status.isDetached && !status.isUnbornHead);
+        await api.push(repoPath, setUpstream, options?.remote ?? null, options?.forceWithLease ?? false);
       } else if (action === "pull") {
         await api.pull(repoPath, options?.rebase ?? false);
       } else {
@@ -286,7 +290,8 @@ export const useGitStore = create<GitState>((set, get) => ({
       }
       await get().refreshAll(repoPath);
       notify({ tone: "success", title: action === "fetch" ? "Fetched" : action === "pull" ? (options?.rebase ? "Pulled with rebase" : "Pulled") : "Pushed" });
-    } catch (error) { fail(error); }
+      return true;
+    } catch (error) { fail(error); return false; }
     finally { set({ busyAction: null }); }
   },
   abortOperation: async (repoPath) => {

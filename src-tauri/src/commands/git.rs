@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::error::{AppError, AppResult};
 use crate::git::blame::{self, BlameLine};
-use crate::git::branch::{self, BranchInfo, SyncResult};
+use crate::git::branch::{self, BranchInfo, PushPreview, SyncResult};
 use crate::git::commit_ops::{self, ResetMode};
 use crate::git::diff::{self, FileDiff};
 use crate::git::log::{self, CommitDetail, CommitFileChange, CommitLogItem};
@@ -70,7 +70,7 @@ pub async fn execute_commit(
     let mut result = partial_commit::execute_commit(repo, request).await?;
     if commit_and_push {
         let set_upstream = !branch::has_upstream(repo).await;
-        match branch::git_push(repo, set_upstream).await {
+        match branch::git_push(repo, set_upstream, None, false).await {
             Ok(output) => result.push_output = Some(format!("{}{}", output.stdout, output.stderr)),
             Err(error) => result.push_error = Some(error.to_string()),
         }
@@ -221,8 +221,30 @@ pub async fn git_pull(repo_path: String, rebase: bool) -> AppResult<SyncResult> 
     branch::git_pull(Path::new(&repo_path), rebase).await
 }
 #[tauri::command]
-pub async fn git_push(repo_path: String, set_upstream: bool) -> AppResult<SyncResult> {
-    branch::git_push(Path::new(&repo_path), set_upstream).await
+pub async fn list_remotes(repo_path: String) -> AppResult<Vec<String>> {
+    branch::list_remotes(Path::new(&repo_path)).await
+}
+#[tauri::command]
+pub async fn get_push_preview(
+    repo_path: String,
+    remote: Option<String>,
+) -> AppResult<PushPreview> {
+    branch::get_push_preview(Path::new(&repo_path), remote.as_deref()).await
+}
+#[tauri::command]
+pub async fn git_push(
+    repo_path: String,
+    set_upstream: bool,
+    remote: Option<String>,
+    force_with_lease: Option<bool>,
+) -> AppResult<SyncResult> {
+    branch::git_push(
+        Path::new(&repo_path),
+        set_upstream,
+        remote.as_deref(),
+        force_with_lease.unwrap_or(false),
+    )
+    .await
 }
 #[tauri::command]
 pub async fn get_log_page(

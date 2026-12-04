@@ -3,7 +3,21 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
+use crate::git::log::{self, CommitLogItem, LOG_FORMAT};
 use crate::git::runner::{GitOutput, GitRunOptions, GitRunner};
+use crate::git::status;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushPreview {
+    pub branch: String,
+    pub remote: String,
+    pub remote_branch: String,
+    pub has_upstream: bool,
+    pub ahead: usize,
+    pub behind: usize,
+    pub commits: Vec<CommitLogItem>,
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -353,16 +367,172 @@ pub(crate) async fn default_remote(repo: &Path) -> String {
     }
 }
 
-pub async fn git_push(repo: &Path, set_upstream: bool) -> AppResult<SyncResult> {
-    let remote = if set_upstream {
-        Some(default_remote(repo).await)
+pub async fn list_remotes(repo: &Path) -> AppResult<Vec<String>> {
+    let output = GitRunner::run(
+        repo,
+        &["remote"],
+        GitRunOptions {
+            read_only: true,
+            allow_nonzero: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    Ok(output
+        .stdout_lossy()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect())
+}
+
+pub async fn get_push_preview(repo: &Path, remote: Option<&str>) -> AppResult<PushPreview> {
+    let repo_status = status::get_status(repo).await?;
+    let branch = repo_status
+        .branch
+        .filter(|_| !repo_status.is_detached && !repo_status.is_unborn_head)
+        .ok_or_else(|| invalid_argument("Cannot preview push on detached or unborn HEAD"))?;
+
+    let remote = match remote.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(value) => {
+            validate_revision(value, "Remote name")?;
+            value.to_string()
+        }
+        None => repo_status
+            .upstream
+            .as_deref()
+            .and_then(|up| up.split_once('/').map(|(r, _)| r.to_string()))
+            .unwrap_or(default_remote(repo).await),
+    };
+
+    let (has_upstream, remote_branch, compare_base) = match repo_status.upstream.as_deref() {
+        Some(up) if up.starts_with(&format!("{remote}/")) => {
+            let rest = up.trim_start_matches(&format!("{remote}/"));
+            (true, rest.to_string(), Some(up.to_string()))
+        }
+        _ => {
+            let candidate = format!("refs/remotes/{remote}/{branch}");
+            if reference_exists(repo, &candidate).await? {
+                (false, branch.clone(), Some(format!("{remote}/{branch}")))
+            } else {
+                (false, branch.clone(), None)
+            }
+        }
+    };
+
+    let (ahead, behind, commits) = if let Some(base) = compare_base {
+        let counts = GitRunner::run(
+            repo,
+            &["rev-list", "--count", "--left-right", &format!("{base}...HEAD"), "--"],
+            GitRunOptions {
+                read_only: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let count_str = counts.stdout_lossy();
+        let mut parts = count_str.split_whitespace();
+        let behind = parts
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+        let ahead = parts
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+
+        let log_out = GitRunner::run(
+            repo,
+            &["log", "-n", "100", LOG_FORMAT, &format!("{base}..HEAD"), "--"],
+            GitRunOptions {
+                read_only: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let commits = log::parse_log_page(&log_out.stdout)?;
+        (ahead, behind, commits)
+    } else {
+        let log_out = GitRunner::run(
+            repo,
+            &["log", "-n", "100", LOG_FORMAT, "HEAD", "--"],
+            GitRunOptions {
+                read_only: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let commits = log::parse_log_page(&log_out.stdout)?;
+        (commits.len(), 0, commits)
+    };
+
+    Ok(PushPreview {
+        branch,
+        remote,
+        remote_branch,
+        has_upstream,
+        ahead,
+        behind,
+        commits,
+    })
+}
+
+pub async fn git_push(
+    repo: &Path,
+    set_upstream: bool,
+    remote: Option<&str>,
+    force_with_lease: bool,
+) -> AppResult<SyncResult> {
+    let explicit_remote = match remote.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(value) => {
+            validate_revision(value, "Remote name")?;
+            Some(value.to_string())
+        }
+        None => None,
+    };
+
+    let target_remote = if set_upstream || explicit_remote.is_some() {
+        Some(match explicit_remote {
+            Some(r) => r,
+            None => default_remote(repo).await,
+        })
     } else {
         None
     };
-    let args: Vec<&str> = match remote.as_deref() {
-        Some(remote) => vec!["push", "--set-upstream", remote, "HEAD"],
-        None => vec!["push"],
+
+    let current_branch = if target_remote.is_some() {
+        let out = GitRunner::run(
+            repo,
+            &["symbolic-ref", "--short", "HEAD"],
+            GitRunOptions {
+                read_only: true,
+                allow_nonzero: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let trimmed = out.stdout_lossy().trim().to_string();
+        if out.exit_code == 0 && !trimmed.is_empty() {
+            trimmed
+        } else {
+            "HEAD".to_string()
+        }
+    } else {
+        String::new()
     };
+
+    let mut args = vec!["push"];
+    if force_with_lease {
+        args.push("--force-with-lease");
+    }
+    if set_upstream {
+        args.push("--set-upstream");
+    }
+    if let Some(ref r) = target_remote {
+        args.push(r);
+        args.push(&current_branch);
+    }
     let output = GitRunner::run(repo, &args, GitRunOptions::default()).await?;
     Ok(SyncResult::from_output(&output))
 }
@@ -445,12 +615,42 @@ mod tests {
             &["remote", "add", "origin", remote.to_str().unwrap()],
         )
         .await;
-        git_push(&repo, true).await.unwrap();
+        git_push(&repo, true, None, false).await.unwrap();
         git_fetch(&repo).await.unwrap();
         git_pull(&repo, false).await.unwrap();
         let branches = list_branches(&repo).await.unwrap();
         assert!(branches.iter().any(
             |branch| branch.name == "main" && branch.upstream.as_deref() == Some("origin/main")
         ));
+
+        let remotes = list_remotes(&repo).await.unwrap();
+        assert_eq!(remotes, vec!["origin"]);
+
+        tokio::fs::write(repo.join("b.txt"), "second\n")
+            .await
+            .unwrap();
+        git(&repo, &["add", "b.txt"]).await;
+        git(&repo, &["commit", "--quiet", "-m", "second commit"]).await;
+
+        let preview = get_push_preview(&repo, Some("origin")).await.unwrap();
+        assert_eq!(preview.branch, "main");
+        assert_eq!(preview.remote, "origin");
+        assert!(preview.has_upstream);
+        assert_eq!(preview.ahead, 1);
+        assert_eq!(preview.behind, 0);
+        assert_eq!(preview.commits.len(), 1);
+        assert_eq!(preview.commits[0].subject, "second commit");
+
+        git_push(&repo, false, Some("origin"), false).await.unwrap();
+        git(&repo, &["commit", "--amend", "--quiet", "-m", "amended second commit"]).await;
+
+        let amended_preview = get_push_preview(&repo, None).await.unwrap();
+        assert_eq!(amended_preview.ahead, 1);
+        assert_eq!(amended_preview.behind, 1);
+
+        git_push(&repo, false, Some("origin"), true).await.unwrap();
+        let clean_preview = get_push_preview(&repo, None).await.unwrap();
+        assert_eq!(clean_preview.ahead, 0);
+        assert_eq!(clean_preview.behind, 0);
     }
 }

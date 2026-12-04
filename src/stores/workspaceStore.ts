@@ -20,6 +20,7 @@ interface WorkspaceState {
   findInFilesVisible: boolean;
   tagDialogOpen: boolean;
   tagDialogTarget: string | null;
+  pushDialogOpen: boolean;
   openRepo: (path: string) => Promise<void>;
   loadDirectory: (relDir?: string) => Promise<void>;
   toggleDirectory: (relDir: string) => Promise<void>;
@@ -31,6 +32,7 @@ interface WorkspaceState {
   setFindInFilesVisible: (visible: boolean) => void;
   openTagDialog: (target?: string | null) => void;
   closeTagDialog: () => void;
+  setPushDialogOpen: (open: boolean) => void;
   revealInProject: (relPath: string) => Promise<void>;
   clearRecentRepos: () => void;
 }
@@ -65,6 +67,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   findInFilesVisible: false,
   tagDialogOpen: false,
   tagDialogTarget: null,
+  pushDialogOpen: false,
   ...loadLayout(),
   openRepo: async (path) => {
     const switched = get().activeRepo !== path;
@@ -128,6 +131,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setFindInFilesVisible: (findInFilesVisible) => set({ findInFilesVisible }),
   openTagDialog: (target = null) => set({ tagDialogOpen: true, tagDialogTarget: target }),
   closeTagDialog: () => set({ tagDialogOpen: false, tagDialogTarget: null }),
+  setPushDialogOpen: (pushDialogOpen) => set({ pushDialogOpen }),
   revealInProject: async (relPath) => {
     get().setSidebarMode("project");
     for (const dir of ancestorDirs(relPath)) {
