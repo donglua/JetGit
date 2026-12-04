@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::error::{AppError, AppResult};
 use crate::git::branch::{self, BranchInfo, SyncResult};
+use crate::git::commit_ops::{self, ResetMode};
 use crate::git::diff::{self, FileDiff};
 use crate::git::log::{self, CommitDetail, CommitFileChange, CommitLogItem};
 use crate::git::merge::{self, MergeConflictData};
@@ -102,6 +103,26 @@ pub async fn merge_branch(repo_path: String, name: String) -> AppResult<SyncResu
 #[tauri::command]
 pub async fn abort_operation(repo_path: String) -> AppResult<()> {
     branch::abort_operation(Path::new(&repo_path)).await
+}
+#[tauri::command]
+pub async fn cherry_pick(repo_path: String, hash: String) -> AppResult<SyncResult> {
+    commit_ops::cherry_pick(Path::new(&repo_path), &hash).await
+}
+#[tauri::command]
+pub async fn revert_commit(
+    repo_path: String,
+    hash: String,
+    mainline: Option<u32>,
+) -> AppResult<SyncResult> {
+    commit_ops::revert_commit(Path::new(&repo_path), &hash, mainline).await
+}
+#[tauri::command]
+pub async fn reset_to_commit(
+    repo_path: String,
+    hash: String,
+    mode: ResetMode,
+) -> AppResult<()> {
+    commit_ops::reset_to_commit(Path::new(&repo_path), &hash, mode).await
 }
 #[tauri::command]
 pub async fn git_fetch(repo_path: String) -> AppResult<SyncResult> {

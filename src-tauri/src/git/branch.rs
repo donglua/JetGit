@@ -290,9 +290,11 @@ pub async fn abort_operation(repo: &Path) -> AppResult<()> {
             ["merge", "--abort"]
         } else if git_dir.join("CHERRY_PICK_HEAD").exists() {
             ["cherry-pick", "--abort"]
+        } else if git_dir.join("REVERT_HEAD").exists() {
+            ["revert", "--abort"]
         } else {
             return Err(invalid_argument(
-                "No merge, rebase, or cherry-pick is in progress",
+                "No merge, rebase, cherry-pick, or revert is in progress",
             ));
         };
     GitRunner::run(repo, &operation, GitRunOptions::default()).await?;

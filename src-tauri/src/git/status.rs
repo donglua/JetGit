@@ -13,6 +13,7 @@ pub enum RepoState {
     Merging,
     Rebasing,
     CherryPicking,
+    Reverting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -212,6 +213,8 @@ pub fn detect_repo_state(git_dir: &Path) -> RepoState {
         RepoState::Rebasing
     } else if git_dir.join("CHERRY_PICK_HEAD").exists() {
         RepoState::CherryPicking
+    } else if git_dir.join("REVERT_HEAD").exists() {
+        RepoState::Reverting
     } else {
         RepoState::Normal
     }

@@ -206,10 +206,13 @@ pub async fn execute_commit(repo: &Path, req: CommitRequest) -> AppResult<Commit
     if !status.conflicts.is_empty() {
         return Err(AppError::ConflictState);
     }
-    if matches!(status.state, RepoState::Merging | RepoState::CherryPicking) {
+    if matches!(
+        status.state,
+        RepoState::Merging | RepoState::CherryPicking | RepoState::Reverting
+    ) {
         if req.amend {
             return Err(AppError::InvalidRequest(
-                "Cannot amend during a merge or cherry-pick".into(),
+                "Cannot amend during a merge, cherry-pick, or revert".into(),
             ));
         }
         GitRunner::run(
