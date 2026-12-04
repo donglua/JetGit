@@ -1,7 +1,7 @@
 import { Folder, GitCommitHorizontal, History } from "lucide-react";
 import { useEffect } from "react";
 import { api, onRepoChanged } from "../../api/tauri";
-import ErrorToast from "../../components/ErrorToast";
+import NotificationHost from "../../components/NotificationHost";
 import SplitPane from "../../components/SplitPane";
 import { IconButton } from "../../components/ui";
 import { useEditorStore } from "../../stores/editorStore";
@@ -85,6 +85,6 @@ export default function WorkbenchLayout() {
           : workbench) : <EditorArea />}
       </main>
     </div>
-    <ErrorToast />
+    <NotificationHost />
   </div>;
 }

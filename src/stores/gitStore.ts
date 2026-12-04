@@ -5,6 +5,7 @@ import {
   type CommitLogItem, type CommitRequest, type FileDiff, type RepoStatus,
 } from "../types/ipc";
 import { toggleHunkSelection, toggleLineSelection, type FileSelectionState } from "../utils/diffSelection";
+import { notify } from "./notificationStore";
 import { currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
 
 interface GitState {
@@ -144,6 +145,8 @@ export const useGitStore = create<GitState>((set, get) => ({
         ...(result.pushError ? { errorToast: { code: "PUSH_FAILED", message: `Commit succeeded, but push failed: ${result.pushError}` } } : {}),
       }));
       await get().refreshAll(repoPath);
+      const subject = submittedMessage.split("\n")[0];
+      if (!result.pushError) notify({ tone: "success", title: andPush ? "Committed and pushed" : "Committed", message: `${result.commitHash.slice(0, 8)} ${subject}` });
       return true;
     } catch (error) { fail(error); return false; }
   },
@@ -157,13 +160,13 @@ export const useGitStore = create<GitState>((set, get) => ({
   checkoutBranch: async (repoPath, name) => {
     if (get().busyAction) return;
     set({ busyAction: `checkout:${name}` });
-    try { await api.checkoutBranch(repoPath, name); await get().refreshAll(repoPath); } catch (error) { fail(error); }
+    try { await api.checkoutBranch(repoPath, name); await get().refreshAll(repoPath); notify({ tone: "success", title: `Checked out ${name}` }); } catch (error) { fail(error); }
     finally { set({ busyAction: null }); }
   },
   createBranch: async (repoPath, name, startPoint = null) => {
     if (get().busyAction) return;
     set({ busyAction: "create-branch" });
-    try { await api.createBranch(repoPath, name, startPoint, true); await get().refreshAll(repoPath); } catch (error) { fail(error); }
+    try { await api.createBranch(repoPath, name, startPoint, true); await get().refreshAll(repoPath); notify({ tone: "success", title: `Created branch ${name}` }); } catch (error) { fail(error); }
     finally { set({ busyAction: null }); }
   },
   deleteBranch: async (repoPath, name, force = false) => {
@@ -175,7 +178,12 @@ export const useGitStore = create<GitState>((set, get) => ({
   mergeBranch: async (repoPath, name) => {
     if (get().busyAction) return;
     set({ busyAction: `merge:${name}` });
-    try { await api.mergeBranch(repoPath, name); await get().refreshAll(repoPath); } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    try {
+      await api.mergeBranch(repoPath, name);
+      await get().refreshAll(repoPath);
+      const conflicts = get().status?.conflicts.length ?? 0;
+      notify(conflicts ? { tone: "warning", title: `Merge of ${name} has conflicts`, message: `${conflicts} file(s) need resolution in the Commit panel.` } : { tone: "success", title: `Merged ${name}` });
+    } catch (error) { fail(error); await get().refreshStatus(repoPath); }
     finally { set({ busyAction: null }); }
   },
   sync: async (repoPath, action) => {
@@ -190,6 +198,7 @@ export const useGitStore = create<GitState>((set, get) => ({
         await api[action](repoPath);
       }
       await get().refreshAll(repoPath);
+      notify({ tone: "success", title: action === "fetch" ? "Fetched" : action === "pull" ? "Pulled" : "Pushed" });
     } catch (error) { fail(error); }
     finally { set({ busyAction: null }); }
   },
