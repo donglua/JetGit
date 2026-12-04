@@ -8,3 +8,4 @@ pub mod partial_commit;
 pub mod runner;
 pub mod stash;
 pub mod status;
+pub mod tag;

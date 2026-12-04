@@ -330,7 +330,7 @@ pub async fn has_upstream(repo: &Path) -> bool {
     .is_ok_and(|out| out.exit_code == 0)
 }
 
-async fn default_remote(repo: &Path) -> String {
+pub(crate) async fn default_remote(repo: &Path) -> String {
     let Ok(output) = GitRunner::run(
         repo,
         &["remote"],

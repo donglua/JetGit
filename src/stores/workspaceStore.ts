@@ -18,6 +18,8 @@ interface WorkspaceState {
   logVisible: boolean;
   quickOpenVisible: boolean;
   findInFilesVisible: boolean;
+  tagDialogOpen: boolean;
+  tagDialogTarget: string | null;
   openRepo: (path: string) => Promise<void>;
   loadDirectory: (relDir?: string) => Promise<void>;
   toggleDirectory: (relDir: string) => Promise<void>;
@@ -27,6 +29,8 @@ interface WorkspaceState {
   toggleLog: () => void;
   setQuickOpenVisible: (visible: boolean) => void;
   setFindInFilesVisible: (visible: boolean) => void;
+  openTagDialog: (target?: string | null) => void;
+  closeTagDialog: () => void;
   revealInProject: (relPath: string) => Promise<void>;
   clearRecentRepos: () => void;
 }
@@ -59,6 +63,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   showIgnored: false,
   quickOpenVisible: false,
   findInFilesVisible: false,
+  tagDialogOpen: false,
+  tagDialogTarget: null,
   ...loadLayout(),
   openRepo: async (path) => {
     const switched = get().activeRepo !== path;
@@ -69,7 +75,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ activeRepo: path, recentRepos, directoryChildren: {}, expandedDirs: [] });
     if (switched) {
       useGitStore.setState({
-        status: null, branches: [], logItems: [], selectedCommit: null, selectedHash: null, selectionMap: {},
+        status: null, branches: [], tags: [], logItems: [], selectedCommit: null, selectedHash: null, selectionMap: {},
         commitMessage: "", amend: false, recentMessages: [], busyAction: null, errorToast: null,
         logLoading: false, logHasMore: true, logBranch: null, logSearch: "",
         stashes: [], selectedStash: null, logPath: null,
@@ -120,6 +126,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   toggleLog: () => { set((state) => ({ logVisible: !state.logVisible })); saveLayout(get()); },
   setQuickOpenVisible: (quickOpenVisible) => set({ quickOpenVisible }),
   setFindInFilesVisible: (findInFilesVisible) => set({ findInFilesVisible }),
+  openTagDialog: (target = null) => set({ tagDialogOpen: true, tagDialogTarget: target }),
+  closeTagDialog: () => set({ tagDialogOpen: false, tagDialogTarget: null }),
   revealInProject: async (relPath) => {
     get().setSidebarMode("project");
     for (const dir of ancestorDirs(relPath)) {

@@ -115,6 +115,13 @@ export interface BranchInfo {
   behind: number;
   lastCommitSubject: string;
 }
+export interface TagInfo {
+  name: string;
+  targetOid: string;
+  isAnnotated: boolean;
+  message: string | null;
+  taggerDate: string | null;
+}
 export interface SyncResult { stdout: string; stderr: string }
 
 export interface CommitLogItem {

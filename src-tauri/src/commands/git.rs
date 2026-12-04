@@ -11,6 +11,7 @@ use crate::git::partial_commit::{self, CommitRequest, CommitResult};
 use crate::git::runner::GitRunner;
 use crate::git::stash::{self, StashDetail, StashEntry};
 use crate::git::status::{self, RepoStatus};
+use crate::git::tag::{self, TagInfo};
 
 #[tauri::command]
 pub async fn get_git_version() -> AppResult<String> {
@@ -142,6 +143,37 @@ pub async fn rebase_branch(repo_path: String, onto: String) -> AppResult<SyncRes
 #[tauri::command]
 pub async fn continue_rebase(repo_path: String) -> AppResult<SyncResult> {
     commit_ops::continue_rebase(Path::new(&repo_path)).await
+}
+#[tauri::command]
+pub async fn list_tags(repo_path: String) -> AppResult<Vec<TagInfo>> {
+    tag::list_tags(Path::new(&repo_path)).await
+}
+#[tauri::command]
+pub async fn create_tag(
+    repo_path: String,
+    name: String,
+    target: Option<String>,
+    message: Option<String>,
+) -> AppResult<()> {
+    tag::create_tag(
+        Path::new(&repo_path),
+        &name,
+        target.as_deref(),
+        message.as_deref(),
+    )
+    .await
+}
+#[tauri::command]
+pub async fn delete_tag(repo_path: String, name: String) -> AppResult<()> {
+    tag::delete_tag(Path::new(&repo_path), &name).await
+}
+#[tauri::command]
+pub async fn push_tag(
+    repo_path: String,
+    name: String,
+    remote: Option<String>,
+) -> AppResult<SyncResult> {
+    tag::push_tag(Path::new(&repo_path), &name, remote.as_deref()).await
 }
 #[tauri::command]
 pub async fn list_stashes(repo_path: String) -> AppResult<Vec<StashEntry>> {

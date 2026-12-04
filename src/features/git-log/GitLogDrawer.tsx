@@ -1,4 +1,4 @@
-import { Cherry, Copy, GitBranchPlus, GitPullRequest, History, LoaderCircle, RefreshCw, RotateCcw, Search, Undo2, X } from "lucide-react";
+import { Cherry, Copy, GitBranchPlus, GitPullRequest, History, LoaderCircle, RefreshCw, RotateCcw, Search, Tag, Undo2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import SplitPane from "../../components/SplitPane";
@@ -21,6 +21,7 @@ const refTone = (ref: string) => ref.includes("HEAD") ? "success" : ref.startsWi
 
 export default function GitLogDrawer() {
   const repo = useWorkspaceStore((state) => state.activeRepo);
+  const openTagDialog = useWorkspaceStore((state) => state.openTagDialog);
   const { status, branches, logItems, selectedHash, logLoading, logHasMore, logBranch, logSearch, logPath, setLogPath, loadLog, selectCommit, setLogFilter, initRepo, createBranch, cherryPick, revertCommit, rebaseBranch, resetToCommit } = useGitStore();
   const [search, setSearch] = useState(logSearch);
   const [branch, setBranch] = useState(logBranch ?? "");
@@ -90,6 +91,7 @@ export default function GitLogDrawer() {
       const name = await promptAction({ title: `New branch from ${commit.shortHash}`, placeholder: "Branch name", confirmLabel: "Create", validate: validateBranchName });
       if (name) await createBranch(repo, name, commit.hash);
     })() },
+    { id: "new-tag", label: "New Tag…", icon: Tag, onSelect: () => openTagDialog(commit.hash) },
     { type: "separator", id: "sep-ops" },
     { id: "cherry-pick", label: "Cherry-Pick", icon: Cherry, disabled: !!status && status.state !== "normal", onSelect: () => { if (repo) void cherryPick(repo, commit.hash); } },
     { id: "revert", label: "Revert Commit…", icon: Undo2, disabled: !!status && status.state !== "normal", onSelect: () => void (async () => {

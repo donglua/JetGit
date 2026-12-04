@@ -18,6 +18,9 @@ export function describeBusyAction(action: string | null): string | null {
     case "init": return "Initializing repository…";
     case "rebase": return `Rebasing onto ${arg}…`;
     case "rebase-continue": return "Continuing rebase…";
+    case "create-tag": return "Creating tag…";
+    case "delete-tag": return `Deleting tag ${arg}…`;
+    case "push-tag": return `Pushing tag ${arg}…`;
     case "cherry-pick": return `Cherry-picking ${arg}…`;
     case "revert": return `Reverting ${arg}…`;
     case "reset": return `Resetting to ${arg}…`;

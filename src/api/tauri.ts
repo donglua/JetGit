@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   BlameLine, BranchInfo, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
   DirEntry, FileDiff, MergeConflictData, RepoChangedEvent, RepoStatus,
-  ResetMode, SearchFilesResponse, StashDetail, StashEntry, SyncResult, TextFileContent,
+  ResetMode, SearchFilesResponse, StashDetail, StashEntry, SyncResult, TagInfo, TextFileContent,
 } from "../types/ipc";
 
 export const api = {
@@ -57,6 +57,13 @@ export const api = {
     invoke<SyncResult>("rebase_branch", { repoPath, onto }),
   continueRebase: (repoPath: string) =>
     invoke<SyncResult>("continue_rebase", { repoPath }),
+  listTags: (repoPath: string) => invoke<TagInfo[]>("list_tags", { repoPath }),
+  createTag: (repoPath: string, name: string, target: string | null = null, message: string | null = null) =>
+    invoke<void>("create_tag", { repoPath, name, target, message }),
+  deleteTag: (repoPath: string, name: string) =>
+    invoke<void>("delete_tag", { repoPath, name }),
+  pushTag: (repoPath: string, name: string, remote: string | null = null) =>
+    invoke<SyncResult>("push_tag", { repoPath, name, remote }),
   cherryPick: (repoPath: string, hash: string) =>
     invoke<SyncResult>("cherry_pick", { repoPath, hash }),
   revertCommit: (repoPath: string, hash: string, mainline?: number | null) =>

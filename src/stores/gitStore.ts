@@ -3,7 +3,7 @@ import { api } from "../api/tauri";
 import {
   asAppError, type AppErrorPayload, type BranchInfo, type CommitDetail,
   type CommitLogItem, type CommitRequest, type FileDiff, type RepoStatus, type ResetMode,
-  type StashDetail, type StashEntry,
+  type StashDetail, type StashEntry, type TagInfo,
 } from "../types/ipc";
 import { isNotFullyMergedError } from "../utils/branchGroups";
 import { toggleHunkSelection, toggleLineSelection, type FileSelectionState } from "../utils/diffSelection";
@@ -14,6 +14,7 @@ import { currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
 interface GitState {
   status: RepoStatus | null;
   branches: BranchInfo[];
+  tags: TagInfo[];
   logItems: CommitLogItem[];
   selectedCommit: CommitDetail | null;
   selectedHash: string | null;
@@ -33,6 +34,7 @@ interface GitState {
   refreshAll: (repoPath: string) => Promise<void>;
   refreshStatus: (repoPath: string) => Promise<void>;
   refreshBranches: (repoPath: string) => Promise<void>;
+  refreshTags: (repoPath: string) => Promise<void>;
   setSelection: (path: string, selection: FileSelectionState) => void;
   toggleFile: (path: string) => void;
   toggleFolder: (paths: string[], selected: boolean) => void;
@@ -46,6 +48,9 @@ interface GitState {
   createBranch: (repoPath: string, name: string, startPoint?: string | null) => Promise<void>;
   deleteBranch: (repoPath: string, name: string, force?: boolean) => Promise<"deleted" | "not-merged" | "failed">;
   mergeBranch: (repoPath: string, name: string) => Promise<void>;
+  createTag: (repoPath: string, name: string, target: string | null, message: string | null, push?: boolean) => Promise<boolean>;
+  deleteTag: (repoPath: string, name: string) => Promise<void>;
+  pushTag: (repoPath: string, name: string) => Promise<void>;
   sync: (repoPath: string, action: "fetch" | "pull" | "push", options?: { rebase?: boolean }) => Promise<void>;
   abortOperation: (repoPath: string) => Promise<void>;
   rebaseBranch: (repoPath: string, onto: string) => Promise<void>;
@@ -77,14 +82,15 @@ let logRequest = 0;
 let commitDetailRequest = 0;
 let stashesRequest = 0;
 let stashDetailRequest = 0;
+let tagsRequest = 0;
 
 export const useGitStore = create<GitState>((set, get) => ({
-  status: null, branches: [], logItems: [], selectedCommit: null, selectedHash: null, selectionMap: {},
+  status: null, branches: [], tags: [], logItems: [], selectedCommit: null, selectedHash: null, selectionMap: {},
   commitMessage: "", amend: false, recentMessages: [], busyAction: null, errorToast: null,
   logLoading: false, logHasMore: true, logBranch: null, logSearch: "", logPath: null,
   stashes: [], selectedStash: null,
   refreshAll: async (repoPath) => {
-    await Promise.all([get().refreshStatus(repoPath), get().refreshBranches(repoPath), get().loadLog(repoPath, true), get().refreshStashes(repoPath)]);
+    await Promise.all([get().refreshStatus(repoPath), get().refreshBranches(repoPath), get().refreshTags(repoPath), get().loadLog(repoPath, true), get().refreshStashes(repoPath)]);
     const generation = currentRepoGeneration();
     const request = ++recentMessagesRequest;
     try {
@@ -115,6 +121,16 @@ export const useGitStore = create<GitState>((set, get) => ({
       if (isCurrentRepoRequest(repoPath, generation) && request === branchesRequest) set({ branches });
     } catch {
       if (isCurrentRepoRequest(repoPath, generation) && request === branchesRequest) set({ branches: [] });
+    }
+  },
+  refreshTags: async (repoPath) => {
+    const generation = currentRepoGeneration();
+    const request = ++tagsRequest;
+    try {
+      const tags = await api.listTags(repoPath);
+      if (isCurrentRepoRequest(repoPath, generation) && request === tagsRequest) set({ tags });
+    } catch {
+      if (isCurrentRepoRequest(repoPath, generation) && request === tagsRequest) set({ tags: [] });
     }
   },
   setSelection: (path, selection) => set((state) => ({ selectionMap: { ...state.selectionMap, [path]: selection } })),
@@ -217,6 +233,42 @@ export const useGitStore = create<GitState>((set, get) => ({
       const conflicts = get().status?.conflicts.length ?? 0;
       notify(conflicts ? { tone: "warning", title: `Merge of ${name} has conflicts`, message: `${conflicts} file(s) need resolution in the Commit panel.` } : { tone: "success", title: `Merged ${name}` });
     } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    finally { set({ busyAction: null }); }
+  },
+  createTag: async (repoPath, name, target, message, push = false) => {
+    if (get().busyAction) return false;
+    set({ busyAction: "create-tag" });
+    try {
+      await api.createTag(repoPath, name, target, message);
+      if (push) await api.pushTag(repoPath, name);
+      await get().refreshAll(repoPath);
+      notify({ tone: "success", title: push ? `Created and pushed tag ${name}` : `Created tag ${name}` });
+      return true;
+    } catch (error) {
+      fail(error);
+      await get().refreshTags(repoPath);
+      return false;
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+  deleteTag: async (repoPath, name) => {
+    if (get().busyAction) return;
+    set({ busyAction: `delete-tag:${name}` });
+    try {
+      await api.deleteTag(repoPath, name);
+      await Promise.all([get().refreshTags(repoPath), get().loadLog(repoPath, true)]);
+      notify({ tone: "success", title: `Deleted tag ${name}` });
+    } catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
+  pushTag: async (repoPath, name) => {
+    if (get().busyAction) return;
+    set({ busyAction: `push-tag:${name}` });
+    try {
+      await api.pushTag(repoPath, name);
+      notify({ tone: "success", title: `Pushed tag ${name}` });
+    } catch (error) { fail(error); }
     finally { set({ busyAction: null }); }
   },
   sync: async (repoPath, action, options) => {

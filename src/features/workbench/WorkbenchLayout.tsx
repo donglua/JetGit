@@ -15,6 +15,7 @@ import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
 import FindInFilesDialog from "../search/FindInFilesDialog";
 import QuickOpenDialog from "../search/QuickOpenDialog";
+import CreateTagDialog from "../branches/CreateTagDialog";
 import SettingsDialog from "../settings/SettingsDialog";
 import StashPanel from "../stash/StashPanel";
 import StatusBar from "../status-bar/StatusBar";
@@ -23,7 +24,7 @@ import EditorArea from "./EditorArea";
 
 export default function WorkbenchLayout() {
   const { activeRepo, sidebarMode, sidebarVisible, logVisible, toggleSidebar, toggleLog, openRepo, expandedDirs, loadDirectory, setQuickOpenVisible, setFindInFilesVisible } = useWorkspaceStore();
-  const { status, refreshStatus, refreshBranches, loadLog, refreshStashes, stashes, commit } = useGitStore();
+  const { status, refreshStatus, refreshBranches, refreshTags, loadLog, refreshStashes, stashes, commit } = useGitStore();
   const saveActiveTab = useEditorStore((state) => state.saveActiveTab);
 
   useEffect(() => { if (activeRepo && !status) void openRepo(activeRepo); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -34,7 +35,7 @@ export default function WorkbenchLayout() {
     void onRepoChanged((event) => {
       if (disposed) return;
       void refreshStatus(activeRepo);
-      if (event.gitChanged) { void refreshBranches(activeRepo); void loadLog(activeRepo, true); void refreshStashes(activeRepo); }
+      if (event.gitChanged) { void refreshBranches(activeRepo); void refreshTags(activeRepo); void loadLog(activeRepo, true); void refreshStashes(activeRepo); }
       if (event.fsChanged) void Promise.all(["", ...useWorkspaceStore.getState().expandedDirs].map((dir) => loadDirectory(dir)));
       const { tabs, dirtyContent } = useEditorStore.getState();
       const changedSet = new Set(event.paths);
@@ -52,7 +53,7 @@ export default function WorkbenchLayout() {
       }
     }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; }).catch(() => undefined);
     return () => { disposed = true; unlisten?.(); };
-  }, [activeRepo, refreshStatus, refreshBranches, loadLog, refreshStashes, loadDirectory]);
+  }, [activeRepo, refreshStatus, refreshBranches, refreshTags, loadLog, refreshStashes, loadDirectory]);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -108,6 +109,7 @@ export default function WorkbenchLayout() {
     </div>
     <StatusBar />
     <SettingsDialog />
+    <CreateTagDialog />
     <QuickOpenDialog />
     <FindInFilesDialog />
     <DialogHost />
