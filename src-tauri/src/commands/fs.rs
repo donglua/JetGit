@@ -5,6 +5,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::error::AppResult;
 use crate::fs::file::TextFileContent;
+use crate::fs::search::SearchFilesResponse;
 use crate::fs::tree::DirEntry;
 use crate::fs::watcher::RepoWatcher;
 
@@ -78,4 +79,25 @@ pub async fn watch_repo(
     .await?;
     *slot = Some(watcher);
     Ok(())
+}
+#[tauri::command]
+pub async fn list_repo_files(repo_path: String) -> AppResult<Vec<String>> {
+    crate::fs::search::list_repo_files(Path::new(&repo_path)).await
+}
+#[tauri::command]
+pub async fn search_in_files(
+    repo_path: String,
+    query: String,
+    case_sensitive: bool,
+    file_pattern: Option<String>,
+    max_results: Option<usize>,
+) -> AppResult<SearchFilesResponse> {
+    crate::fs::search::search_in_files(
+        Path::new(&repo_path),
+        &query,
+        case_sensitive,
+        file_pattern.as_deref(),
+        max_results,
+    )
+    .await
 }
