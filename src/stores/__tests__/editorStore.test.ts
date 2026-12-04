@@ -127,3 +127,39 @@ describe("editorStore unsaved preview and close protection", () => {
     expect(useEditorStore.getState().tabs).toHaveLength(0);
   });
 });
+
+describe("editorStore bulk close and reorder", () => {
+  beforeEach(resetStores);
+
+  it("closes other tabs and keeps the target active", async () => {
+    ["a.txt", "b.txt", "c.txt"].forEach((path) => useEditorStore.getState().openSource(path));
+    const [a, b, c] = useEditorStore.getState().tabs.map((tab) => tab.id);
+    useEditorStore.getState().setActiveTab(b);
+    await useEditorStore.getState().closeTabs([a, c]);
+    expect(useEditorStore.getState().tabs.map((tab) => tab.id)).toEqual([b]);
+    expect(useEditorStore.getState().activeTabId).toBe(b);
+  });
+  it("activates the next remaining tab when the active tab closes", async () => {
+    ["a.txt", "b.txt", "c.txt"].forEach((path) => useEditorStore.getState().openSource(path));
+    const [a, b, c] = useEditorStore.getState().tabs.map((tab) => tab.id);
+    useEditorStore.getState().setActiveTab(a);
+    await useEditorStore.getState().closeTabs([a, b]);
+    expect(useEditorStore.getState().activeTabId).toBe(c);
+  });
+  it("asks once when several dirty tabs close", async () => {
+    ["a.txt", "b.txt"].forEach((path) => useEditorStore.getState().openSource(path));
+    const ids = useEditorStore.getState().tabs.map((tab) => tab.id);
+    ids.forEach((id) => useEditorStore.getState().setDirtyContent(id, "x"));
+    const closing = useEditorStore.getState().closeTabs(ids);
+    expect(useDialogStore.getState().pending?.message).toBe("2 files have unsaved changes.");
+    useDialogStore.getState().resolve(true);
+    await closing;
+    expect(useEditorStore.getState().tabs).toHaveLength(0);
+  });
+  it("reorders tabs", () => {
+    ["a.txt", "b.txt", "c.txt"].forEach((path) => useEditorStore.getState().openSource(path));
+    const [a, , c] = useEditorStore.getState().tabs.map((tab) => tab.id);
+    useEditorStore.getState().moveTab(a, c);
+    expect(useEditorStore.getState().tabs.map((tab) => tab.title)).toEqual(["b.txt", "c.txt", "a.txt"]);
+  });
+});

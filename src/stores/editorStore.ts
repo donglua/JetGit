@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api } from "../api/tauri";
 import { asAppError } from "../types/ipc";
+import { moveItem } from "../utils/tabOps";
 import { confirmAction } from "./dialogStore";
 import { useGitStore } from "./gitStore";
 import { useWorkspaceStore } from "./workspaceStore";
@@ -28,6 +29,8 @@ interface EditorState {
   openCommitDiff: (hash: string, path: string, oldPath?: string | null) => void;
   openMerge: (path: string) => void;
   closeTab: (id: string) => Promise<void>;
+  closeTabs: (ids: string[]) => Promise<void>;
+  moveTab: (fromId: string, toId: string) => void;
   setActiveTab: (id: string) => void;
   promoteTab: (id: string) => void;
   setDirtyContent: (id: string, content?: string) => void;
@@ -39,6 +42,10 @@ const fileName = (path: string) => path.split("/").pop() ?? path;
 const tabId = (tab: { type: WorkbenchTabType; repoPath: string; path: string; commitHash?: string }) =>
   `${tab.type}:${tab.repoPath}:${tab.commitHash ?? ""}:${tab.path}`;
 const saveQueues = new Map<string, Promise<unknown>>();
+
+function omitKeys<V>(record: Record<string, V>, removed: Set<string>): Record<string, V> {
+  return Object.fromEntries(Object.entries(record).filter(([key]) => !removed.has(key)));
+}
 
 export function resetSaveQueuesForTests() {
   saveQueues.clear();
@@ -71,25 +78,42 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   openWorkingDiff: (path, oldPath = null, preview = true) => get().openTab({ type: "working-diff", path, oldPath }, preview),
   openCommitDiff: (commitHash, path, oldPath = null) => get().openTab({ type: "commit-diff", commitHash, path, oldPath }),
   openMerge: (path) => get().openTab({ type: "merge", path }),
-  closeTab: async (id) => {
+  closeTab: (id) => get().closeTabs([id]),
+  closeTabs: async (ids) => {
     const state = get();
-    const tab = state.tabs.find((item) => item.id === id);
-    if (tab && state.dirtyContent[id] !== undefined) {
-      const ok = await confirmAction({ title: "Discard unsaved changes?", message: `${tab.path} has unsaved changes.`, confirmLabel: "Discard", danger: true });
+    const targets = state.tabs.filter((tab) => ids.includes(tab.id));
+    if (!targets.length) return;
+    const dirty = targets.filter((tab) => state.dirtyContent[tab.id] !== undefined);
+    if (dirty.length) {
+      const ok = await confirmAction({
+        title: "Discard unsaved changes?",
+        message: dirty.length === 1 ? `${dirty[0].path} has unsaved changes.` : `${dirty.length} files have unsaved changes.`,
+        confirmLabel: "Discard", danger: true,
+      });
       if (!ok) return;
     }
+    const removed = new Set(targets.map((tab) => tab.id));
     set((current) => {
-      const index = current.tabs.findIndex((item) => item.id === id);
-      const tabs = current.tabs.filter((tab) => tab.id !== id);
+      const activeIndex = current.tabs.findIndex((tab) => tab.id === current.activeTabId);
+      const tabs = current.tabs.filter((tab) => !removed.has(tab.id));
+      let activeTabId = current.activeTabId;
+      if (activeTabId && removed.has(activeTabId)) {
+        const after = current.tabs.slice(activeIndex + 1).find((tab) => !removed.has(tab.id));
+        const before = current.tabs.slice(0, activeIndex).reverse().find((tab) => !removed.has(tab.id));
+        activeTabId = (after ?? before)?.id ?? null;
+      }
       return {
-        tabs,
-        activeTabId: current.activeTabId === id ? tabs[Math.min(index, tabs.length - 1)]?.id ?? null : current.activeTabId,
-        previewTabId: current.previewTabId === id ? null : current.previewTabId,
-        dirtyContent: Object.fromEntries(Object.entries(current.dirtyContent).filter(([key]) => key !== id)),
-        externalConflictMtime: Object.fromEntries(Object.entries(current.externalConflictMtime).filter(([key]) => key !== id)),
+        tabs, activeTabId,
+        previewTabId: current.previewTabId && removed.has(current.previewTabId) ? null : current.previewTabId,
+        dirtyContent: omitKeys(current.dirtyContent, removed),
+        externalConflictMtime: omitKeys(current.externalConflictMtime, removed),
       };
     });
   },
+  moveTab: (fromId, toId) => set((state) => {
+    const tabs = moveItem(state.tabs, state.tabs.findIndex((tab) => tab.id === fromId), state.tabs.findIndex((tab) => tab.id === toId));
+    return tabs === state.tabs ? {} : { tabs };
+  }),
   setActiveTab: (activeTabId) => set({ activeTabId }),
   promoteTab: (id) => set((state) => ({ previewTabId: state.previewTabId === id ? null : state.previewTabId })),
   setDirtyContent: (id, content) => set((state) => ({

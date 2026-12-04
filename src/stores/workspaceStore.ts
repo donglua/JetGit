@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api } from "../api/tauri";
 import { asAppError, type DirEntry } from "../types/ipc";
+import { ancestorDirs } from "../utils/paths";
 import { isBoolean, isRecord, readJson, writeJson } from "../utils/persist";
 import { useGitStore } from "./gitStore";
 import { activateRepo, currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
@@ -22,6 +23,8 @@ interface WorkspaceState {
   setSidebarMode: (mode: SidebarMode) => void;
   toggleSidebar: (mode: SidebarMode) => void;
   toggleLog: () => void;
+  revealInProject: (relPath: string) => Promise<void>;
+  clearRecentRepos: () => void;
 }
 
 const LAYOUT_KEY = "jetgit.layout";
@@ -108,4 +111,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     saveLayout(get());
   },
   toggleLog: () => { set((state) => ({ logVisible: !state.logVisible })); saveLayout(get()); },
+  revealInProject: async (relPath) => {
+    get().setSidebarMode("project");
+    for (const dir of ancestorDirs(relPath)) {
+      if (!get().expandedDirs.includes(dir)) await get().toggleDirectory(dir);
+    }
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(`[data-path="${CSS.escape(relPath)}"]`)?.scrollIntoView({ block: "nearest" });
+    });
+  },
+  clearRecentRepos: () => {
+    const active = get().activeRepo;
+    const recentRepos = active ? [active] : [];
+    localStorage.setItem("jetgit.recentRepos", JSON.stringify(recentRepos));
+    set({ recentRepos });
+  },
 }));
