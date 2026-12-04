@@ -2,7 +2,12 @@ import { create } from "zustand";
 
 export interface ConfirmOptions { title: string; message?: string; confirmLabel?: string; cancelLabel?: string; danger?: boolean }
 export interface PromptOptions { title: string; message?: string; placeholder?: string; initialValue?: string; confirmLabel?: string; validate?: (value: string) => string | null }
-export type PendingDialog = ({ kind: "confirm" } & ConfirmOptions) | ({ kind: "prompt" } & PromptOptions);
+export interface ChoiceOption { value: string; label: string; description: string; danger?: boolean }
+export interface ChoiceOptions { title: string; message?: string; options: ChoiceOption[]; initialValue?: string; confirmLabel?: string }
+export type PendingDialog =
+  | ({ kind: "confirm" } & ConfirmOptions)
+  | ({ kind: "prompt" } & PromptOptions)
+  | ({ kind: "choice" } & ChoiceOptions);
 type DialogValue = boolean | string | null;
 
 interface DialogState {
@@ -39,4 +44,9 @@ export async function confirmAction(options: ConfirmOptions): Promise<boolean> {
 export async function promptAction(options: PromptOptions): Promise<string | null> {
   const value = await openDialog({ kind: "prompt", ...options });
   return typeof value === "string" ? value : null;
+}
+
+export async function chooseAction<T extends string = string>(options: ChoiceOptions): Promise<T | null> {
+  const value = await openDialog({ kind: "choice", ...options });
+  return typeof value === "string" ? (value as T) : null;
 }

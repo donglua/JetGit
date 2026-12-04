@@ -11,7 +11,13 @@ export default function DialogHost() {
 function DialogBody({ pending }: { pending: PendingDialog }) {
   const resolve = useDialogStore((state) => state.resolve);
   const ref = useRef<HTMLDialogElement>(null);
-  const [value, setValue] = useState(pending.kind === "prompt" ? pending.initialValue ?? "" : "");
+  const [value, setValue] = useState(() =>
+    pending.kind === "prompt"
+      ? pending.initialValue ?? ""
+      : pending.kind === "choice"
+        ? pending.initialValue ?? pending.options[0]?.value ?? ""
+        : "",
+  );
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog || dialog.open) return;
@@ -21,9 +27,10 @@ function DialogBody({ pending }: { pending: PendingDialog }) {
   const cancel = () => resolve(pending.kind === "confirm" ? false : null);
   const trimmed = value.trim();
   const validation = pending.kind === "prompt" && trimmed ? pending.validate?.(trimmed) ?? null : null;
-  const canSubmit = pending.kind === "confirm" || (trimmed.length > 0 && !validation);
-  const submit = () => { if (canSubmit) resolve(pending.kind === "confirm" ? true : trimmed); };
-  const danger = pending.kind === "confirm" && !!pending.danger;
+  const selectedOption = pending.kind === "choice" ? pending.options.find((opt) => opt.value === value) : undefined;
+  const canSubmit = pending.kind === "confirm" || (pending.kind === "choice" ? !!selectedOption : trimmed.length > 0 && !validation);
+  const submit = () => { if (canSubmit) resolve(pending.kind === "confirm" ? true : pending.kind === "choice" ? value : trimmed); };
+  const danger = (pending.kind === "confirm" && !!pending.danger) || !!selectedOption?.danger;
   return <dialog
     ref={ref}
     aria-labelledby="app-dialog-title"
@@ -42,6 +49,18 @@ function DialogBody({ pending }: { pending: PendingDialog }) {
         />
         <div className="mt-1.5 min-h-4 text-xs text-danger" aria-live="polite">{validation}</div>
       </>}
+      {pending.kind === "choice" && <div role="radiogroup" aria-label={pending.title} className="mt-3 space-y-2">
+        {pending.options.map((opt) => {
+          const checked = value === opt.value;
+          return <label key={opt.value} className={`flex cursor-pointer items-start gap-2.5 rounded-md border p-2.5 transition-colors duration-150 ${checked ? (opt.danger ? "border-danger/60 bg-danger/10" : "border-accent bg-selected/50") : "border-line bg-panel hover:bg-hover"}`}>
+            <input type="radio" name="dialog-choice" value={opt.value} checked={checked} onChange={() => setValue(opt.value)} className="mt-0.5 accent-accent" data-default-focus={checked ? "" : undefined} />
+            <div className="min-w-0">
+              <div className={`text-ui font-medium ${opt.danger ? "text-danger" : "text-primary"}`}>{opt.label}</div>
+              <div className="mt-0.5 text-xs leading-4 text-secondary">{opt.description}</div>
+            </div>
+          </label>;
+        })}
+      </div>}
       <div className="mt-4 flex justify-end gap-2">
         <Button variant="ghost" onClick={cancel} autoFocus={danger} data-default-focus={danger ? "" : undefined}>{pending.kind === "confirm" ? pending.cancelLabel ?? "Cancel" : "Cancel"}</Button>
         <Button variant={danger ? "danger" : "primary"} type="submit" disabled={!canSubmit} autoFocus={pending.kind === "confirm" && !danger} data-default-focus={pending.kind === "confirm" && !danger ? "" : undefined}>{pending.confirmLabel ?? "OK"}</Button>
