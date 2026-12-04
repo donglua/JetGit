@@ -3,8 +3,8 @@ import { EditorView } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 
 const colors = {
-  keyword: "#CC7832", string: "#6A8759", number: "#6897BB", comment: "#808080",
-  type: "#A9B7C6", function: "#FFC66D", variable: "#A9B7C6", operator: "#A9B7C6",
+  keyword: "var(--syntax-keyword)", string: "var(--syntax-string)", number: "var(--syntax-number)", comment: "var(--syntax-comment)",
+  type: "var(--syntax-type)", function: "var(--syntax-function)", variable: "var(--syntax-variable)", operator: "var(--syntax-variable)",
 };
 const highlight = HighlightStyle.define([
   { tag: [tags.keyword, tags.modifier, tags.controlKeyword], color: colors.keyword },
@@ -15,24 +15,28 @@ const highlight = HighlightStyle.define([
   { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: colors.function },
   { tag: [tags.variableName, tags.propertyName, tags.attributeName], color: colors.variable },
   { tag: [tags.operator, tags.punctuation], color: colors.operator },
-  { tag: tags.heading, color: colors.keyword, fontWeight: "bold" },
-  { tag: tags.link, color: "#6897BB", textDecoration: "underline" },
+  { tag: tags.heading, color: colors.keyword, fontWeight: "500" },
+  { tag: tags.link, color: "var(--accent-text)", textDecoration: "underline" },
 ]);
 
 export const darculaTheme = [
   EditorView.theme({
-    "&": { backgroundColor: "#1E1F22", color: "#A9B7C6", fontSize: "var(--editor-font-size, 14px)" },
-    ".cm-content": { caretColor: "#BCBEC4", padding: "8px 0" },
-    ".cm-gutters": { backgroundColor: "#1E1F22", color: "#606366", border: "none", paddingLeft: "4px" },
-    ".cm-activeLine": { backgroundColor: "#26282E" },
-    ".cm-activeLineGutter": { backgroundColor: "#26282E", color: "#A9B7C6" },
-    ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "#214283 !important" },
-    ".cm-cursor": { borderLeftColor: "#BCBEC4" },
-    ".cm-panels": { backgroundColor: "#2B2D30", color: "#BCBEC4" },
-    ".cm-panels.cm-panels-top": { borderBottom: "1px solid #393B40" },
-    ".cm-searchMatch": { backgroundColor: "#32503D" },
-    ".cm-searchMatch-selected": { backgroundColor: "#214283" },
-    ".cm-tooltip": { backgroundColor: "#2B2D30", border: "1px solid #393B40" },
+    "&": { backgroundColor: "var(--surface-editor)", color: "var(--syntax-variable)", fontSize: "var(--editor-font-size)" },
+    ".cm-content": { caretColor: "var(--text-primary)", padding: "12px 0" },
+    ".cm-gutters": { backgroundColor: "var(--surface-editor)", color: "var(--text-muted)", border: "none", paddingLeft: "6px" },
+    ".cm-lineNumbers .cm-gutterElement": { minWidth: "36px", padding: "0 8px 0 4px" },
+    ".cm-activeLine": { backgroundColor: "var(--editor-active-line)" },
+    ".cm-activeLineGutter": { backgroundColor: "var(--editor-active-line)", color: "var(--text-primary)" },
+    ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "var(--editor-selection) !important" },
+    ".cm-cursor": { borderLeftColor: "var(--text-primary)" },
+    ".cm-panels": { backgroundColor: "var(--surface-chrome)", color: "var(--text-primary)" },
+    ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--border-subtle)" },
+    ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--border-subtle)" },
+    ".cm-panels .cm-textfield": { backgroundColor: "var(--surface-input)", color: "var(--text-primary)", border: "1px solid var(--border-strong)", borderRadius: "5px", outline: "none" },
+    ".cm-panels .cm-button": { backgroundColor: "var(--surface-hover)", color: "var(--text-primary)", backgroundImage: "none", border: "1px solid var(--border-subtle)", borderRadius: "5px" },
+    ".cm-searchMatch": { backgroundColor: "var(--surface-selected)", outline: "1px solid var(--border-strong)" },
+    ".cm-searchMatch-selected": { backgroundColor: "var(--editor-selection)", outline: "1px solid var(--accent-text)" },
+    ".cm-tooltip": { backgroundColor: "var(--surface-overlay)", color: "var(--text-primary)", border: "1px solid var(--border-strong)", borderRadius: "6px", boxShadow: "var(--elevation-overlay)" },
   }, { dark: true }),
   syntaxHighlighting(highlight),
 ];

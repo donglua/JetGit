@@ -7,6 +7,7 @@ import { EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirro
 import { ArrowDown, ArrowUp, Columns2, FileCode, RotateCcw, Rows3 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
+import { IconButton } from "../../components/ui";
 import { asAppError, type FileDiff } from "../../types/ipc";
 import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
@@ -124,22 +125,30 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
       await useGitStore.getState().refreshStatus(repo);
     } catch (reason) { setError(asAppError(reason).message); }
   };
-  return <div className="flex h-full min-h-0 flex-col bg-[#1E1F22]">
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-[#393B40] bg-[#2B2D30] px-2 text-ui">
-      <span className="mr-2 truncate text-[#868A91]" title={tab.path}>{tab.path}{dirty ? " ●" : ""}</span>
-      <button title="Side-by-Side" onClick={() => setMode("side")} className={`rounded p-1.5 ${mode === "side" ? "bg-[#2E436E] text-white" : "hover:bg-[#35373B]"}`}><Columns2 size={14} /></button>
-      <button title="Unified" onClick={() => setMode("unified")} className={`rounded p-1.5 ${mode === "unified" ? "bg-[#2E436E] text-white" : "hover:bg-[#35373B]"}`}><Rows3 size={14} /></button>
-      <span className="mx-1 h-4 w-px bg-[#43454A]" />
-      <button title="Previous Change (Shift+F7)" onClick={() => editor.current && goToPreviousChunk(editor.current)} className="rounded p-1.5 hover:bg-[#35373B]"><ArrowUp size={14} /></button>
-      <button title="Next Change (F7)" onClick={() => editor.current && goToNextChunk(editor.current)} className="rounded p-1.5 hover:bg-[#35373B]"><ArrowDown size={14} /></button>
+  return <div className="flex h-full min-h-0 flex-col bg-editor">
+    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line bg-chrome px-2.5 text-ui">
+      <span className="mr-2 min-w-0 truncate text-secondary" title={tab.path}>{tab.path}{dirty ? <span className="ml-2 text-warning" aria-label="Unsaved changes">●</span> : null}</span>
+      <div className="flex items-center gap-0.5 rounded-md border border-line bg-editor p-0.5" aria-label="Diff layout">
+        <IconButton label="Side-by-Side" size="sm" selected={mode === "side"} onClick={() => setMode("side")} className="h-6 w-7"><Columns2 size={14} /></IconButton>
+        <IconButton label="Unified" size="sm" selected={mode === "unified"} onClick={() => setMode("unified")} className="h-6 w-7"><Rows3 size={14} /></IconButton>
+      </div>
+      <span className="mx-1.5 h-4 w-px bg-line" aria-hidden="true" />
+      <IconButton label="Previous Change (Shift+F7)" size="sm" onClick={() => editor.current && goToPreviousChunk(editor.current)}><ArrowUp size={14} /></IconButton>
+      <IconButton label="Next Change (F7)" size="sm" onClick={() => editor.current && goToNextChunk(editor.current)}><ArrowDown size={14} /></IconButton>
       <div className="ml-auto flex items-center gap-1">
-        {!historical && <button title="Open Source" onClick={() => openSource(tab.path)} className="rounded p-1.5 hover:bg-[#35373B]"><FileCode size={14} /></button>}
-        {!historical && <button title="Rollback File" onClick={() => void rollbackFile()} className="rounded p-1.5 text-[#C77D55] hover:bg-[#35373B]"><RotateCcw size={14} /></button>}
+        {!historical && <IconButton label="Open Source" size="sm" onClick={() => openSource(tab.path)}><FileCode size={14} /></IconButton>}
+        {!historical && <IconButton label="Rollback File" size="sm" onClick={() => void rollbackFile()} className="text-warning hover:text-warning"><RotateCcw size={14} /></IconButton>}
       </div>
     </div>
-    {error && <div className="p-4 text-[#F75464]">{error}</div>}
+    {error && <div role="alert" className="shrink-0 border-b border-danger/30 bg-danger/10 px-4 py-3 text-ui text-danger">{error}</div>}
     {!error && diff?.kind !== "text" && diff && <div className="min-h-0 flex-1"><BinaryDiffCard diff={diff} /></div>}
     {!error && diff?.kind === "text" && <div ref={host} className="min-h-0 flex-1 overflow-hidden select-text" />}
-    {!error && !diff && <div className="flex flex-1 items-center justify-center text-[#868A91]">Loading diff…</div>}
+    {!error && !diff && <div className="flex-1 space-y-3 p-5" aria-busy="true" aria-label="Loading diff">
+      <div className="h-4 w-2/5 animate-pulse rounded bg-hover" />
+      <div className="h-4 w-4/5 animate-pulse rounded bg-hover opacity-70" />
+      <div className="h-4 w-3/5 animate-pulse rounded bg-hover opacity-50" />
+      <div className="mt-6 h-4 w-3/4 animate-pulse rounded bg-hover opacity-60" />
+      <div className="h-4 w-1/2 animate-pulse rounded bg-hover opacity-40" />
+    </div>}
   </div>;
 }

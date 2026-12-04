@@ -1,4 +1,5 @@
-import { AlertTriangle, GitBranchPlus, GitMerge } from "lucide-react";
+import { AlertTriangle, CheckCircle2, GitBranchPlus, GitMerge } from "lucide-react";
+import { Badge, Button, EmptyState, PanelHeader } from "../../components/ui";
 import { useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
@@ -11,22 +12,24 @@ export default function CommitPanel() {
   const initRepo = useGitStore((state) => state.initRepo);
   const busyAction = useGitStore((state) => state.busyAction);
   const openMerge = useEditorStore((state) => state.openMerge);
-  if (status && !status.isGitRepo) return <div className="flex h-full flex-col items-center justify-center gap-3 p-5 text-center">
-    <GitBranchPlus size={28} className="text-[#868A91]" />
-    <div className="text-ui leading-5 text-[#868A91]">This directory is not a Git repository.</div>
-    <button disabled={!!busyAction} onClick={() => repo && void initRepo(repo)} className="rounded bg-[#3574F0] px-3 py-1.5 text-ui text-white">Initialize Git Repository</button>
-  </div>;
-  return <div className="flex h-full min-h-0 flex-col bg-[#25272A]">
-    <div className="flex h-9 shrink-0 items-center border-b border-[#393B40] px-3 text-ui font-medium">Commit<span className="ml-2 text-[#868A91]">{(status?.changes.length ?? 0) + (status?.untracked.length ?? 0)}</span></div>
-    <div className="min-h-0 flex-1 overflow-auto pb-2">
-      {!!status?.conflicts.length && <div className="mb-2 border-b border-[#5E383D] bg-[#38292C] py-1">
-        <div className="flex h-7 items-center gap-1.5 px-2 text-xs font-medium text-[#F7A3AC]"><AlertTriangle size={13} />Conflicts<span>{status.conflicts.length}</span></div>
-        {status.conflicts.map((file) => <button key={file.path} onClick={() => openMerge(file.path)} className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-ui text-[#F7A3AC] hover:bg-[#493035]"><GitMerge size={13} /><span className="truncate">{file.path}</span><span className="ml-auto text-[11px]">{file.conflictCode}</span></button>)}
+  const changeCount = (status?.changes.length ?? 0) + (status?.untracked.length ?? 0);
+  if (status && !status.isGitRepo) return <div className="h-full bg-panel"><EmptyState
+    icon={GitBranchPlus}
+    title="This directory is not a Git repository"
+    description="Initialize Git here to track changes, review history, and create your first commit."
+    action={<Button variant="primary" disabled={!!busyAction} onClick={() => repo && void initRepo(repo)}>Initialize Git Repository</Button>}
+  /></div>;
+  return <section aria-label="Commit panel" className="flex h-full min-h-0 flex-col bg-panel">
+    <PanelHeader title="Commit" count={changeCount} />
+    <div className="min-h-0 flex-1 overflow-auto pb-3">
+      {!!status?.conflicts.length && <div className="mb-2 border-b border-danger/30 bg-danger/10 pb-1.5">
+        <div className="flex h-8 items-center gap-2 px-3 text-xs font-medium text-danger"><AlertTriangle size={14} />Conflicts<Badge tone="danger">{status.conflicts.length}</Badge></div>
+        {status.conflicts.map((file) => <button key={file.path} onClick={() => openMerge(file.path)} className="flex min-h-8 w-full items-center gap-2 px-3 py-1.5 text-left text-ui text-danger transition-colors duration-150 hover:bg-danger/10"><GitMerge size={13} className="shrink-0" /><span className="truncate">{file.path}</span><span className="ml-auto font-mono text-[10px]">{file.conflictCode}</span></button>)}
       </div>}
-      {status && !status.changes.length && !status.untracked.length && !status.conflicts.length && <div className="px-3 py-8 text-center text-ui text-[#868A91]">No local changes</div>}
+      {status && !status.changes.length && !status.untracked.length && !status.conflicts.length && <EmptyState compact icon={CheckCircle2} title="Working tree clean" description="New and modified files will appear here, ready to review and commit." />}
       <ChangeTree title="Changes" files={status?.changes ?? []} />
       <ChangeTree title="Unversioned Files" files={status?.untracked ?? []} untracked />
     </div>
     <CommitComposer />
-  </div>;
+  </section>;
 }

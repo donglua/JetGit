@@ -6,6 +6,7 @@ import { Decoration, EditorView, highlightActiveLine, keymap, lineNumbers } from
 import { Check, Columns3, GitMerge, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
+import { Badge, Button } from "../../components/ui";
 import { asAppError, type MergeConflictData } from "../../types/ipc";
 import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
@@ -113,20 +114,25 @@ export default function ThreeWayMergeView({ tab }: { tab: WorkbenchTab }) {
     catch (reason) { setApplyError(asAppError(reason).message); }
     finally { setSaving(false); }
   };
-  if (error) return <div className="p-5 text-[#F75464]">{error}</div>;
-  if (!data || !mergeState) return <div className="flex h-full items-center justify-center gap-2 text-[#868A91]"><LoaderCircle size={16} className="animate-spin" />Loading conflict…</div>;
+  if (error) return <div role="alert" className="h-full bg-editor p-5 text-danger">{error}</div>;
+  if (!data || !mergeState) return <div className="flex h-full items-center justify-center gap-2 bg-editor text-muted"><LoaderCircle size={16} className="animate-spin" />Loading conflict…</div>;
   const conflicts = data.regions.flatMap((region) => "conflict" in region ? [region.conflict] : []);
-  return <div className="flex h-full min-h-0 flex-col bg-[#1E1F22]">
-    <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b border-[#393B40] bg-[#2B2D30] px-3 py-1.5 text-ui">
-      <GitMerge size={15} className="text-[#F75464]" /><span className="max-w-56 truncate" title={tab.path}>{tab.path}</span><span className={`rounded px-1.5 py-0.5 text-[11px] ${remaining ? "bg-[#63363B] text-[#F7A3AC]" : "bg-[#355D3A] text-[#9CD6A5]"}`}>{remaining} unresolved</span>
-      <div className="ml-auto flex gap-1"><button onClick={() => chooseAll("ours")} className="rounded px-2 py-1 hover:bg-[#35373B]">Accept Left (Ours)</button><button onClick={() => chooseAll("theirs")} className="rounded px-2 py-1 hover:bg-[#35373B]">Accept Right (Theirs)</button><button onClick={() => { setMergeState(createMergeState(data)); replaceCenter(acceptAllNonConflictingText(data), false); }} className="rounded px-2 py-1 hover:bg-[#35373B]">Apply Non-Conflicting</button><button disabled={saving || (remaining > 0 && !manualEdited)} onClick={() => void apply()} className="flex items-center gap-1 rounded bg-[#3574F0] px-3 py-1 text-white"><Check size={13} />Apply & Mark Resolved</button></div>
+  return <div className="flex h-full min-h-0 flex-col bg-editor">
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b border-line bg-chrome px-3 py-2 text-ui">
+      <GitMerge size={15} className="shrink-0 text-vcs-conflict" /><span className="max-w-56 truncate font-medium text-primary" title={tab.path}>{tab.path}</span><Badge tone={remaining ? "danger" : "success"}>{remaining} unresolved</Badge>
+      <div className="ml-auto flex flex-wrap justify-end gap-1">
+        <Button variant="ghost" size="sm" onClick={() => chooseAll("ours")}>Accept Left (Ours)</Button>
+        <Button variant="ghost" size="sm" onClick={() => chooseAll("theirs")}>Accept Right (Theirs)</Button>
+        <Button variant="ghost" size="sm" onClick={() => { setMergeState(createMergeState(data)); replaceCenter(acceptAllNonConflictingText(data), false); }}>Apply Non-Conflicting</Button>
+        <Button variant="primary" size="sm" disabled={saving || (remaining > 0 && !manualEdited)} onClick={() => void apply()}><Check size={13} />Apply &amp; Mark Resolved</Button>
+      </div>
     </div>
-    {applyError && <div className="shrink-0 border-b border-[#5E383D] bg-[#38292C] px-3 py-2 text-ui text-[#F7A3AC]">{applyError}</div>}
-    <div className="grid min-h-0 flex-1 grid-cols-3 gap-px bg-[#393B40]">
-      {([["Ours", leftHost], ["Result", centerHost], ["Theirs", rightHost]] as const).map(([label, ref]) => <div key={label} className="flex min-h-0 min-w-0 flex-col bg-[#1E1F22]"><div className="flex h-7 shrink-0 items-center border-b border-[#393B40] px-2 text-xs text-[#868A91]"><Columns3 size={12} className="mr-1" />{label}</div><div ref={ref} className="min-h-0 flex-1 overflow-hidden select-text" /></div>)}
+    {applyError && <div role="alert" className="shrink-0 border-b border-danger/30 bg-danger/10 px-3 py-2 text-ui text-danger">{applyError}</div>}
+    <div className="grid min-h-0 flex-1 grid-cols-3 gap-px bg-line">
+      {([["Ours", leftHost], ["Result", centerHost], ["Theirs", rightHost]] as const).map(([label, ref]) => <div key={label} className="flex min-h-0 min-w-0 flex-col bg-editor"><div className={`flex h-8 shrink-0 items-center border-b border-line px-2.5 text-xs ${label === "Result" ? "bg-selected font-medium text-accent-text" : "bg-panel text-secondary"}`}><Columns3 size={12} className="mr-1.5" />{label}{label === "Result" && <span className="ml-auto text-[10px] font-normal text-muted">Editable</span>}</div><div ref={ref} className="min-h-0 flex-1 overflow-hidden select-text" /></div>)}
     </div>
-    {!!conflicts.length && <div className="flex max-h-24 shrink-0 gap-2 overflow-auto border-t border-[#393B40] bg-[#2B2D30] p-2">
-      {conflicts.map((conflict) => <div key={conflict.id} className="flex shrink-0 items-center gap-1 rounded border border-[#5E383D] bg-[#38292C] px-2 py-1 text-xs"><span className="mr-1 text-[#F7A3AC]">Conflict {conflict.id + 1} · {mergeState.choices[conflict.id]}</span><button title="Accept Ours" onClick={() => choose(conflict.id, "ours")} className="rounded px-1.5 py-0.5 hover:bg-[#63363B]">&gt;&gt;</button><button title="Accept Theirs" onClick={() => choose(conflict.id, "theirs")} className="rounded px-1.5 py-0.5 hover:bg-[#63363B]">&lt;&lt;</button><button title="Accept Both" onClick={() => choose(conflict.id, "both")} className="rounded px-1.5 py-0.5 hover:bg-[#63363B]">Both</button><button title="Dismiss" onClick={() => choose(conflict.id, "dismissed")} className="rounded px-1.5 py-0.5 hover:bg-[#63363B]">×</button></div>)}
+    {!!conflicts.length && <div className="flex max-h-24 shrink-0 gap-2 overflow-auto border-t border-line bg-chrome p-2.5">
+      {conflicts.map((conflict) => <div key={conflict.id} className="flex shrink-0 items-center gap-1 rounded-md border border-danger/30 bg-danger/10 px-2 py-1 text-xs text-secondary"><span className="mr-1 text-danger">Conflict {conflict.id + 1} · {mergeState.choices[conflict.id]}</span><Button variant="ghost" size="xs" title="Accept Ours" aria-label={`Accept ours for conflict ${conflict.id + 1}`} onClick={() => choose(conflict.id, "ours")} className="font-mono">&gt;&gt;</Button><Button variant="ghost" size="xs" title="Accept Theirs" aria-label={`Accept theirs for conflict ${conflict.id + 1}`} onClick={() => choose(conflict.id, "theirs")} className="font-mono">&lt;&lt;</Button><Button variant="ghost" size="xs" onClick={() => choose(conflict.id, "both")}>Both</Button><Button variant="ghost" size="xs" aria-label={`Dismiss conflict ${conflict.id + 1}`} onClick={() => choose(conflict.id, "dismissed")}>×</Button></div>)}
     </div>}
   </div>;
 }

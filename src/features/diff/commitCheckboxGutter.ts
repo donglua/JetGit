@@ -14,7 +14,7 @@ interface GutterOptions {
 function checkbox(checked: boolean, indeterminate: boolean, label: string, onClick: () => void) {
   const input = document.createElement("input");
   input.type = "checkbox"; input.checked = checked; input.indeterminate = indeterminate;
-  input.title = label; input.style.margin = "0"; input.style.width = "12px"; input.style.height = "12px";
+  input.title = label; input.setAttribute("aria-label", label); input.style.margin = "0"; input.style.width = "12px"; input.style.height = "12px"; input.style.accentColor = "var(--accent)";
   input.onclick = (event) => { event.stopPropagation(); onClick(); };
   return input;
 }
@@ -40,7 +40,7 @@ export function commitCheckboxGutter(options: GutterOptions): Extension {
         const count = indices.filter((index) => selection.kind === "full" || (selection.kind === "partial" && selection.selectedLineIndices.includes(index))).length;
         container.appendChild(checkbox(count === indices.length, count > 0 && count < indices.length, "Include hunk in commit", () => options.onToggleHunk(this.info.hunkId)));
         const rollback = document.createElement("button");
-        rollback.textContent = "↩"; rollback.title = "Rollback hunk"; rollback.style.color = "#868A91"; rollback.style.padding = "0 2px";
+        rollback.textContent = "↩"; rollback.title = "Rollback hunk"; rollback.setAttribute("aria-label", "Rollback hunk"); rollback.style.color = "var(--text-muted)"; rollback.style.padding = "0 2px"; rollback.style.borderRadius = "3px";
         rollback.onclick = (event) => { event.stopPropagation(); options.onRollbackHunk(this.info.hunkId); };
         container.appendChild(rollback);
       } else {

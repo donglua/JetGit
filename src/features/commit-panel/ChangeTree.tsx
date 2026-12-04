@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight, File, Folder, MoreHorizontal } from "lucide-react";
 import { useMemo, useState, type MouseEvent } from "react";
 import { api } from "../../api/tauri";
+import { menuClassName, menuItemClassName, menuItemDangerClassName } from "../../components/ui";
 import { asAppError, type FileChange } from "../../types/ipc";
 import { useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
@@ -15,9 +16,10 @@ function SelectionCheckbox({ node, disabled }: { node: ChangeTreeNode; disabled:
   return <input
     ref={(input) => { if (input) input.indeterminate = state === "indeterminate"; }}
     type="checkbox" checked={state === "checked"} disabled={disabled}
+    aria-label={`Include ${node.name} in commit`}
     onClick={(event) => event.stopPropagation()}
     onChange={() => node.isDirectory ? toggleFolder(collectLeafPaths(node), state === "unchecked") : toggleFile(node.path)}
-    className="m-0 h-3 w-3 shrink-0 accent-[#3574F0]"
+    className="m-0 h-3.5 w-3.5 shrink-0 accent-accent"
   />;
 }
 
@@ -28,24 +30,32 @@ function NodeRow({ node, depth, collapsed, toggleCollapsed, disabled, untracked,
   const repo = useWorkspaceStore((state) => state.activeRepo);
   const openWorkingDiff = useEditorStore((state) => state.openWorkingDiff);
   const promoteTab = useEditorStore((state) => state.promoteTab);
+  const activeTabId = useEditorStore((state) => state.activeTabId);
   const isCollapsed = collapsed.has(node.path);
-  const color = node.file?.kind === "untracked" ? "text-[#C77D55]" : node.file?.kind === "added" ? "text-[#73A77B]" : node.file?.kind === "deleted" ? "text-[#868A91] line-through" : "text-[#7CA3F8]";
+  const selected = !node.isDirectory && activeTabId === `working-diff:${repo ?? ""}::${node.path}`;
+  const color = node.file?.kind === "untracked" ? "text-vcs-untracked" : node.file?.kind === "added" ? "text-vcs-added" : node.file?.kind === "deleted" ? "text-vcs-deleted line-through" : "text-vcs-modified";
+  const open = () => node.isDirectory ? toggleCollapsed(node.path) : openWorkingDiff(node.path, node.file?.oldPath, true);
   return <>
     <div
-      onClick={() => node.isDirectory ? toggleCollapsed(node.path) : openWorkingDiff(node.path, node.file?.oldPath, true)}
+      role="treeitem"
+      aria-expanded={node.isDirectory ? !isCollapsed : undefined}
+      aria-selected={selected}
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } }}
       onDoubleClick={() => !node.isDirectory && promoteTab(`working-diff:${repo ?? ""}::${node.path}`)}
       onContextMenu={(event) => onContext(event, node)}
-      className="group flex h-6 cursor-pointer items-center gap-1.5 pr-2 text-ui hover:bg-[#35373B]"
-      style={{ paddingLeft: 6 + depth * 13 }} title={node.file?.oldPath ? `${node.file.oldPath} → ${node.path}` : node.path}
+      className={`group flex h-7 cursor-pointer items-center gap-1.5 pr-2 text-ui transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
+      style={{ paddingLeft: 8 + depth * 13 }} title={node.file?.oldPath ? `${node.file.oldPath} → ${node.path}` : node.path}
     >
       <SelectionCheckbox node={node} disabled={disabled} />
-      {node.isDirectory ? (isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />) : <span className="w-3" />}
-      {node.isDirectory ? <Folder size={13} className="text-[#868A91]" /> : <File size={13} className={color} />}
-      <span className={`truncate ${node.isDirectory ? "text-[#BCBEC4]" : color}`}>{node.name}</span>
-      {node.file?.oldPath && <span className="text-[11px] text-[#868A91]">R</span>}
-      <button onClick={(event) => { event.stopPropagation(); onContext(event, node); }} className="ml-auto hidden p-0.5 text-[#868A91] group-hover:block"><MoreHorizontal size={13} /></button>
+      {node.isDirectory ? (isCollapsed ? <ChevronRight size={12} className="shrink-0 text-muted" /> : <ChevronDown size={12} className="shrink-0 text-muted" />) : <span className="w-3 shrink-0" />}
+      {node.isDirectory ? <Folder size={13} strokeWidth={1.7} className="shrink-0 text-secondary" /> : <File size={13} strokeWidth={1.7} className={`shrink-0 ${color}`} />}
+      <span className={`truncate ${node.isDirectory ? "text-secondary" : color}`}>{node.name}</span>
+      {node.file?.oldPath && <span className="rounded bg-hover px-1 font-mono text-[10px] text-muted">R</span>}
+      <button aria-label={`Actions for ${node.name}`} onClick={(event) => { event.stopPropagation(); onContext(event, node); }} className="ml-auto hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-active hover:text-primary group-hover:flex focus-visible:flex"><MoreHorizontal size={13} /></button>
     </div>
-    {node.isDirectory && !isCollapsed && node.children.map((child) => <NodeRow key={child.path} node={child} depth={depth + 1} collapsed={collapsed} toggleCollapsed={toggleCollapsed} disabled={disabled} untracked={untracked} onContext={onContext} />)}
+    {node.isDirectory && !isCollapsed && <div role="group">{node.children.map((child) => <NodeRow key={child.path} node={child} depth={depth + 1} collapsed={collapsed} toggleCollapsed={toggleCollapsed} disabled={disabled} untracked={untracked} onContext={onContext} />)}</div>}
   </>;
 }
 
@@ -83,14 +93,14 @@ export default function ChangeTree({ title, files, untracked = false }: { title:
     } catch (error) { useGitStore.setState({ errorToast: asAppError(error) }); }
   };
   if (!files.length) return null;
-  return <div className="min-h-0" onClick={() => setMenu(null)}>
-    <div className="flex h-7 items-center px-2 text-xs font-medium text-[#A8ADB7]">{title}<span className="ml-2 text-[#868A91]">{files.length}</span></div>
-    <div>{nodes.map((node) => <NodeRow key={node.path} node={node} depth={0} collapsed={collapsed} toggleCollapsed={toggleCollapsed} disabled={disabled} untracked={untracked} onContext={context} />)}</div>
-    {menu && <div className="fixed z-50 w-44 rounded border border-[#43454A] bg-[#2B2D30] py-1 text-ui shadow-2xl" style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
-      {!menu.node.isDirectory && <><button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => void action("diff")}>Show Diff</button><button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => void action("source")}>Open Source</button></>}
-      <button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => void action("rollback")}>Rollback…</button>
-      <button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => void action("ignore")}>Add to .gitignore</button>
-      {untracked && <button className="block w-full px-3 py-1.5 text-left text-[#F75464] hover:bg-[#35373B]" onClick={() => void action("delete")}>Delete…</button>}
+  return <section className="min-h-0 pt-1" onClick={() => setMenu(null)}>
+    <div className="flex h-7 items-center px-3 text-xs font-medium text-secondary">{title}<span className="ml-2 font-mono text-[10px] text-muted">{files.length}</span></div>
+    <div role="tree" aria-label={title}>{nodes.map((node) => <NodeRow key={node.path} node={node} depth={0} collapsed={collapsed} toggleCollapsed={toggleCollapsed} disabled={disabled} untracked={untracked} onContext={context} />)}</div>
+    {menu && <div role="menu" className={`fixed z-50 w-48 ${menuClassName}`} style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
+      {!menu.node.isDirectory && <><button role="menuitem" className={menuItemClassName} onClick={() => void action("diff")}>Show Diff</button><button role="menuitem" className={menuItemClassName} onClick={() => void action("source")}>Open Source</button><div className="mx-1 my-1 h-px bg-line" /></>}
+      <button role="menuitem" className={menuItemClassName} onClick={() => void action("rollback")}>Rollback…</button>
+      <button role="menuitem" className={menuItemClassName} onClick={() => void action("ignore")}>Add to .gitignore</button>
+      {untracked && <button role="menuitem" className={menuItemDangerClassName} onClick={() => void action("delete")}>Delete…</button>}
     </div>}
-  </div>;
+  </section>;
 }

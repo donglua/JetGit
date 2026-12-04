@@ -1,5 +1,6 @@
 import { ChevronDown, GitCommitHorizontal, LoaderCircle, Upload } from "lucide-react";
 import { useState } from "react";
+import { Button, fieldClassName, menuClassName, menuItemClassName } from "../../components/ui";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 
@@ -9,22 +10,27 @@ export default function CommitComposer() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const specialState = status?.state === "merging" || status?.state === "cherryPicking";
   const disabled = !repo || !status?.isGitRepo || !commitMessage.trim() || !!busyAction || (status?.conflicts.length ?? 0) > 0;
-  return <div className="relative shrink-0 border-t border-[#393B40] bg-[#2B2D30] p-2">
-    <textarea value={commitMessage} onChange={(event) => setCommitMessage(event.target.value)} placeholder="Commit Message" className="h-24 w-full resize-none rounded border border-[#43454A] bg-[#1E1F22] p-2 text-ui leading-5 text-[#BCBEC4] outline-none placeholder:text-[#6E7278] focus:border-[#3574F0] select-text" />
-    <div className="mt-1.5 flex h-6 items-center gap-3 text-ui">
-      <label className={`flex items-center gap-1.5 ${status?.isUnbornHead || specialState ? "opacity-40" : ""}`}><input type="checkbox" checked={amend} disabled={status?.isUnbornHead || specialState} onChange={(event) => repo && void setAmend(repo, event.target.checked)} />Amend</label>
-      <button onClick={() => setHistoryOpen(!historyOpen)} className="ml-auto flex items-center gap-1 text-[#868A91] hover:text-[#BCBEC4]">History<ChevronDown size={12} /></button>
+  return <section aria-label="Commit composer" className="relative shrink-0 border-t border-line bg-chrome p-3">
+    <div className="mb-2 flex h-6 items-center">
+      <label htmlFor="commit-message" className="text-xs font-medium text-secondary">Commit message</label>
+      <Button variant="ghost" size="xs" onClick={() => setHistoryOpen(!historyOpen)} aria-expanded={historyOpen} aria-haspopup="menu" className="ml-auto text-[11px] text-muted!">History<ChevronDown size={12} className={`transition-transform duration-150 ${historyOpen ? "rotate-180" : ""}`} /></Button>
     </div>
-    {historyOpen && <div className="absolute bottom-full right-2 z-30 mb-1 max-h-56 w-[calc(100%-16px)] overflow-auto rounded border border-[#43454A] bg-[#2B2D30] p-1 shadow-xl">
-      {recentMessages.length ? recentMessages.map((message, index) => <button key={`${index}:${message}`} onClick={() => { setCommitMessage(message); setHistoryOpen(false); }} className="block w-full truncate rounded px-2 py-1.5 text-left text-ui hover:bg-[#35373B]" title={message}>{message.split("\n")[0]}</button>) : <div className="p-2 text-ui text-[#868A91]">No recent messages</div>}
+    <textarea id="commit-message" value={commitMessage} onChange={(event) => setCommitMessage(event.target.value)} placeholder="Describe what changed and why" className={`h-24 resize-none px-3 py-2 leading-5 select-text ${fieldClassName}`} />
+    <div className="mt-2 flex h-5 items-center gap-3 text-ui">
+      <label className={`flex cursor-pointer items-center gap-2 text-secondary ${status?.isUnbornHead || specialState ? "cursor-default opacity-40" : ""}`}><input type="checkbox" checked={amend} disabled={status?.isUnbornHead || specialState} onChange={(event) => repo && void setAmend(repo, event.target.checked)} className="m-0 h-3.5 w-3.5" />Amend previous commit</label>
+      <kbd className="ml-auto font-mono text-[10px] text-muted">⌘ K</kbd>
+    </div>
+    {historyOpen && <div role="menu" aria-label="Recent commit messages" className={`absolute bottom-full right-3 z-30 mb-2 max-h-56 w-[calc(100%-24px)] overflow-auto ${menuClassName}`}>
+      <div className="px-2.5 pb-1.5 pt-1 text-[11px] font-medium text-muted">Recent messages</div>
+      {recentMessages.length ? recentMessages.map((message, index) => <button role="menuitem" key={`${index}:${message}`} onClick={() => { setCommitMessage(message); setHistoryOpen(false); }} className={menuItemClassName} title={message}><span className="truncate">{message.split("\n")[0]}</span></button>) : <div className="px-2.5 py-3 text-center text-ui text-muted">No recent messages</div>}
     </div>}
-    <div className="mt-1 flex gap-2">
-      <button disabled={disabled} onClick={() => repo && void commit(repo)} className="flex flex-1 items-center justify-center gap-1.5 rounded bg-[#3574F0] px-2 py-1.5 text-ui text-white hover:bg-[#4682F2]">
-        {busyAction === "commit" ? <LoaderCircle size={13} className="animate-spin" /> : <GitCommitHorizontal size={13} />}Commit
-      </button>
-      <button disabled={disabled} onClick={() => repo && void commit(repo, true)} className="flex flex-1 items-center justify-center gap-1.5 rounded border border-[#43454A] px-2 py-1.5 text-ui hover:bg-[#35373B]">
-        {busyAction === "commit-push" ? <LoaderCircle size={13} className="animate-spin" /> : <Upload size={13} />}Commit and Push
-      </button>
+    <div className="mt-3 grid grid-cols-2 gap-2">
+      <Button variant="primary" disabled={disabled} onClick={() => repo && void commit(repo)}>
+        {busyAction === "commit" ? <LoaderCircle size={14} className="animate-spin" /> : <GitCommitHorizontal size={14} strokeWidth={1.8} />}Commit
+      </Button>
+      <Button variant="secondary" disabled={disabled} onClick={() => repo && void commit(repo, true)}>
+        {busyAction === "commit-push" ? <LoaderCircle size={14} className="animate-spin" /> : <Upload size={14} strokeWidth={1.8} />}Commit &amp; Push
+      </Button>
     </div>
-  </div>;
+  </section>;
 }

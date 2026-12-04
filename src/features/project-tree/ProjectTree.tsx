@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight, Eye, EyeOff, File, FilePlus, Folder, FolderOpen, FolderPlus, MoreHorizontal } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 import { api } from "../../api/tauri";
+import { Button, EmptyState, fieldClassName, IconButton, menuClassName, menuItemClassName, menuItemDangerClassName, PanelHeader } from "../../components/ui";
 import { asAppError, type DirEntry } from "../../types/ipc";
 import { useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
@@ -8,25 +9,31 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 
 function TreeEntry({ entry, depth, onContext }: { entry: DirEntry; depth: number; onContext: (event: MouseEvent, entry: DirEntry | null) => void }) {
   const { activeRepo, directoryChildren, expandedDirs, toggleDirectory } = useWorkspaceStore();
-  const { openSource, promoteTab } = useEditorStore();
+  const { openSource, promoteTab, activeTabId } = useEditorStore();
   const expanded = expandedDirs.includes(entry.relPath);
   const sourceId = `source:${activeRepo ?? ""}::${entry.relPath}`;
+  const selected = !entry.isDir && activeTabId === sourceId;
   const open = () => entry.isDir ? void toggleDirectory(entry.relPath) : openSource(entry.relPath, true);
   return <>
     <div
+      role="treeitem"
+      aria-expanded={entry.isDir ? expanded : undefined}
+      aria-selected={selected}
+      tabIndex={0}
       onClick={open}
+      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } }}
       onDoubleClick={() => !entry.isDir && promoteTab(sourceId)}
       onContextMenu={(event) => onContext(event, entry)}
-      className={`group flex h-6 cursor-pointer items-center gap-1.5 pr-2 text-ui hover:bg-[#35373B] ${entry.isIgnored ? "text-[#6E7278]" : "text-[#BCBEC4]"}`}
-      style={{ paddingLeft: 8 + depth * 14 }}
+      className={`group flex h-7 cursor-pointer items-center gap-1.5 pr-2 text-ui transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected text-primary shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : entry.isIgnored ? "text-disabled" : "text-secondary"}`}
+      style={{ paddingLeft: 10 + depth * 14 }}
       title={entry.relPath}
     >
-      {entry.isDir ? (expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : <span className="w-3" />}
-      {entry.isDir ? (expanded ? <FolderOpen size={14} className="text-[#A8ADB7]" /> : <Folder size={14} className="text-[#A8ADB7]" />) : <File size={14} className="text-[#868A91]" />}
+      {entry.isDir ? (expanded ? <ChevronDown size={12} className="shrink-0 text-muted" /> : <ChevronRight size={12} className="shrink-0 text-muted" />) : <span className="w-3 shrink-0" />}
+      {entry.isDir ? (expanded ? <FolderOpen size={14} strokeWidth={1.7} className="shrink-0 text-secondary" /> : <Folder size={14} strokeWidth={1.7} className="shrink-0 text-secondary" />) : <File size={14} strokeWidth={1.7} className={`shrink-0 ${selected ? "text-accent-text" : "text-muted"}`} />}
       <span className="truncate">{entry.name}</span>
-      <button onClick={(event) => { event.stopPropagation(); onContext(event, entry); }} className="ml-auto hidden p-0.5 group-hover:block"><MoreHorizontal size={13} /></button>
+      <button aria-label={`Actions for ${entry.name}`} onClick={(event) => { event.stopPropagation(); onContext(event, entry); }} className="ml-auto hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-active hover:text-primary group-hover:flex focus-visible:flex"><MoreHorizontal size={13} /></button>
     </div>
-    {entry.isDir && expanded && (directoryChildren[entry.relPath] ?? []).map((child) => <TreeEntry key={child.relPath} entry={child} depth={depth + 1} onContext={onContext} />)}
+    {entry.isDir && expanded && <div role="group">{(directoryChildren[entry.relPath] ?? []).map((child) => <TreeEntry key={child.relPath} entry={child} depth={depth + 1} onContext={onContext} />)}</div>}
   </>;
 }
 
@@ -62,34 +69,39 @@ export default function ProjectTree() {
     try { await api.renameEntry(activeRepo, menu.entry.relPath, parts.join("/")); setRenaming(false); setName(""); setMenu(null); await refresh(); }
     catch (error) { useGitStore.setState({ errorToast: asAppError(error) }); }
   };
-  return <div className="flex h-full min-h-0 flex-col bg-[#25272A]" onClick={() => !creating && !renaming && setMenu(null)}>
-    <div className="flex h-9 shrink-0 items-center border-b border-[#393B40] px-3 text-ui font-medium">
-      Project
-      <div className="ml-auto flex items-center gap-1">
-        <button title="New file" onClick={() => { setCreating("file"); setMenu({ x: 0, y: 0, entry: null }); }} className="rounded p-1 hover:bg-[#35373B]"><FilePlus size={14} /></button>
-        <button title="New folder" onClick={() => { setCreating("folder"); setMenu({ x: 0, y: 0, entry: null }); }} className="rounded p-1 hover:bg-[#35373B]"><FolderPlus size={14} /></button>
-        <button title={showIgnored ? "Hide ignored files" : "Show ignored files"} onClick={() => setShowIgnored(!showIgnored)} className="rounded p-1 hover:bg-[#35373B]">{showIgnored ? <Eye size={14} /> : <EyeOff size={14} />}</button>
-      </div>
-    </div>
-    <div className="min-h-0 flex-1 overflow-auto py-1" onContextMenu={(event) => context(event, null)}>
+  const closeForm = () => { setCreating(null); setRenaming(false); setMenu(null); };
+  return <section aria-label="Project panel" className="flex h-full min-h-0 flex-col bg-panel" onClick={() => !creating && !renaming && setMenu(null)}>
+    <PanelHeader title="Project" actions={<>
+      <IconButton label="New file" size="sm" onClick={() => { setCreating("file"); setMenu({ x: 0, y: 0, entry: null }); }}><FilePlus size={14} /></IconButton>
+      <IconButton label="New folder" size="sm" onClick={() => { setCreating("folder"); setMenu({ x: 0, y: 0, entry: null }); }}><FolderPlus size={14} /></IconButton>
+      <IconButton label={showIgnored ? "Hide ignored files" : "Show ignored files"} selected={showIgnored} size="sm" onClick={() => setShowIgnored(!showIgnored)}>{showIgnored ? <Eye size={14} /> : <EyeOff size={14} />}</IconButton>
+    </>} />
+    <div role="tree" aria-label="Project files" className="min-h-0 flex-1 overflow-auto py-1.5" onContextMenu={(event) => context(event, null)}>
       {(directoryChildren[""] ?? []).map((entry) => <TreeEntry key={entry.relPath} entry={entry} depth={0} onContext={context} />)}
-      {activeRepo && !directoryChildren[""]?.length && <div className="p-4 text-center text-ui text-[#868A91]">Empty directory</div>}
+      {activeRepo && !directoryChildren[""]?.length && <EmptyState compact icon={FolderOpen} title="Empty directory" description="Create a file or folder to start building your project." />}
     </div>
-    {menu && !creating && !renaming && <div className="fixed z-50 w-48 rounded border border-[#43454A] bg-[#2B2D30] py-1 text-ui shadow-2xl" style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
-      <button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => { setCreating("file"); }}>New File…</button>
-      <button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => { setCreating("folder"); }}>New Folder…</button>
+    {menu && !creating && !renaming && <div role="menu" className={`fixed z-50 w-48 ${menuClassName}`} style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
+      <button role="menuitem" className={menuItemClassName} onClick={() => { setCreating("file"); }}>New File…</button>
+      <button role="menuitem" className={menuItemClassName} onClick={() => { setCreating("folder"); }}>New Folder…</button>
       {menu.entry && <>
-        <button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => void action("rename")}>Rename…</button>
-        <button className="block w-full px-3 py-1.5 text-left hover:bg-[#35373B]" onClick={() => void action("reveal")}>Reveal in Finder</button>
-        <button className="block w-full px-3 py-1.5 text-left text-[#F75464] hover:bg-[#35373B]" onClick={() => void action("delete")}>Delete</button>
+        <div className="mx-1 my-1 h-px bg-line" />
+        <button role="menuitem" className={menuItemClassName} onClick={() => void action("rename")}>Rename…</button>
+        <button role="menuitem" className={menuItemClassName} onClick={() => void action("reveal")}>Reveal in Finder</button>
+        <button role="menuitem" className={menuItemDangerClassName} onClick={() => void action("delete")}>Delete</button>
       </>}
     </div>}
-    {(creating || renaming) && <div className="fixed inset-0 z-[60] flex items-start justify-center bg-black/20 pt-24" onClick={() => { setCreating(null); setRenaming(false); setMenu(null); }}>
-      <form onClick={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); void (renaming ? rename() : create()); }} className="w-80 rounded border border-[#43454A] bg-[#2B2D30] p-4 shadow-2xl">
-        <label className="text-ui">{renaming ? "Rename entry" : creating === "folder" ? "New folder" : "New file"}</label>
-        <input autoFocus value={name} onChange={(event) => setName(event.target.value)} className="mt-2 w-full rounded border border-[#43454A] bg-[#1E1F22] px-2 py-1.5 text-ui outline-none focus:border-[#3574F0]" />
-        <div className="mt-3 flex justify-end gap-2"><button type="button" onClick={() => { setCreating(null); setRenaming(false); setMenu(null); }} className="px-2 py-1 text-ui">Cancel</button><button disabled={!name.trim()} className="rounded bg-[#3574F0] px-3 py-1 text-ui text-white">OK</button></div>
+    {(creating || renaming) && <dialog
+      ref={(dialog) => { if (dialog && !dialog.open) dialog.showModal(); }}
+      aria-labelledby="entry-dialog-title"
+      onCancel={(event) => { event.preventDefault(); closeForm(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) closeForm(); }}
+      className="fixed inset-x-0 top-0 mx-auto mt-24 w-84 max-w-[calc(100%-32px)] rounded-lg border border-line-strong bg-overlay p-0 text-primary shadow-overlay backdrop:bg-editor/60"
+    >
+      <form onClick={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); void (renaming ? rename() : create()); }} className="p-5">
+        <label id="entry-dialog-title" htmlFor="entry-name" className="text-ui font-medium text-primary">{renaming ? "Rename entry" : creating === "folder" ? "New folder" : "New file"}</label>
+        <input id="entry-name" autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder={renaming ? "Entry name" : creating === "folder" ? "Folder name" : "File name"} className={`mt-3 h-9 px-3 ${fieldClassName}`} />
+        <div className="mt-4 flex justify-end gap-2"><Button variant="ghost" onClick={closeForm}>Cancel</Button><Button variant="primary" type="submit" disabled={!name.trim()}>OK</Button></div>
       </form>
-    </div>}
-  </div>;
+    </dialog>}
+  </section>;
 }

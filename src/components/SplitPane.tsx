@@ -45,11 +45,25 @@ export default function SplitPane({ direction = "horizontal", initialSize = 300,
       <div className="min-h-0 min-w-0 overflow-hidden" style={{ [horizontal ? "width" : "height"]: size, flexShrink: 0 }}>{first}</div>
       <div
         role="separator"
+        aria-label={horizontal ? "Resize sidebar" : "Resize Git Log"}
         aria-orientation={horizontal ? "vertical" : "horizontal"}
+        aria-valuemin={minSize}
+        aria-valuemax={maxSize}
+        aria-valuenow={Math.round(size)}
+        tabIndex={0}
         onPointerDown={startDrag}
-        className={`${horizontal ? "w-px cursor-col-resize" : "h-px cursor-row-resize"} shrink-0 bg-[#393B40] hover:bg-[#3574F0] z-20`}
+        onKeyDown={(event) => {
+          const decreasing = horizontal ? event.key === "ArrowLeft" : event.key === "ArrowUp";
+          const increasing = horizontal ? event.key === "ArrowRight" : event.key === "ArrowDown";
+          if (!decreasing && !increasing && event.key !== "Home" && event.key !== "End") return;
+          event.preventDefault();
+          const available = horizontal ? container.current?.clientWidth ?? 1000 : container.current?.clientHeight ?? 800;
+          const upper = Math.min(maxSize, available - 80);
+          setSize((current) => event.key === "Home" ? minSize : event.key === "End" ? upper : Math.max(minSize, Math.min(upper, current + (increasing ? 1 : -1) * (event.shiftKey ? 32 : 8))));
+        }}
+        className={`${horizontal ? "w-px cursor-col-resize after:inset-y-0 after:-inset-x-1" : "h-px cursor-row-resize after:inset-x-0 after:-inset-y-1"} relative z-20 shrink-0 bg-line transition-colors duration-150 after:absolute after:content-[''] hover:bg-accent focus-visible:bg-accent`}
       />
-      <div className="flex-1 min-h-0 min-w-0 overflow-hidden">{second}</div>
+      <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{second}</div>
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { api, onRepoChanged } from "../../api/tauri";
 import ErrorToast from "../../components/ErrorToast";
 import SplitPane from "../../components/SplitPane";
+import { IconButton } from "../../components/ui";
 import { useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
@@ -62,20 +63,27 @@ export default function WorkbenchLayout() {
   const workbench = logVisible
     ? <SplitPane direction="vertical" initialSize={Math.max(360, window.innerHeight - 390)} minSize={280} maxSize={1600} className="h-full" first={<EditorArea />} second={<GitLogDrawer />} />
     : <EditorArea />;
-  const railButton = (mode: "project" | "commit", label: string, Icon: typeof Folder, badge?: number) => <button title={label} onClick={() => toggleSidebar(mode)} className={`relative flex h-10 w-10 items-center justify-center ${sidebarVisible && sidebarMode === mode ? "bg-[#35373B] text-white" : "text-[#868A91] hover:text-[#BCBEC4]"}`}><Icon size={18} />{!!badge && <span className="absolute right-0.5 top-0.5 min-w-4 rounded-full bg-[#3574F0] px-1 text-[11px] leading-4 text-white">{badge}</span>}</button>;
-  return <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#1E1F22] text-[#BCBEC4]">
+  const railButton = (mode: "project" | "commit", label: string, Icon: typeof Folder, badge?: number) => {
+    const selected = sidebarVisible && sidebarMode === mode;
+    return <IconButton label={label} selected={selected} onClick={() => toggleSidebar(mode)} className={`relative h-10 w-10 rounded-lg ${selected ? "shadow-[inset_2px_0_0_var(--accent)]" : ""}`}>
+      <Icon size={18} strokeWidth={1.7} />
+      {!!badge && <span className="absolute right-0 top-0 min-w-4 rounded-full bg-accent px-1 text-[10px] font-medium leading-4 text-white ring-2 ring-chrome">{badge}</span>}
+    </IconButton>;
+  };
+  return <div className="relative flex h-full w-full flex-col overflow-hidden bg-editor text-primary">
+    <h1 className="sr-only">JetGit Workbench</h1>
     <TopToolbar />
     <div className="flex min-h-0 flex-1">
-      <div className="flex w-10 shrink-0 flex-col border-r border-[#393B40] bg-[#2B2D30]">
+      <nav aria-label="Workbench views" className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-line bg-chrome py-2">
         {railButton("project", "Project (⌘1)", Folder)}
         {railButton("commit", "Commit (⌘0)", GitCommitHorizontal, changes)}
-        <div className="mt-auto"><button title="Git Log (⌘9)" onClick={toggleLog} className={`flex h-10 w-10 items-center justify-center ${logVisible ? "bg-[#35373B] text-white" : "text-[#868A91] hover:text-[#BCBEC4]"}`}><History size={18} /></button></div>
-      </div>
-      <div className="min-w-0 flex-1">
+        <div className="mt-auto"><IconButton label="Git Log (⌘9)" selected={logVisible} onClick={toggleLog} className={`h-10 w-10 rounded-lg ${logVisible ? "shadow-[inset_2px_0_0_var(--accent)]" : ""}`}><History size={18} strokeWidth={1.7} /></IconButton></div>
+      </nav>
+      <main className="min-w-0 flex-1">
         {activeRepo ? (sidebarVisible
-          ? <SplitPane initialSize={300} minSize={220} maxSize={480} className="h-full" first={sidebarMode === "project" ? <ProjectTree /> : <CommitPanel />} second={workbench} />
+          ? <SplitPane initialSize={288} minSize={232} maxSize={480} className="h-full" first={sidebarMode === "project" ? <ProjectTree /> : <CommitPanel />} second={workbench} />
           : workbench) : <EditorArea />}
-      </div>
+      </main>
     </div>
     <ErrorToast />
   </div>;

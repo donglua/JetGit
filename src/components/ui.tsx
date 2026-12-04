@@ -1,0 +1,90 @@
+import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { LucideIcon } from "lucide-react";
+
+const join = (...classes: Array<string | false | undefined>) => classes.filter(Boolean).join(" ");
+
+const buttonVariants = {
+  primary: "border-accent bg-accent text-white hover:border-accent-hover hover:bg-accent-hover",
+  secondary: "border-line-strong bg-chrome text-primary hover:bg-hover",
+  ghost: "border-transparent text-secondary hover:bg-hover hover:text-primary",
+  danger: "border-danger/30 bg-danger/10 text-danger hover:bg-danger/20",
+};
+
+const buttonSizes = {
+  xs: "h-6 gap-1 px-1.5 text-xs",
+  sm: "h-7 gap-1.5 px-2.5 text-xs",
+  md: "h-8 gap-2 px-3 text-ui",
+};
+
+type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: keyof typeof buttonVariants;
+  size?: keyof typeof buttonSizes;
+};
+
+export function Button({ variant = "secondary", size = "md", className, type = "button", ...props }: ButtonProps) {
+  return <button
+    type={type}
+    className={join(
+      "inline-flex shrink-0 items-center justify-center rounded-md border font-medium transition-[background-color,border-color,color,transform] duration-150 motion-safe:active:translate-y-px disabled:pointer-events-none disabled:opacity-40",
+      buttonVariants[variant],
+      buttonSizes[size],
+      className,
+    )}
+    {...props}
+  />;
+}
+
+type IconButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+  label: string;
+  selected?: boolean;
+  size?: "sm" | "md" | "lg";
+};
+
+export function IconButton({ label, selected = false, size = "md", className, type = "button", ...props }: IconButtonProps) {
+  return <button
+    type={type}
+    aria-label={label}
+    title={label}
+    aria-pressed={props.onClick ? selected || undefined : undefined}
+    className={join(
+      "inline-flex shrink-0 items-center justify-center rounded-md border transition-[background-color,border-color,color,transform] duration-150 hover:bg-hover hover:text-primary motion-safe:active:translate-y-px",
+      size === "sm" ? "h-6 w-6" : size === "lg" ? "h-10 w-10" : "h-8 w-8",
+      selected ? "border-line bg-active text-primary" : "border-transparent text-secondary",
+      className,
+    )}
+    {...props}
+  />;
+}
+
+export function PanelHeader({ title, count, actions, className }: { title: string; count?: number; actions?: ReactNode; className?: string }) {
+  return <div className={join("flex h-10 shrink-0 items-center border-b border-line bg-chrome px-3", className)}>
+    <h2 className="text-ui font-medium tracking-[-0.01em] text-primary">{title}</h2>
+    {count !== undefined && <span className="ml-2 min-w-5 rounded-full bg-hover px-1.5 py-0.5 text-center font-mono text-[10px] leading-4 text-secondary">{count}</span>}
+    {actions && <div className="ml-auto flex items-center gap-0.5">{actions}</div>}
+  </div>;
+}
+
+export function EmptyState({ icon: Icon, title, description, action, compact = false }: { icon: LucideIcon; title: string; description?: string; action?: ReactNode; compact?: boolean }) {
+  return <div className={join("flex h-full flex-col items-center justify-center px-6 text-center", compact ? "gap-2 py-6" : "gap-3 py-10")}>
+    <Icon size={compact ? 24 : 36} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
+    <div className={join("font-medium text-primary", compact ? "text-ui" : "text-base")}>{title}</div>
+    {description && <p className="max-w-72 text-[13px] leading-5 text-muted">{description}</p>}
+    {action && <div className="mt-1">{action}</div>}
+  </div>;
+}
+
+export function Badge({ children, tone = "neutral", className }: { children: ReactNode; tone?: "neutral" | "accent" | "success" | "warning" | "danger"; className?: string }) {
+  const tones = {
+    neutral: "border-line bg-hover text-secondary",
+    accent: "border-accent/30 bg-accent/15 text-accent-text",
+    success: "border-success/30 bg-success/10 text-success",
+    warning: "border-warning/30 bg-warning/10 text-warning",
+    danger: "border-danger/30 bg-danger/10 text-danger",
+  };
+  return <span className={join("inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-4", tones[tone], className)}>{children}</span>;
+}
+
+export const fieldClassName = "w-full rounded-md border border-line-strong bg-input text-ui text-primary outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-accent/20";
+export const menuClassName = "rounded-lg border border-line-strong bg-overlay p-1.5 text-ui text-primary shadow-overlay";
+export const menuItemClassName = "flex h-8 w-full items-center rounded-md px-2.5 text-left text-primary transition-colors duration-150 hover:bg-hover";
+export const menuItemDangerClassName = "flex h-8 w-full items-center rounded-md px-2.5 text-left text-danger transition-colors duration-150 hover:bg-hover";

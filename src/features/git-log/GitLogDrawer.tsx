@@ -1,6 +1,7 @@
-import { GitBranchPlus, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
+import { GitBranchPlus, History, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import SplitPane from "../../components/SplitPane";
+import { Badge, Button, EmptyState, IconButton, PanelHeader } from "../../components/ui";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { computeGraphLayout } from "../../utils/graphLayout";
@@ -24,29 +25,37 @@ export default function GitLogDrawer() {
   const rows = useMemo(() => computeGraphLayout(logItems), [logItems]);
   const laneCount = Math.max(1, ...rows.flatMap((row) => [row.lane + 1, ...row.passingLanes.map((lane) => lane + 1)]));
   useEffect(() => { if (repo && status?.isGitRepo && !logItems.length) void loadLog(repo, true); }, [repo, status?.isGitRepo]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (status && !status.isGitRepo) return <div className="flex h-full items-center justify-center gap-3 bg-[#25272A] text-ui text-[#868A91]"><GitBranchPlus size={18} />Git Log is unavailable outside a Git repository.<button onClick={() => repo && void initRepo(repo)} className="rounded bg-[#3574F0] px-3 py-1 text-white">Initialize Git</button></div>;
+  if (status && !status.isGitRepo) return <div className="h-full border-t border-line bg-panel"><EmptyState icon={GitBranchPlus} title="Git Log needs a repository" description="Initialize Git in this directory to start building a commit history." action={<Button variant="primary" onClick={() => repo && void initRepo(repo)}>Initialize Git</Button>} /></div>;
   const applyFilter = (nextBranch = branch, nextSearch = search) => {
     if (!repo) return;
     setLogFilter(nextBranch || null, nextSearch.trim());
     void useGitStore.getState().loadLog(repo, true);
   };
-  return <div className="flex h-full min-h-0 flex-col border-t border-[#393B40] bg-[#25272A]">
-    <div className="flex h-9 shrink-0 items-center gap-2 border-b border-[#393B40] px-3">
-      <span className="text-ui font-medium">Git Log</span>
-      <select value={branch} onChange={(event) => { const nextBranch = event.target.value; setBranch(nextBranch); applyFilter(nextBranch, search); }} className="h-6 max-w-40 rounded border border-[#43454A] bg-[#1E1F22] px-1 text-ui outline-none"><option value="">All Branches</option>{branches.filter((item) => !item.isRemote).map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select>
-      <form onSubmit={(event) => { event.preventDefault(); applyFilter(); }} className="flex h-6 w-56 items-center gap-1 rounded border border-[#43454A] bg-[#1E1F22] px-2"><Search size={12} className="text-[#868A91]" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search commits" className="min-w-0 flex-1 bg-transparent text-ui outline-none" />{search && <button type="button" onClick={() => { setSearch(""); applyFilter(branch, ""); }}><X size={11} /></button>}</form>
-      <button title="Refresh" disabled={logLoading} onClick={() => repo && void loadLog(repo, true)} className="rounded p-1 hover:bg-[#35373B]"><RefreshCw size={13} className={logLoading ? "animate-spin" : ""} /></button>
-    </div>
-    <SplitPane initialSize={620} minSize={320} maxSize={900} className="min-h-0 flex-1" first={<div className="h-full overflow-auto">
-      {logItems.map((commit, index) => <div key={commit.hash} onClick={() => repo && void selectCommit(repo, commit.hash)} className={`flex h-8 cursor-pointer items-center pr-3 text-ui hover:bg-[#35373B] ${selectedCommit?.hash === commit.hash ? "bg-[#2E436E]" : ""}`}>
+  return <section aria-label="Git history" className="flex h-full min-h-0 flex-col border-t border-line bg-panel">
+    <PanelHeader title="Git Log" count={logItems.length} actions={<div className="flex items-center gap-1.5">
+      <select aria-label="Filter by branch" value={branch} onChange={(event) => { const nextBranch = event.target.value; setBranch(nextBranch); applyFilter(nextBranch, search); }} className="h-7 max-w-36 rounded-md border border-line bg-input px-2 text-xs text-secondary outline-none transition-colors duration-150 focus:border-accent"><option value="" className="bg-overlay text-primary">All Branches</option>{branches.filter((item) => !item.isRemote).map((item) => <option key={item.name} value={item.name} className="bg-overlay text-primary">{item.name}</option>)}</select>
+      <form role="search" onSubmit={(event) => { event.preventDefault(); applyFilter(); }} className="flex h-7 w-52 items-center gap-1.5 rounded-md border border-line bg-input px-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20"><Search size={12} className="shrink-0 text-muted" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search commits" aria-label="Search commits" className="min-w-0 flex-1 bg-transparent text-xs text-primary outline-none placeholder:text-muted" />{search && <button type="button" aria-label="Clear commit search" onClick={() => { setSearch(""); applyFilter(branch, ""); }} className="text-muted hover:text-primary"><X size={11} /></button>}</form>
+      <IconButton label="Refresh Git Log" size="sm" disabled={logLoading} onClick={() => repo && void loadLog(repo, true)}><RefreshCw size={13} className={logLoading ? "animate-spin" : ""} /></IconButton>
+    </div>} />
+    <SplitPane initialSize={620} minSize={320} maxSize={900} className="min-h-0 flex-1" first={<div role="listbox" aria-label="Commits" className="h-full overflow-auto">
+      {logItems.map((commit, index) => <div
+        key={commit.hash}
+        role="option"
+        aria-selected={selectedCommit?.hash === commit.hash}
+        tabIndex={0}
+        onClick={() => repo && void selectCommit(repo, commit.hash)}
+        onKeyDown={(event) => { if (repo && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); void selectCommit(repo, commit.hash); } }}
+        className={`flex h-9 cursor-pointer items-center border-b border-line/50 pr-3 text-ui transition-colors duration-150 hover:bg-hover ${selectedCommit?.hash === commit.hash ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
+      >
         <CommitGraphSvg row={rows[index]} laneCount={laneCount} />
-        <span className="w-[min(42vw,520px)] shrink-0 truncate" title={commit.subject}>{commit.subject}</span>
-        <div className="flex min-w-0 flex-1 gap-1 overflow-hidden">{commit.refs.slice(0, 3).map((ref) => <span key={ref} className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] ${ref.includes("HEAD") ? "bg-[#355D3A] text-[#9CD6A5]" : "bg-[#3B465D] text-[#A9C2F5]"}`}>{ref}</span>)}</div>
-        <span className="w-28 shrink-0 truncate text-[#868A91]">{commit.authorName}</span><span className="w-16 shrink-0 text-right text-[#868A91]">{relative(commit.timestamp)}</span>
+        <span className="w-[min(42vw,520px)] shrink-0 truncate text-primary" title={commit.subject}>{commit.subject}</span>
+        <div className="flex min-w-0 flex-1 gap-1 overflow-hidden">{commit.refs.slice(0, 3).map((ref) => <Badge key={ref} tone={ref.includes("HEAD") ? "success" : "accent"} className="font-normal">{ref}</Badge>)}</div>
+        <span className="w-28 shrink-0 truncate text-xs text-muted">{commit.authorName}</span><span className="w-16 shrink-0 text-right font-mono text-[11px] text-muted">{relative(commit.timestamp)}</span>
       </div>)}
-      {logLoading && <div className="flex items-center justify-center gap-2 p-3 text-ui text-[#868A91]"><LoaderCircle size={13} className="animate-spin" />Loading…</div>}
-      {!logLoading && !logItems.length && <div className="p-6 text-center text-ui text-[#868A91]">No commits found</div>}
-      {logHasMore && !logLoading && !!logItems.length && <button onClick={() => repo && void loadLog(repo)} className="m-2 rounded px-3 py-1 text-ui text-[#75A5FF] hover:bg-[#35373B]">Load more</button>}
+      {logLoading && !logItems.length && <div aria-busy="true" aria-label="Loading commits">{Array.from({ length: 7 }, (_, index) => <div key={index} className="flex h-9 items-center gap-4 border-b border-line/50 px-4"><div className="h-2 w-2 animate-pulse rounded-full bg-hover" /><div className="h-3 animate-pulse rounded bg-hover" style={{ width: `${62 - index * 4}%` }} /><div className="ml-auto h-3 w-20 animate-pulse rounded bg-hover opacity-60" /></div>)}</div>}
+      {logLoading && !!logItems.length && <div className="flex items-center justify-center gap-2 p-3 text-ui text-muted"><LoaderCircle size={13} className="animate-spin" />Loading…</div>}
+      {!logLoading && !logItems.length && <EmptyState compact icon={History} title="No commits found" description={logBranch || search ? "Try another branch or clear the search filter." : "Commits will appear here after you create your first snapshot."} />}
+      {logHasMore && !logLoading && !!logItems.length && <div className="p-2 text-center"><Button variant="ghost" size="sm" onClick={() => repo && void loadLog(repo)}>Load more</Button></div>}
     </div>} second={<CommitDetailPane />} />
-  </div>;
+  </section>;
 }

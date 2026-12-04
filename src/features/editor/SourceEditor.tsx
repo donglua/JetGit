@@ -6,6 +6,7 @@ import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lin
 import { AlertTriangle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
+import { Button } from "../../components/ui";
 import { asAppError, type TextFileContent } from "../../types/ipc";
 import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
 import { darculaTheme } from "./darculaTheme";
@@ -74,18 +75,24 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
     return () => { disposed = true; view.current?.destroy(); view.current = null; };
   }, [file, tab.id, tab.path, saveActiveTab, setDirtyContent]);
 
-  if (error) return <div className="flex h-full items-center justify-center p-8 text-center text-[#C77D55]"><AlertTriangle className="mr-2" size={18} />{error}</div>;
+  if (error) return <div role="alert" className="flex h-full items-center justify-center gap-2 bg-editor p-8 text-center text-danger"><AlertTriangle size={18} />{error}</div>;
   return (
-    <div className="relative h-full min-h-0 bg-[#1E1F22]">
+    <div className="relative h-full min-h-0 bg-editor">
       {externalConflict && dirty && (
-        <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-3 border-b border-[#765F38] bg-[#403826] px-3 py-2 text-ui text-[#E3C48D]">
-          File changed on disk
-          <button className="rounded bg-[#5A513C] px-2 py-1" onClick={() => void load(true)}>Reload from Disk</button>
-          <button className="rounded px-2 py-1 hover:bg-[#5A513C]" onClick={() => setExternalConflict(tab.id)}>Keep My Changes</button>
+        <div className="absolute inset-x-0 top-0 z-10 flex flex-wrap items-center justify-center gap-3 border-b border-warning/30 bg-warning/10 px-3 py-2 text-ui text-warning">
+          <span className="font-medium">File changed on disk</span>
+          <Button size="sm" variant="secondary" onClick={() => void load(true)}>Reload from Disk</Button>
+          <Button size="sm" variant="ghost" onClick={() => setExternalConflict(tab.id)}>Keep My Changes</Button>
         </div>
       )}
       <div ref={host} className="h-full overflow-hidden select-text" />
-      {!file && !error && <div className="absolute inset-0 flex items-center justify-center text-[#868A91]">Loading…</div>}
+      {!file && !error && <div className="absolute inset-0 space-y-3 bg-editor p-5" aria-busy="true" aria-label="Loading file">
+        <div className="h-4 w-1/3 animate-pulse rounded bg-hover" />
+        <div className="h-4 w-3/4 animate-pulse rounded bg-hover opacity-70" />
+        <div className="h-4 w-1/2 animate-pulse rounded bg-hover opacity-50" />
+        <div className="mt-6 h-4 w-4/5 animate-pulse rounded bg-hover opacity-60" />
+        <div className="h-4 w-2/5 animate-pulse rounded bg-hover opacity-40" />
+      </div>}
     </div>
   );
 }
