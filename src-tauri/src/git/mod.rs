@@ -1,6 +1,7 @@
 pub mod blame;
 pub mod branch;
 pub mod commit_ops;
+pub mod compare;
 pub mod diff;
 pub mod log;
 pub mod merge;

@@ -25,6 +25,8 @@ pub fn run() {
             commands::git::init_repo,
             commands::git::get_working_diff,
             commands::git::get_commit_diff,
+            commands::git::compare_refs,
+            commands::git::get_range_diff,
             commands::git::rollback_file,
             commands::git::rollback_hunk,
             commands::git::execute_commit,

@@ -4,6 +4,7 @@ use crate::error::{AppError, AppResult};
 use crate::git::blame::{self, BlameLine};
 use crate::git::branch::{self, BranchInfo, PushPreview, SyncResult};
 use crate::git::commit_ops::{self, ResetMode};
+use crate::git::compare::{self, BranchCompareResult};
 use crate::git::diff::{self, FileDiff};
 use crate::git::log::{self, CommitDetail, CommitFileChange, CommitLogItem};
 use crate::git::merge::{self, MergeConflictData};
@@ -47,6 +48,31 @@ pub async fn get_commit_diff(
     diff::get_commit_diff(
         Path::new(&repo_path),
         &commit_hash,
+        &path,
+        old_path.as_deref(),
+    )
+    .await
+}
+#[tauri::command]
+pub async fn compare_refs(
+    repo_path: String,
+    base_ref: String,
+    target_ref: String,
+) -> AppResult<BranchCompareResult> {
+    compare::compare_refs(Path::new(&repo_path), &base_ref, &target_ref).await
+}
+#[tauri::command]
+pub async fn get_range_diff(
+    repo_path: String,
+    base_ref: String,
+    target_ref: String,
+    path: String,
+    old_path: Option<String>,
+) -> AppResult<FileDiff> {
+    diff::get_range_diff(
+        Path::new(&repo_path),
+        &base_ref,
+        &target_ref,
         &path,
         old_path.as_deref(),
     )

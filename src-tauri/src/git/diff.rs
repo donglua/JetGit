@@ -458,6 +458,49 @@ pub async fn get_stash_diff(
     Ok(make_file_diff(path, old_path, base, modified, None, true))
 }
 
+pub async fn get_range_diff(
+    repo: &Path,
+    base_ref: &str,
+    target_ref: &str,
+    path: &str,
+    old_path: Option<&str>,
+) -> AppResult<FileDiff> {
+    let base_ref = base_ref.trim();
+    let target_ref = target_ref.trim();
+    for (reference, label) in [(base_ref, "base"), (target_ref, "target")] {
+        if reference.is_empty()
+            || reference.starts_with('-')
+            || reference.chars().any(|c| c == '\0' || c == '\n' || c == '\r')
+        {
+            return Err(AppError::InvalidRequest(format!("Invalid {label} revision")));
+        }
+        GitRunner::run(
+            repo,
+            &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
+            read_only_options(false),
+        )
+        .await?;
+    }
+
+    let base_path = old_path.unwrap_or(path);
+    let base_size = blob_size(repo, base_ref, base_path).await?.unwrap_or(0);
+    let mod_size = blob_size(repo, target_ref, path).await?.unwrap_or(0);
+    if base_size > MAX_TEXT_FILE_BYTES as u64 || mod_size > MAX_TEXT_FILE_BYTES as u64 {
+        return Ok(too_large_diff(
+            path, old_path, base_size, mod_size, None, true,
+        ));
+    }
+
+    let base = read_blob(repo, base_ref, base_path)
+        .await?
+        .unwrap_or_default();
+    let modified = read_blob(repo, target_ref, path)
+        .await?
+        .unwrap_or_default();
+
+    Ok(make_file_diff(path, old_path, base, modified, None, true))
+}
+
 pub async fn rollback_file(repo: &Path, path: &str, is_untracked: bool) -> AppResult<()> {
     let safe_path = resolve_safe_path(repo, path)?;
     if is_untracked {
@@ -854,5 +897,31 @@ mod tests {
         let untracked = get_stash_diff(repo, "stash@{0}", "u.txt", None).await.unwrap();
         assert_eq!(untracked.base_content.as_deref(), Some(""));
         assert_eq!(untracked.modified_content.as_deref(), Some("hello\n"));
+    }
+
+    #[tokio::test]
+    async fn range_diff_compares_two_commits() {
+        let temp = init_repo().await;
+        let repo = temp.path();
+        tokio::fs::write(repo.join("f.txt"), "base\n").await.unwrap();
+        GitRunner::run(repo, &["add", "f.txt"], GitRunOptions::default()).await.unwrap();
+        GitRunner::run(repo, &["commit", "-m", "first"], GitRunOptions::default()).await.unwrap();
+
+        tokio::fs::write(repo.join("f.txt"), "line1\n").await.unwrap();
+        GitRunner::run(repo, &["add", "f.txt"], GitRunOptions::default()).await.unwrap();
+        GitRunner::run(repo, &["commit", "-m", "second"], GitRunOptions::default()).await.unwrap();
+        let target = GitRunner::run(repo, &["rev-parse", "HEAD"], GitRunOptions::default())
+            .await
+            .unwrap()
+            .stdout_lossy()
+            .trim()
+            .to_string();
+
+        let diff = get_range_diff(repo, "HEAD~1", &target, "f.txt", None)
+            .await
+            .unwrap();
+        assert_eq!(diff.base_content.as_deref(), Some("base\n"));
+        assert_eq!(diff.modified_content.as_deref(), Some("line1\n"));
+        assert!(diff.is_read_only);
     }
 }

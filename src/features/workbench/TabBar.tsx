@@ -1,4 +1,4 @@
-import { FileDiff, GitMerge, History, X } from "lucide-react";
+import { FileDiff, GitCompareArrows, GitMerge, History, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import FileIcon from "../../components/FileIcon";
@@ -31,9 +31,9 @@ export default function TabBar() {
       { id: "close-right", label: "Close Tabs to the Right", disabled: index === tabs.length - 1, onSelect: () => closeMode(tab, "right") },
       { id: "close-all", label: "Close All Tabs", onSelect: () => closeMode(tab, "all") },
       { type: "separator", id: "sep" },
-      { id: "copy-path", label: "Copy Path", onSelect: () => void navigator.clipboard.writeText(tab.path).then(() => notify({ tone: "success", title: "Copied path", message: tab.path })) },
-      { id: "history", label: "Show File History", icon: History, disabled: !isGitRepo || !tab.repoPath || tab.type === "merge", onSelect: () => openPathHistory(tab.repoPath, tab.path) },
-      { id: "reveal", label: "Select in Project View", disabled: tab.type === "commit-diff" || tab.type === "stash-diff", onSelect: () => void revealInProject(tab.path) },
+      { id: "copy-path", label: "Copy Path", disabled: tab.type === "compare", onSelect: () => void navigator.clipboard.writeText(tab.path).then(() => notify({ tone: "success", title: "Copied path", message: tab.path })) },
+      { id: "history", label: "Show File History", icon: History, disabled: !isGitRepo || !tab.repoPath || tab.type === "merge" || tab.type === "compare", onSelect: () => openPathHistory(tab.repoPath, tab.path) },
+      { id: "reveal", label: "Select in Project View", disabled: tab.type === "commit-diff" || tab.type === "stash-diff" || tab.type === "compare" || tab.type === "range-diff", onSelect: () => void revealInProject(tab.path) },
     ];
   };
   return (
@@ -41,7 +41,8 @@ export default function TabBar() {
     <div ref={listRef} role="tablist" aria-label="Open editors" onWheel={(event) => { if (event.deltaY && !event.deltaX && listRef.current) listRef.current.scrollLeft += event.deltaY; }} className="flex h-10 shrink-0 items-stretch overflow-x-auto border-b border-line bg-chrome px-1 pt-1">
       {tabs.map((tab, index) => {
         const active = tab.id === activeTabId;
-        const Icon = tab.type === "merge" ? GitMerge : FileDiff;
+        const Icon = tab.type === "merge" ? GitMerge : tab.type === "compare" ? GitCompareArrows : FileDiff;
+        const iconClass = tab.type === "merge" ? "shrink-0 text-vcs-conflict" : tab.type === "compare" ? "shrink-0 text-accent-text" : "shrink-0 text-vcs-modified";
         return (
           <div
             key={tab.id}
@@ -82,7 +83,7 @@ export default function TabBar() {
             }}
             className={`group relative flex min-w-32 max-w-56 cursor-pointer items-center gap-2 rounded-t-md border-r border-line px-3 text-ui transition-[background-color,color] duration-150 ${active ? "bg-editor text-primary shadow-[inset_0_2px_0_var(--accent)]" : "text-muted hover:bg-hover hover:text-secondary"}`}
           >
-            {tab.type === "source" ? <FileIcon name={tab.title} /> : <Icon size={14} strokeWidth={1.7} className={tab.type === "merge" ? "shrink-0 text-vcs-conflict" : "shrink-0 text-vcs-modified"} />}
+            {tab.type === "source" ? <FileIcon name={tab.title} /> : <Icon size={14} strokeWidth={1.7} className={iconClass} />}
             <span className={`truncate ${previewTabId === tab.id ? "italic" : ""}`} title={tab.path}>{tab.title}</span>
             {dirtyContent[tab.id] !== undefined && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved changes" />}
             <button aria-label={`Close ${tab.title}`} onClick={(event) => { event.stopPropagation(); void closeTab(tab.id); }} className={`ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted transition-[background-color,color,opacity] duration-150 hover:bg-active hover:text-primary focus-visible:opacity-100 ${active ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}><X size={12} /></button>

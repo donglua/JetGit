@@ -1,10 +1,11 @@
-import { Cherry, Copy, GitBranchPlus, GitPullRequest, History, LoaderCircle, RefreshCw, RotateCcw, Search, Tag, Undo2, X } from "lucide-react";
+import { Cherry, Copy, GitBranchPlus, GitCompareArrows, GitPullRequest, History, LoaderCircle, RefreshCw, RotateCcw, Search, Tag, Undo2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import SplitPane from "../../components/SplitPane";
 import { useContextMenu } from "../../components/useContextMenu";
 import { Badge, Button, EmptyState, IconButton, PanelHeader, Select } from "../../components/ui";
 import { chooseAction, confirmAction, promptAction } from "../../stores/dialogStore";
+import { useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { notify } from "../../stores/notificationStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
@@ -22,6 +23,7 @@ const refTone = (ref: string) => ref.includes("HEAD") ? "success" : ref.startsWi
 export default function GitLogDrawer() {
   const repo = useWorkspaceStore((state) => state.activeRepo);
   const openTagDialog = useWorkspaceStore((state) => state.openTagDialog);
+  const openCompare = useEditorStore((state) => state.openCompare);
   const { status, branches, logItems, selectedHash, logLoading, logHasMore, logBranch, logSearch, logPath, setLogPath, loadLog, selectCommit, setLogFilter, initRepo, createBranch, cherryPick, revertCommit, rebaseBranch, resetToCommit } = useGitStore();
   const [search, setSearch] = useState(logSearch);
   const [branch, setBranch] = useState(logBranch ?? "");
@@ -92,6 +94,7 @@ export default function GitLogDrawer() {
       if (name) await createBranch(repo, name, commit.hash);
     })() },
     { id: "new-tag", label: "New Tag…", icon: Tag, onSelect: () => openTagDialog(commit.hash) },
+    { id: "compare-head", label: "Compare with Local HEAD", icon: GitCompareArrows, disabled: commit.hash === status?.headOid, onSelect: () => openCompare(commit.shortHash, status?.branch ?? "HEAD") },
     { type: "separator", id: "sep-ops" },
     { id: "cherry-pick", label: "Cherry-Pick", icon: Cherry, disabled: !!status && status.state !== "normal", onSelect: () => { if (repo) void cherryPick(repo, commit.hash); } },
     { id: "revert", label: "Revert Commit…", icon: Undo2, disabled: !!status && status.state !== "normal", onSelect: () => void (async () => {

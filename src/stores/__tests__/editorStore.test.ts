@@ -178,4 +178,16 @@ describe("editorStore bulk close and reorder", () => {
     expect(second?.line).toBe(45);
     expect(second?.token).not.toBe(first?.token);
   });
+  it("opens compare and range-diff tabs with distinct ids and titles", () => {
+    useEditorStore.getState().openCompare("main", "feature/login");
+    useEditorStore.getState().openRangeDiff("abc123", "feature/login", "src/auth.ts", null, true);
+    const tabs = useEditorStore.getState().tabs;
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0].type).toBe("compare");
+    expect(tabs[0].title).toBe("main ↔ feature/login");
+    expect(tabs[1].type).toBe("range-diff");
+    expect(tabs[1].baseRef).toBe("abc123");
+    expect(tabs[1].targetRef).toBe("feature/login");
+    expect(useEditorStore.getState().previewTabId).toBe(tabs[1].id);
+  });
 });

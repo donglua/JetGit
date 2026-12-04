@@ -28,7 +28,7 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
   const merge = useRef<MergeView | null>(null);
-  const historical = tab.type === "commit-diff" || tab.type === "stash-diff";
+  const historical = tab.type === "commit-diff" || tab.type === "stash-diff" || tab.type === "range-diff";
   const loadRequest = useRef(0);
 
   const load = useCallback(async () => {
@@ -36,9 +36,11 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
     try {
       const next = tab.type === "stash-diff"
         ? await api.getStashDiff(repo, tab.stashRef!, tab.path, tab.oldPath ?? null)
-        : historical
-          ? await api.getCommitDiff(repo, tab.commitHash!, tab.path, tab.oldPath)
-          : await api.getWorkingDiff(repo, tab.path, tab.oldPath);
+        : tab.type === "range-diff"
+          ? await api.getRangeDiff(repo, tab.baseRef!, tab.targetRef!, tab.path, tab.oldPath ?? null)
+          : tab.type === "commit-diff"
+            ? await api.getCommitDiff(repo, tab.commitHash!, tab.path, tab.oldPath)
+            : await api.getWorkingDiff(repo, tab.path, tab.oldPath);
       if (request !== loadRequest.current) return;
       setError(null);
       setDiff((previous) => {
@@ -56,7 +58,7 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
     } catch (reason) {
       if (request === loadRequest.current) setError(asAppError(reason).message);
     }
-  }, [repo, tab.id, tab.path, tab.oldPath, tab.commitHash, tab.stashRef, tab.mtimeMs, historical]);
+  }, [repo, tab.id, tab.type, tab.path, tab.oldPath, tab.commitHash, tab.stashRef, tab.baseRef, tab.targetRef, tab.mtimeMs, historical]);
 
   useEffect(() => { void load(); return () => { loadRequest.current += 1; editor.current?.destroy(); merge.current?.destroy(); }; }, [load]);
   const wasDirty = useRef(false);

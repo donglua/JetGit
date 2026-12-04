@@ -1,9 +1,10 @@
-import { Copy, GitBranch, GitBranchPlus, GitMerge, GitPullRequest, MoreHorizontal, Tag, Trash2, Upload } from "lucide-react";
+import { Copy, GitBranch, GitBranchPlus, GitCompareArrows, GitMerge, GitPullRequest, MoreHorizontal, Tag, Trash2, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import { useContextMenu } from "../../components/useContextMenu";
 import { Badge, fieldClassName } from "../../components/ui";
 import { confirmAction, promptAction } from "../../stores/dialogStore";
+import { useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { notify } from "../../stores/notificationStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
@@ -16,6 +17,7 @@ type FlatEntry = { kind: "branch"; branch: BranchInfo } | { kind: "tag"; tag: Ta
 export default function BranchPopover({ onClose, anchorRef }: { onClose: () => void; anchorRef: RefObject<HTMLElement | null> }) {
   const repo = useWorkspaceStore((state) => state.activeRepo);
   const openTagDialog = useWorkspaceStore((state) => state.openTagDialog);
+  const openCompare = useEditorStore((state) => state.openCompare);
   const { branches, tags, status, checkoutBranch, createBranch, deleteBranch, mergeBranch, rebaseBranch, deleteTag, pushTag } = useGitStore();
   const [filter, setFilter] = useState("");
   const [active, setActive] = useState(0);
@@ -79,6 +81,7 @@ export default function BranchPopover({ onClose, anchorRef }: { onClose: () => v
     { id: "new-from", label: `New Branch from '${branch.name}'…`, icon: GitBranchPlus, onSelect: () => void newBranch(branch.name, branch.isRemote ? localNameForRemote(branch.name) : "") },
     { id: "merge", label: `Merge '${branch.name}' into '${current}'`, icon: GitMerge, disabled: branch.isCurrent, onSelect: () => void merge(branch) },
     { id: "rebase", label: `Rebase '${current}' onto '${branch.name}'`, icon: GitPullRequest, disabled: branch.isCurrent || (!!status && status.state !== "normal"), onSelect: () => { onClose(); void rebaseBranch(repo, branch.name); } },
+    { id: "compare", label: `Compare with '${current}'`, icon: GitCompareArrows, disabled: branch.isCurrent || !!status?.isUnbornHead, onSelect: () => { onClose(); openCompare(current, branch.name); } },
     ...(!branch.isRemote && !branch.isCurrent ? [
       { type: "separator", id: "sep" },
       { id: "delete", label: "Delete…", icon: Trash2, danger: true, onSelect: () => void remove(branch) },

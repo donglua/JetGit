@@ -131,6 +131,16 @@ export interface PushPreview {
   behind: number;
   commits: CommitLogItem[];
 }
+export interface BranchCompareResult {
+  baseRef: string;
+  targetRef: string;
+  mergeBase: string;
+  ahead: number;
+  behind: number;
+  commitsAhead: CommitLogItem[];
+  commitsBehind: CommitLogItem[];
+  files: CommitFileChange[];
+}
 export interface SyncResult { stdout: string; stderr: string }
 
 export interface CommitLogItem {

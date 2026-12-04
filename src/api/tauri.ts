@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  BlameLine, BranchInfo, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
+  BlameLine, BranchCompareResult, BranchInfo, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
   DirEntry, FileDiff, MergeConflictData, PushPreview, RepoChangedEvent, RepoStatus,
   ResetMode, SearchFilesResponse, StashDetail, StashEntry, SyncResult, TagInfo, TextFileContent,
 } from "../types/ipc";
@@ -34,6 +34,10 @@ export const api = {
     invoke<FileDiff>("get_working_diff", { repoPath, path, oldPath: oldPath ?? null }),
   getCommitDiff: (repoPath: string, commitHash: string, path: string, oldPath?: string | null) =>
     invoke<FileDiff>("get_commit_diff", { repoPath, commitHash, path, oldPath: oldPath ?? null }),
+  compareRefs: (repoPath: string, baseRef: string, targetRef: string) =>
+    invoke<BranchCompareResult>("compare_refs", { repoPath, baseRef, targetRef }),
+  getRangeDiff: (repoPath: string, baseRef: string, targetRef: string, path: string, oldPath?: string | null) =>
+    invoke<FileDiff>("get_range_diff", { repoPath, baseRef, targetRef, path, oldPath: oldPath ?? null }),
   rollbackFile: (repoPath: string, path: string, isUntracked = false) =>
     invoke<void>("rollback_file", { repoPath, path, isUntracked }),
   rollbackHunk: (repoPath: string, path: string, hunkId: number) =>
