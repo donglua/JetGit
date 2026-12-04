@@ -11,9 +11,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: Build & Test (macOS)
-    runs-on: macos-latest
+  frontend:
+    name: Frontend Build & Test
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -29,6 +29,22 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend
+        run: pnpm build
+
+      - name: Run frontend tests
+        run: pnpm test
+
+  rust:
+    name: Rust Clippy & Test (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -38,15 +54,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build frontend
-        run: pnpm build
-
-      - name: Run frontend tests
-        run: pnpm test
 
       - name: Run Cargo clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
