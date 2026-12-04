@@ -63,7 +63,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ activeRepo: path, recentRepos, directoryChildren: {}, expandedDirs: [] });
     if (switched) {
       useGitStore.setState({
-        status: null, branches: [], logItems: [], selectedCommit: null, selectionMap: {},
+        status: null, branches: [], logItems: [], selectedCommit: null, selectedHash: null, selectionMap: {},
         commitMessage: "", amend: false, recentMessages: [], busyAction: null, errorToast: null,
         logLoading: false, logHasMore: true, logBranch: null, logSearch: "",
       });

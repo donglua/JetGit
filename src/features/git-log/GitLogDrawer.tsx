@@ -1,64 +1,139 @@
-import { GitBranchPlus, History, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Copy, GitBranchPlus, History, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import SplitPane from "../../components/SplitPane";
+import { useContextMenu } from "../../components/useContextMenu";
 import { Badge, Button, EmptyState, IconButton, PanelHeader, Select } from "../../components/ui";
+import { promptAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
+import { notify } from "../../stores/notificationStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
+import type { CommitLogItem } from "../../types/ipc";
+import { validateBranchName } from "../../utils/branchGroups";
 import { computeGraphLayout, getRowLaneCount } from "../../utils/graphLayout";
+import { formatDateTime, formatRelativeTime } from "../../utils/time";
+import { computeVisibleRange, scrollTopToReveal, shouldLoadMore } from "../../utils/virtualList";
 import CommitDetailPane from "./CommitDetailPane";
 import CommitGraphSvg from "./CommitGraphSvg";
 
-const relative = (timestamp: number) => {
-  const seconds = Math.max(0, Date.now() / 1000 - timestamp);
-  if (seconds < 60) return "now";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-  if (seconds < 86400 * 30) return `${Math.floor(seconds / 86400)}d ago`;
-  return new Date(timestamp * 1000).toLocaleDateString();
-};
+const ROW_HEIGHT = 36;
+const refTone = (ref: string) => ref.includes("HEAD") ? "success" : ref.startsWith("tag:") ? "warning" : "accent";
 
 export default function GitLogDrawer() {
   const repo = useWorkspaceStore((state) => state.activeRepo);
-  const { status, branches, logItems, selectedCommit, logLoading, logHasMore, logBranch, loadLog, selectCommit, setLogFilter, initRepo } = useGitStore();
+  const { status, branches, logItems, selectedHash, logLoading, logHasMore, logBranch, loadLog, selectCommit, setLogFilter, initRepo, createBranch } = useGitStore();
   const [search, setSearch] = useState("");
-  const [branch, setBranch] = useState<string>("");
+  const [branch, setBranch] = useState("");
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(400);
+  const listRef = useRef<HTMLDivElement>(null);
+  const { menu, openAt, close } = useContextMenu<CommitLogItem>();
   const rows = useMemo(() => computeGraphLayout(logItems), [logItems]);
   const maxLaneCount = useMemo(() => Math.max(1, ...rows.map(getRowLaneCount)), [rows]);
   const laneStep = maxLaneCount > 12 ? 9 : 11;
+  const range = computeVisibleRange(scrollTop, viewportHeight, ROW_HEIGHT, logItems.length);
+  const selectedIndex = selectedHash ? logItems.findIndex((commit) => commit.hash === selectedHash) : -1;
+  const isGitRepo = status?.isGitRepo ?? true;
+
   useEffect(() => { if (repo && status?.isGitRepo && !logItems.length) void loadLog(repo, true); }, [repo, status?.isGitRepo]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const element = listRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setViewportHeight(element.clientHeight));
+    observer.observe(element);
+    setViewportHeight(element.clientHeight);
+    return () => observer.disconnect();
+  }, [isGitRepo]);
+  useEffect(() => {
+    if (repo && logHasMore && !logLoading && shouldLoadMore(range.end, logItems.length)) void loadLog(repo);
+  }, [repo, logHasMore, logLoading, range.end, logItems.length, loadLog]);
+
   if (status && !status.isGitRepo) return <div className="h-full border-t border-line bg-panel"><EmptyState icon={GitBranchPlus} title="Git Log needs a repository" description="Initialize Git in this directory to start building a commit history." action={<Button variant="primary" onClick={() => repo && void initRepo(repo)}>Initialize Git</Button>} /></div>;
+
   const applyFilter = (nextBranch = branch, nextSearch = search) => {
     if (!repo) return;
     setLogFilter(nextBranch || null, nextSearch.trim());
+    listRef.current?.scrollTo({ top: 0 });
     void useGitStore.getState().loadLog(repo, true);
   };
+  const selectAt = (index: number) => {
+    const commit = logItems[index];
+    if (!repo || !commit) return;
+    void selectCommit(repo, commit.hash);
+    const element = listRef.current;
+    if (element) element.scrollTop = scrollTopToReveal(index, ROW_HEIGHT, element.scrollTop, element.clientHeight);
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (!logItems.length) return;
+    const last = logItems.length - 1;
+    const page = Math.max(1, Math.floor(viewportHeight / ROW_HEIGHT) - 1);
+    const targets: Record<string, number> = {
+      ArrowDown: Math.min(last, selectedIndex + 1),
+      ArrowUp: Math.max(0, selectedIndex - 1),
+      Home: 0,
+      End: last,
+      PageDown: Math.min(last, Math.max(0, selectedIndex) + page),
+      PageUp: Math.max(0, selectedIndex - page),
+    };
+    if (event.key in targets) { event.preventDefault(); selectAt(targets[event.key]); }
+  };
+  const menuItems = (commit: CommitLogItem): MenuItem[] => [
+    { id: "copy-hash", label: "Copy Revision Number", icon: Copy, onSelect: () => void navigator.clipboard.writeText(commit.hash).then(() => notify({ tone: "success", title: "Copied revision number", message: commit.shortHash })) },
+    { id: "copy-subject", label: "Copy Commit Subject", onSelect: () => void navigator.clipboard.writeText(commit.subject) },
+    { type: "separator", id: "sep" },
+    { id: "new-branch", label: "New Branch…", icon: GitBranchPlus, onSelect: () => void (async () => {
+      if (!repo) return;
+      const name = await promptAction({ title: `New branch from ${commit.shortHash}`, placeholder: "Branch name", confirmLabel: "Create", validate: validateBranchName });
+      if (name) await createBranch(repo, name, commit.hash);
+    })() },
+  ];
+
   return <section aria-label="Git history" className="flex h-full min-h-0 flex-col border-t border-line bg-panel">
     <PanelHeader title="Git Log" count={logItems.length} actions={<div className="flex items-center gap-1.5">
-      <Select aria-label="Filter by branch" value={branch} onChange={(event) => { const nextBranch = event.target.value; setBranch(nextBranch); applyFilter(nextBranch, search); }} className="max-w-40"><option value="">All Branches</option>{branches.filter((item) => !item.isRemote).map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</Select>
-      <form role="search" onSubmit={(event) => { event.preventDefault(); applyFilter(); }} className="flex h-7 w-52 items-center gap-1.5 rounded-md border border-line bg-input px-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20"><Search size={12} className="shrink-0 text-muted" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search commits" aria-label="Search commits" className="min-w-0 flex-1 bg-transparent text-xs text-primary outline-none placeholder:text-muted" />{search && <button type="button" aria-label="Clear commit search" onClick={() => { setSearch(""); applyFilter(branch, ""); }} className="text-muted hover:text-primary"><X size={11} /></button>}</form>
+      <Select aria-label="Filter by branch" value={branch} onChange={(event) => { const next = event.target.value; setBranch(next); applyFilter(next, search); }} className="max-w-40">
+        <option value="">All Branches</option>
+        {branches.filter((item) => !item.isRemote).map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+      </Select>
+      <form role="search" onSubmit={(event) => { event.preventDefault(); applyFilter(); }} className="flex h-7 w-52 items-center gap-1.5 rounded-md border border-line bg-input px-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+        <Search size={12} className="shrink-0 text-muted" />
+        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search commits" aria-label="Search commits" className="min-w-0 flex-1 bg-transparent text-xs text-primary outline-none placeholder:text-muted" />
+        {search && <button type="button" aria-label="Clear commit search" onClick={() => { setSearch(""); applyFilter(branch, ""); }} className="text-muted hover:text-primary"><X size={11} /></button>}
+      </form>
       <IconButton label="Refresh Git Log" size="sm" disabled={logLoading} onClick={() => repo && void loadLog(repo, true)}><RefreshCw size={13} className={logLoading ? "animate-spin" : ""} /></IconButton>
     </div>} />
-    <SplitPane storageKey="log-detail" initialSize={620} minSize={320} maxSize={900} className="min-h-0 flex-1" first={<div role="listbox" aria-label="Commits" className="h-full overflow-auto">
-      {logItems.map((commit, index) => <div
-        key={commit.hash}
-        role="option"
-        aria-selected={selectedCommit?.hash === commit.hash}
-        tabIndex={0}
-        onClick={() => repo && void selectCommit(repo, commit.hash)}
-        onKeyDown={(event) => { if (repo && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); void selectCommit(repo, commit.hash); } }}
-        className={`flex h-9 cursor-pointer items-center border-b border-line/50 pr-3 text-ui transition-colors duration-150 hover:bg-hover ${selectedCommit?.hash === commit.hash ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
-      >
-        <CommitGraphSvg row={rows[index]} laneStep={laneStep} />
-        <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 pr-2">
-          <span className="min-w-0 truncate text-primary" title={commit.subject}>{commit.subject}</span>
-          {commit.refs.length > 0 && <div className="flex max-w-[45%] shrink-0 items-center gap-1 overflow-hidden">{commit.refs.slice(0, 3).map((ref) => <Badge key={ref} tone={ref.includes("HEAD") ? "success" : "accent"} className="font-normal">{ref}</Badge>)}</div>}
+    <SplitPane storageKey="log-detail" initialSize={620} minSize={320} maxSize={900} className="min-h-0 flex-1" first={<div
+      ref={listRef} role="listbox" aria-label="Commits" tabIndex={0}
+      aria-activedescendant={selectedHash ? `commit-${selectedHash}` : undefined}
+      onKeyDown={onKeyDown}
+      onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+      className="h-full overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent/50"
+    >
+      <div style={{ height: logItems.length * ROW_HEIGHT, position: "relative" }}>
+        <div style={{ transform: `translateY(${range.start * ROW_HEIGHT}px)` }}>
+          {logItems.slice(range.start, range.end).map((commit, offset) => {
+            const index = range.start + offset;
+            const selected = commit.hash === selectedHash;
+            return <div
+              key={commit.hash} id={`commit-${commit.hash}`} role="option" aria-selected={selected}
+              onClick={() => selectAt(index)}
+              onContextMenu={(event) => { selectAt(index); openAt(event, commit); }}
+              className={`flex h-9 cursor-pointer items-center border-b border-line/50 pr-3 text-ui transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
+            >
+              <CommitGraphSvg row={rows[index]} laneStep={laneStep} />
+              <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 pr-2">
+                <span className="min-w-0 truncate text-primary" title={commit.subject}>{commit.subject}</span>
+                {commit.refs.length > 0 && <div className="flex max-w-[45%] shrink-0 items-center gap-1 overflow-hidden">{commit.refs.slice(0, 3).map((ref) => <Badge key={ref} tone={refTone(ref)} className="font-normal">{ref}</Badge>)}</div>}
+              </div>
+              <span className="w-28 shrink-0 truncate text-xs text-muted">{commit.authorName}</span>
+              <span className="w-20 shrink-0 text-right text-[11px] text-muted" title={formatDateTime(commit.timestamp)}>{formatRelativeTime(commit.timestamp)}</span>
+            </div>;
+          })}
         </div>
-        <span className="w-28 shrink-0 truncate text-xs text-muted">{commit.authorName}</span><span className="w-16 shrink-0 text-right font-mono text-[11px] text-muted">{relative(commit.timestamp)}</span>
-      </div>)}
+      </div>
       {logLoading && !logItems.length && <div aria-busy="true" aria-label="Loading commits">{Array.from({ length: 7 }, (_, index) => <div key={index} className="flex h-9 items-center gap-4 border-b border-line/50 px-4"><div className="h-2 w-2 animate-pulse rounded-full bg-hover" /><div className="h-3 animate-pulse rounded bg-hover" style={{ width: `${62 - index * 4}%` }} /><div className="ml-auto h-3 w-20 animate-pulse rounded bg-hover opacity-60" /></div>)}</div>}
       {logLoading && !!logItems.length && <div className="flex items-center justify-center gap-2 p-3 text-ui text-muted"><LoaderCircle size={13} className="animate-spin" />Loading…</div>}
       {!logLoading && !logItems.length && <EmptyState compact icon={History} title="No commits found" description={logBranch || search ? "Try another branch or clear the search filter." : "Commits will appear here after you create your first snapshot."} />}
-      {logHasMore && !logLoading && !!logItems.length && <div className="p-2 text-center"><Button variant="ghost" size="sm" onClick={() => repo && void loadLog(repo)}>Load more</Button></div>}
     </div>} second={<CommitDetailPane />} />
+    {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.payload)} onClose={close} label={`Actions for ${menu.payload.shortHash}`} />}
   </section>;
 }

@@ -14,6 +14,7 @@ interface GitState {
   branches: BranchInfo[];
   logItems: CommitLogItem[];
   selectedCommit: CommitDetail | null;
+  selectedHash: string | null;
   selectionMap: Record<string, FileSelectionState>;
   commitMessage: string;
   amend: boolean;
@@ -58,7 +59,7 @@ let logRequest = 0;
 let commitDetailRequest = 0;
 
 export const useGitStore = create<GitState>((set, get) => ({
-  status: null, branches: [], logItems: [], selectedCommit: null, selectionMap: {},
+  status: null, branches: [], logItems: [], selectedCommit: null, selectedHash: null, selectionMap: {},
   commitMessage: "", amend: false, recentMessages: [], busyAction: null, errorToast: null,
   logLoading: false, logHasMore: true, logBranch: null, logSearch: "",
   refreshAll: async (repoPath) => {
@@ -234,7 +235,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     const branch = get().logBranch;
     const search = get().logSearch || null;
     const skip = reset ? 0 : get().logItems.length;
-    set({ logLoading: true, ...(reset ? { logItems: [], selectedCommit: null } : {}) });
+    set({ logLoading: true, ...(reset ? { logItems: [], selectedCommit: null, selectedHash: null } : {}) });
     try {
       const items = await api.getLogPage(repoPath, branch, search, skip, 100);
       if (request !== logRequest || !isCurrentRepoRequest(repoPath, generation)) return;
@@ -251,6 +252,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     }
   },
   selectCommit: async (repoPath, hash) => {
+    set({ selectedHash: hash });
     const request = ++commitDetailRequest;
     const generation = currentRepoGeneration();
     try {
