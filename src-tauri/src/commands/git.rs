@@ -179,6 +179,7 @@ pub async fn get_log_page(
     repo_path: String,
     branch_filter: Option<String>,
     search: Option<String>,
+    path_filter: Option<String>,
     skip: usize,
     limit: usize,
 ) -> AppResult<Vec<CommitLogItem>> {
@@ -186,6 +187,7 @@ pub async fn get_log_page(
         Path::new(&repo_path),
         branch_filter.as_deref(),
         search.as_deref(),
+        path_filter.as_deref(),
         skip,
         limit,
     )

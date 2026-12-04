@@ -114,6 +114,7 @@ pub async fn get_log_page(
     repo: &Path,
     branch_filter: Option<&str>,
     search: Option<&str>,
+    path_filter: Option<&str>,
     skip: usize,
     limit: usize,
 ) -> AppResult<Vec<CommitLogItem>> {
@@ -126,6 +127,20 @@ pub async fn get_log_page(
     if search.is_some_and(|query| query.contains('\0')) {
         return Err(parse_error("Search query cannot contain NUL"));
     }
+    let clean_path = path_filter.map(str::trim).filter(|p| !p.is_empty());
+    if let Some(path) = clean_path {
+        if path.chars().any(|c| c == '\0' || c == '\n' || c == '\r') {
+            return Err(parse_error("Invalid path filter"));
+        }
+    }
+    // `--follow` only works for a single path, and git rejects it for directories.
+    let is_dir = match clean_path {
+        Some(path) => tokio::fs::metadata(repo.join(path))
+            .await
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false),
+        None => false,
+    };
 
     let max_count = format!("--max-count={}", limit.min(1000));
     let skip = format!("--skip={skip}");
@@ -134,12 +149,18 @@ pub async fn get_log_page(
     if let Some(grep) = grep.as_deref() {
         args.push(grep);
     }
+    if clean_path.is_some() && !is_dir {
+        args.push("--follow");
+    }
     if let Some(branch) = branch_filter {
         args.push(branch);
     } else {
         args.push("--all");
     }
     args.push("--");
+    if let Some(path) = clean_path {
+        args.push(path);
+    }
 
     let output = GitRunner::run(
         repo,
@@ -346,17 +367,17 @@ mod tests {
             .unwrap();
         git(repo, &["commit", "--quiet", "-am", "needle second"]).await;
 
-        let page = get_log_page(repo, None, None, 0, 1).await.unwrap();
+        let page = get_log_page(repo, None, None, None, 0, 1).await.unwrap();
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].subject, "needle second");
         assert_eq!(page[0].parents.len(), 1);
-        let root_page = get_log_page(repo, Some("main"), None, 1, 100)
+        let root_page = get_log_page(repo, Some("main"), None, None, 1, 100)
             .await
             .unwrap();
         assert_eq!(root_page.len(), 1);
         assert_eq!(root_page[0].subject, "root message");
         assert!(root_page[0].parents.is_empty());
-        let filtered = get_log_page(repo, None, Some("needle"), 0, 100)
+        let filtered = get_log_page(repo, None, Some("needle"), None, 0, 100)
             .await
             .unwrap();
         assert_eq!(filtered.len(), 1);
@@ -443,7 +464,7 @@ mod tests {
         ts += 100;
         git_at(repo, &["commit", "--allow-empty", "-m", "sit-latest"], ts).await;
 
-        let subjects: Vec<String> = get_log_page(repo, None, None, 0, 100)
+        let subjects: Vec<String> = get_log_page(repo, None, None, None, 0, 100)
             .await
             .unwrap()
             .into_iter()
@@ -462,5 +483,57 @@ mod tests {
             merge4 < master4 && master4 < merge3,
             "expected master-4 between merge 4 and merge 3, got {subjects:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn filters_log_by_file_and_follows_renames() {
+        let temp = TempDir::new().unwrap();
+        let repo = temp.path();
+        git(repo, &["init", "--quiet", "-b", "main"]).await;
+        git(repo, &["config", "user.name", "JetGit Tests"]).await;
+        git(repo, &["config", "user.email", "jetgit@example.invalid"]).await;
+        tokio::fs::write(repo.join("old.txt"), "one\n").await.unwrap();
+        tokio::fs::write(repo.join("other.txt"), "a\n").await.unwrap();
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "--quiet", "-m", "add both"]).await;
+        git(repo, &["mv", "old.txt", "new.txt"]).await;
+        git(repo, &["commit", "--quiet", "-m", "rename old to new"]).await;
+        tokio::fs::write(repo.join("other.txt"), "b\n").await.unwrap();
+        git(repo, &["commit", "--quiet", "-am", "touch other"]).await;
+
+        let subjects: Vec<String> = get_log_page(repo, None, None, Some("new.txt"), 0, 50)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|item| item.subject)
+            .collect();
+        assert_eq!(subjects.len(), 2, "expected rename-followed history, got {subjects:?}");
+        assert!(subjects.contains(&"rename old to new".to_string()));
+        assert!(subjects.contains(&"add both".to_string()));
+        assert!(!subjects.contains(&"touch other".to_string()));
+    }
+
+    #[tokio::test]
+    async fn filters_log_by_directory() {
+        let temp = TempDir::new().unwrap();
+        let repo = temp.path();
+        git(repo, &["init", "--quiet", "-b", "main"]).await;
+        git(repo, &["config", "user.name", "JetGit Tests"]).await;
+        git(repo, &["config", "user.email", "jetgit@example.invalid"]).await;
+        tokio::fs::create_dir_all(repo.join("sub")).await.unwrap();
+        tokio::fs::write(repo.join("sub/a.txt"), "one\n").await.unwrap();
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "--quiet", "-m", "add sub"]).await;
+        tokio::fs::write(repo.join("top.txt"), "one\n").await.unwrap();
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "--quiet", "-m", "add top"]).await;
+
+        let subjects: Vec<String> = get_log_page(repo, None, None, Some("sub"), 0, 50)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|item| item.subject)
+            .collect();
+        assert_eq!(subjects, vec!["add sub".to_string()]);
     }
 }

@@ -21,7 +21,7 @@ const refTone = (ref: string) => ref.includes("HEAD") ? "success" : ref.startsWi
 
 export default function GitLogDrawer() {
   const repo = useWorkspaceStore((state) => state.activeRepo);
-  const { status, branches, logItems, selectedHash, logLoading, logHasMore, logBranch, logSearch, loadLog, selectCommit, setLogFilter, initRepo, createBranch, cherryPick, revertCommit, resetToCommit } = useGitStore();
+  const { status, branches, logItems, selectedHash, logLoading, logHasMore, logBranch, logSearch, logPath, setLogPath, loadLog, selectCommit, setLogFilter, initRepo, createBranch, cherryPick, revertCommit, resetToCommit } = useGitStore();
   const [search, setSearch] = useState(logSearch);
   const [branch, setBranch] = useState(logBranch ?? "");
   const [scrollTop, setScrollTop] = useState(0);
@@ -132,6 +132,11 @@ export default function GitLogDrawer() {
       </form>
       <IconButton label="Refresh Git Log" size="sm" disabled={logLoading} onClick={() => repo && void loadLog(repo, true)}><RefreshCw size={13} className={logLoading ? "animate-spin" : ""} /></IconButton>
     </div>} />
+    {logPath && <div className="flex h-7 shrink-0 items-center gap-2 border-b border-line bg-chrome/60 px-3 text-xs text-secondary">
+      <History size={12} className="shrink-0 text-accent-text" />
+      <span className="truncate font-mono text-primary" title={logPath}>History: {logPath}</span>
+      <button type="button" aria-label="Clear path filter" onClick={() => { setLogPath(null); if (repo) void loadLog(repo, true); }} className="ml-auto flex h-5 w-5 items-center justify-center rounded text-muted hover:bg-hover hover:text-primary"><X size={12} /></button>
+    </div>}
     <SplitPane storageKey="log-detail" initialSize={620} minSize={320} maxSize={900} className="min-h-0 flex-1" first={<div
       ref={listRef} role="listbox" aria-label="Commits" tabIndex={0}
       aria-activedescendant={selectedHash ? `commit-${selectedHash}` : undefined}

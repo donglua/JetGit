@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, FileCode, FileDiff, Folder, MoreHorizontal, RotateCcw, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, FileCode, FileDiff, Folder, History, MoreHorizontal, RotateCcw, Trash2 } from "lucide-react";
 import { useMemo, useState, type MouseEvent } from "react";
 import { api } from "../../api/tauri";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
@@ -11,6 +11,7 @@ import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { buildDirectoryTree, collectLeafPaths, getCheckState, type ChangeTreeNode } from "../../utils/commitTree";
+import { openPathHistory } from "../../utils/openHistory";
 import { vcsTextClass } from "../../utils/vcsStatus";
 
 function SelectionCheckbox({ node, disabled }: { node: ChangeTreeNode; disabled: boolean }) {
@@ -102,6 +103,7 @@ export default function ChangeTree({ title, files, untracked = false }: { title:
       { type: "separator", id: "sep-open" },
     ] as MenuItem[]),
     { id: "rollback", label: "Rollback…", icon: RotateCcw, onSelect: () => void action("rollback", node) },
+    ...(untracked ? [] : [{ id: "history", label: "Show History", icon: History, onSelect: () => { if (repo) openPathHistory(repo, node.path); } }] as MenuItem[]),
     { id: "ignore", label: "Add to .gitignore", onSelect: () => void action("ignore", node) },
     ...(untracked ? [{ id: "delete", label: "Delete…", icon: Trash2, danger: true, onSelect: () => void action("delete", node) }] as MenuItem[] : []),
   ];

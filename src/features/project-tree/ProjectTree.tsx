@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Eye, EyeOff, FilePlus, Folder, FolderOpen, FolderPlus, MoreHorizontal } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, EyeOff, FilePlus, Folder, FolderOpen, FolderPlus, History, MoreHorizontal } from "lucide-react";
 import { useMemo, useState, type MouseEvent } from "react";
 import { api } from "../../api/tauri";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
@@ -11,6 +11,7 @@ import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { buildVcsIndex, vcsTextClass, type VcsIndex } from "../../utils/vcsStatus";
+import { openPathHistory } from "../../utils/openHistory";
 
 function TreeEntry({ entry, depth, vcs, onContext }: { entry: DirEntry; depth: number; vcs: VcsIndex; onContext: (event: MouseEvent, entry: DirEntry | null) => void }) {
   const { activeRepo, directoryChildren, expandedDirs, toggleDirectory } = useWorkspaceStore();
@@ -92,6 +93,7 @@ export default function ProjectTree() {
       { id: "new-folder", label: "New Folder…", icon: FolderPlus, onSelect: () => { setTarget(menu.payload); setCreating("folder"); } },
       ...(menu.payload ? [
         { type: "separator", id: "sep" },
+        { id: "history", label: "Show History", icon: History, disabled: !status?.isGitRepo, onSelect: () => openPathHistory(activeRepo, menu.payload!.relPath) },
         { id: "rename", label: "Rename…", onSelect: () => void action("rename", menu.payload!) },
         { id: "reveal", label: "Reveal in Finder", onSelect: () => void action("reveal", menu.payload!) },
         { id: "delete", label: "Delete…", danger: true, onSelect: () => void action("delete", menu.payload!) },
