@@ -1,7 +1,8 @@
-import { ChevronDown, ChevronRight, File, Folder, MoreHorizontal } from "lucide-react";
+import { ChevronDown, ChevronRight, File, FileCode, FileDiff, Folder, MoreHorizontal, RotateCcw, Trash2 } from "lucide-react";
 import { useMemo, useState, type MouseEvent } from "react";
 import { api } from "../../api/tauri";
-import { menuClassName, menuItemClassName, menuItemDangerClassName } from "../../components/ui";
+import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
+import { useContextMenu } from "../../components/useContextMenu";
 import { asAppError, type FileChange } from "../../types/ipc";
 import { useEditorStore } from "../../stores/editorStore";
 import { confirmAction } from "../../stores/dialogStore";
@@ -68,14 +69,12 @@ export default function ChangeTree({ title, files, untracked = false }: { title:
   const openWorkingDiff = useEditorStore((state) => state.openWorkingDiff);
   const openSource = useEditorStore((state) => state.openSource);
   const [collapsed, setCollapsed] = useState(new Set<string>());
-  const [menu, setMenu] = useState<{ x: number; y: number; node: ChangeTreeNode } | null>(null);
+  const { menu, openAt, close } = useContextMenu<ChangeTreeNode>();
   const nodes = useMemo(() => buildDirectoryTree(files), [files]);
   const disabled = status?.state === "merging" || status?.state === "cherryPicking";
   const toggleCollapsed = (path: string) => setCollapsed((current) => { const next = new Set(current); if (next.has(path)) next.delete(path); else next.add(path); return next; });
-  const context = (event: MouseEvent, node: ChangeTreeNode) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, node }); };
   const action = async (kind: "diff" | "source" | "rollback" | "ignore" | "delete", node: ChangeTreeNode) => {
     if (!repo) return;
-    setMenu(null);
     try {
       if (kind === "diff" && !node.isDirectory) openWorkingDiff(node.path, node.file?.oldPath, false);
       if (kind === "source" && !node.isDirectory) openSource(node.path);
@@ -94,15 +93,20 @@ export default function ChangeTree({ title, files, untracked = false }: { title:
       }
     } catch (error) { useGitStore.setState({ errorToast: asAppError(error) }); }
   };
+  const menuItems = (node: ChangeTreeNode): MenuItem[] => [
+    ...(node.isDirectory ? [] : [
+      { id: "diff", label: "Show Diff", icon: FileDiff, onSelect: () => void action("diff", node) },
+      { id: "source", label: "Open Source", icon: FileCode, onSelect: () => void action("source", node) },
+      { type: "separator", id: "sep-open" },
+    ] as MenuItem[]),
+    { id: "rollback", label: "Rollback…", icon: RotateCcw, onSelect: () => void action("rollback", node) },
+    { id: "ignore", label: "Add to .gitignore", onSelect: () => void action("ignore", node) },
+    ...(untracked ? [{ id: "delete", label: "Delete…", icon: Trash2, danger: true, onSelect: () => void action("delete", node) }] as MenuItem[] : []),
+  ];
   if (!files.length) return null;
-  return <section className="min-h-0 pt-1" onClick={() => setMenu(null)}>
+  return <section className="min-h-0 pt-1">
     <div className="flex h-7 items-center px-3 text-xs font-medium text-secondary">{title}<span className="ml-2 font-mono text-[10px] text-muted">{files.length}</span></div>
-    <div role="tree" aria-label={title}>{nodes.map((node) => <NodeRow key={node.path} node={node} depth={0} collapsed={collapsed} toggleCollapsed={toggleCollapsed} disabled={disabled} untracked={untracked} onContext={context} />)}</div>
-    {menu && <div role="menu" className={`fixed z-50 w-48 ${menuClassName}`} style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
-      {!menu.node.isDirectory && <><button role="menuitem" className={menuItemClassName} onClick={() => void action("diff", menu.node)}>Show Diff</button><button role="menuitem" className={menuItemClassName} onClick={() => void action("source", menu.node)}>Open Source</button><div className="mx-1 my-1 h-px bg-line" /></>}
-      <button role="menuitem" className={menuItemClassName} onClick={() => void action("rollback", menu.node)}>Rollback…</button>
-      <button role="menuitem" className={menuItemClassName} onClick={() => void action("ignore", menu.node)}>Add to .gitignore</button>
-      {untracked && <button role="menuitem" className={menuItemDangerClassName} onClick={() => void action("delete", menu.node)}>Delete…</button>}
-    </div>}
+    <div role="tree" aria-label={title}>{nodes.map((node) => <NodeRow key={node.path} node={node} depth={0} collapsed={collapsed} toggleCollapsed={toggleCollapsed} disabled={disabled} untracked={untracked} onContext={openAt} />)}</div>
+    {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.payload)} onClose={close} label={`Actions for ${menu.payload.name}`} />}
   </section>;
 }

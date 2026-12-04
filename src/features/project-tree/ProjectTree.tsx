@@ -1,7 +1,9 @@
 import { ChevronDown, ChevronRight, Eye, EyeOff, File, FilePlus, Folder, FolderOpen, FolderPlus, MoreHorizontal } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 import { api } from "../../api/tauri";
-import { Button, EmptyState, fieldClassName, IconButton, menuClassName, menuItemClassName, menuItemDangerClassName, PanelHeader } from "../../components/ui";
+import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
+import { useContextMenu } from "../../components/useContextMenu";
+import { Button, EmptyState, fieldClassName, IconButton, PanelHeader } from "../../components/ui";
 import { asAppError, type DirEntry } from "../../types/ipc";
 import { useEditorStore } from "../../stores/editorStore";
 import { confirmAction } from "../../stores/dialogStore";
@@ -40,23 +42,22 @@ function TreeEntry({ entry, depth, onContext }: { entry: DirEntry; depth: number
 
 export default function ProjectTree() {
   const { activeRepo, directoryChildren, expandedDirs, loadDirectory, showIgnored, setShowIgnored } = useWorkspaceStore();
-  const [menu, setMenu] = useState<{ x: number; y: number; entry: DirEntry | null } | null>(null);
+  const { menu, openAt, close } = useContextMenu<DirEntry | null>();
+  const [target, setTarget] = useState<DirEntry | null>(null);
   const [creating, setCreating] = useState<"file" | "folder" | null>(null);
   const [name, setName] = useState("");
   const [renaming, setRenaming] = useState(false);
   const refresh = async () => { await Promise.all(["", ...expandedDirs].map((dir) => loadDirectory(dir))); };
-  const context = (event: MouseEvent, entry: DirEntry | null) => { event.preventDefault(); event.stopPropagation(); setMenu({ x: event.clientX, y: event.clientY, entry }); };
   const create = async () => {
     if (!activeRepo || !name.trim() || !creating) return;
-    const parent = menu?.entry?.isDir ? menu.entry.relPath : menu?.entry ? menu.entry.relPath.split("/").slice(0, -1).join("/") : "";
+    const parent = target?.isDir ? target.relPath : target ? target.relPath.split("/").slice(0, -1).join("/") : "";
     const relPath = parent ? `${parent}/${name.trim()}` : name.trim();
-    try { await api.createEntry(activeRepo, relPath, creating === "folder"); setCreating(null); setName(""); setMenu(null); await refresh(); }
+    try { await api.createEntry(activeRepo, relPath, creating === "folder"); setCreating(null); setName(""); setTarget(null); await refresh(); }
     catch (error) { useGitStore.setState({ errorToast: asAppError(error) }); }
   };
-  const action = async (kind: "rename" | "delete" | "reveal") => {
-    if (!activeRepo || !menu?.entry) return;
-    const entry = menu.entry; setMenu(null);
-    if (kind === "rename") { setRenaming(true); setName(entry.name); setMenu({ x: 0, y: 0, entry }); return; }
+  const action = async (kind: "rename" | "delete" | "reveal", entry: DirEntry) => {
+    if (!activeRepo) return;
+    if (kind === "rename") { setTarget(entry); setRenaming(true); setName(entry.name); return; }
     if (kind === "delete" && !(await confirmAction({ title: `Delete ${entry.name}?`, message: `${entry.relPath} will be permanently deleted.`, confirmLabel: "Delete", danger: true }))) return;
     try {
       if (kind === "delete") await api.deleteEntry(activeRepo, entry.relPath);
@@ -65,32 +66,32 @@ export default function ProjectTree() {
     } catch (error) { useGitStore.setState({ errorToast: asAppError(error) }); }
   };
   const rename = async () => {
-    if (!activeRepo || !menu?.entry || !name.trim()) return;
-    const parts = menu.entry.relPath.split("/"); parts[parts.length - 1] = name.trim();
-    try { await api.renameEntry(activeRepo, menu.entry.relPath, parts.join("/")); setRenaming(false); setName(""); setMenu(null); await refresh(); }
+    if (!activeRepo || !target || !name.trim()) return;
+    const parts = target.relPath.split("/"); parts[parts.length - 1] = name.trim();
+    try { await api.renameEntry(activeRepo, target.relPath, parts.join("/")); setRenaming(false); setName(""); setTarget(null); await refresh(); }
     catch (error) { useGitStore.setState({ errorToast: asAppError(error) }); }
   };
-  const closeForm = () => { setCreating(null); setRenaming(false); setMenu(null); };
-  return <section aria-label="Project panel" className="flex h-full min-h-0 flex-col bg-panel" onClick={() => !creating && !renaming && setMenu(null)}>
+  const closeForm = () => { setCreating(null); setRenaming(false); setTarget(null); setName(""); };
+  return <section aria-label="Project panel" className="flex h-full min-h-0 flex-col bg-panel">
     <PanelHeader title="Project" actions={<>
-      <IconButton label="New file" size="sm" onClick={() => { setCreating("file"); setMenu({ x: 0, y: 0, entry: null }); }}><FilePlus size={14} /></IconButton>
-      <IconButton label="New folder" size="sm" onClick={() => { setCreating("folder"); setMenu({ x: 0, y: 0, entry: null }); }}><FolderPlus size={14} /></IconButton>
+      <IconButton label="New file" size="sm" onClick={() => { setTarget(null); setCreating("file"); }}><FilePlus size={14} /></IconButton>
+      <IconButton label="New folder" size="sm" onClick={() => { setTarget(null); setCreating("folder"); }}><FolderPlus size={14} /></IconButton>
       <IconButton label={showIgnored ? "Hide ignored files" : "Show ignored files"} selected={showIgnored} size="sm" onClick={() => setShowIgnored(!showIgnored)}>{showIgnored ? <Eye size={14} /> : <EyeOff size={14} />}</IconButton>
     </>} />
-    <div role="tree" aria-label="Project files" className="min-h-0 flex-1 overflow-auto py-1.5" onContextMenu={(event) => context(event, null)}>
-      {(directoryChildren[""] ?? []).map((entry) => <TreeEntry key={entry.relPath} entry={entry} depth={0} onContext={context} />)}
+    <div role="tree" aria-label="Project files" className="min-h-0 flex-1 overflow-auto py-1.5" onContextMenu={(event) => openAt(event, null)}>
+      {(directoryChildren[""] ?? []).map((entry) => <TreeEntry key={entry.relPath} entry={entry} depth={0} onContext={openAt} />)}
       {activeRepo && !directoryChildren[""]?.length && <EmptyState compact icon={FolderOpen} title="Empty directory" description="Create a file or folder to start building your project." />}
     </div>
-    {menu && !creating && !renaming && <div role="menu" className={`fixed z-50 w-48 ${menuClassName}`} style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
-      <button role="menuitem" className={menuItemClassName} onClick={() => { setCreating("file"); }}>New File…</button>
-      <button role="menuitem" className={menuItemClassName} onClick={() => { setCreating("folder"); }}>New Folder…</button>
-      {menu.entry && <>
-        <div className="mx-1 my-1 h-px bg-line" />
-        <button role="menuitem" className={menuItemClassName} onClick={() => void action("rename")}>Rename…</button>
-        <button role="menuitem" className={menuItemClassName} onClick={() => void action("reveal")}>Reveal in Finder</button>
-        <button role="menuitem" className={menuItemDangerClassName} onClick={() => void action("delete")}>Delete</button>
-      </>}
-    </div>}
+    {menu && <ContextMenu x={menu.x} y={menu.y} onClose={close} label="Project actions" items={[
+      { id: "new-file", label: "New File…", icon: FilePlus, onSelect: () => { setTarget(menu.payload); setCreating("file"); } },
+      { id: "new-folder", label: "New Folder…", icon: FolderPlus, onSelect: () => { setTarget(menu.payload); setCreating("folder"); } },
+      ...(menu.payload ? [
+        { type: "separator", id: "sep" },
+        { id: "rename", label: "Rename…", onSelect: () => void action("rename", menu.payload!) },
+        { id: "reveal", label: "Reveal in Finder", onSelect: () => void action("reveal", menu.payload!) },
+        { id: "delete", label: "Delete…", danger: true, onSelect: () => void action("delete", menu.payload!) },
+      ] as MenuItem[] : []),
+    ]} />}
     {(creating || renaming) && <dialog
       ref={(dialog) => { if (dialog && !dialog.open) dialog.showModal(); }}
       aria-labelledby="entry-dialog-title"
