@@ -21,9 +21,9 @@ const refTone = (ref: string) => ref.includes("HEAD") ? "success" : ref.startsWi
 
 export default function GitLogDrawer() {
   const repo = useWorkspaceStore((state) => state.activeRepo);
-  const { status, branches, logItems, selectedHash, logLoading, logHasMore, logBranch, loadLog, selectCommit, setLogFilter, initRepo, createBranch } = useGitStore();
-  const [search, setSearch] = useState("");
-  const [branch, setBranch] = useState("");
+  const { status, branches, logItems, selectedHash, logLoading, logHasMore, logBranch, logSearch, loadLog, selectCommit, setLogFilter, initRepo, createBranch } = useGitStore();
+  const [search, setSearch] = useState(logSearch);
+  const [branch, setBranch] = useState(logBranch ?? "");
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(400);
   const listRef = useRef<HTMLDivElement>(null);
@@ -35,6 +35,10 @@ export default function GitLogDrawer() {
   const selectedIndex = selectedHash ? logItems.findIndex((commit) => commit.hash === selectedHash) : -1;
   const isGitRepo = status?.isGitRepo ?? true;
 
+  useEffect(() => {
+    setBranch(logBranch ?? "");
+    setSearch(logSearch);
+  }, [logBranch, logSearch]);
   useEffect(() => { if (repo && status?.isGitRepo && !logItems.length) void loadLog(repo, true); }, [repo, status?.isGitRepo]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const element = listRef.current;

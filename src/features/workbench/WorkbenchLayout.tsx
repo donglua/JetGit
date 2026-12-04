@@ -68,7 +68,7 @@ export default function WorkbenchLayout() {
 
   const changes = (status?.changes.length ?? 0) + (status?.untracked.length ?? 0);
   const workbench = logVisible
-    ? <SplitPane direction="vertical" storageKey="log-drawer" initialSize={Math.max(360, window.innerHeight - 390)} minSize={280} maxSize={1600} className="h-full" first={<EditorArea />} second={<GitLogDrawer />} />
+    ? <SplitPane direction="vertical" storageKey="log-drawer" initialSize={Math.max(360, window.innerHeight - 390)} minSize={280} maxSize={1600} className="h-full" first={<EditorArea />} second={<GitLogDrawer key={activeRepo ?? "none"} />} />
     : <EditorArea />;
   const railButton = (mode: "project" | "commit", label: string, Icon: typeof Folder, badge?: number) => {
     const selected = sidebarVisible && sidebarMode === mode;

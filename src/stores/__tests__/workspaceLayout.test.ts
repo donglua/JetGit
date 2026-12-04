@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryStorage } from "../../test/memoryStorage";
-import { loadLayout } from "../workspaceStore";
+import { loadLayout, useWorkspaceStore } from "../workspaceStore";
 
 describe("workspace layout persistence", () => {
   beforeEach(() => { vi.stubGlobal("localStorage", memoryStorage()); });
@@ -12,5 +12,11 @@ describe("workspace layout persistence", () => {
   it("restores valid stored values and ignores invalid ones", () => {
     localStorage.setItem("jetgit.layout", JSON.stringify({ sidebarMode: "commit", sidebarVisible: false, logVisible: "yes" }));
     expect(loadLayout()).toEqual({ sidebarMode: "commit", sidebarVisible: false, logVisible: false });
+  });
+  it("clears recent repos except the active repo safely", () => {
+    useWorkspaceStore.setState({ activeRepo: "/repo/a", recentRepos: ["/repo/a", "/repo/b"] });
+    useWorkspaceStore.getState().clearRecentRepos();
+    expect(useWorkspaceStore.getState().recentRepos).toEqual(["/repo/a"]);
+    expect(JSON.parse(localStorage.getItem("jetgit.recentRepos")!)).toEqual(["/repo/a"]);
   });
 });

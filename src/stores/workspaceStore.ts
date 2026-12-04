@@ -123,7 +123,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   clearRecentRepos: () => {
     const active = get().activeRepo;
     const recentRepos = active ? [active] : [];
-    localStorage.setItem("jetgit.recentRepos", JSON.stringify(recentRepos));
+    writeJson("jetgit.recentRepos", recentRepos);
     set({ recentRepos });
   },
 }));

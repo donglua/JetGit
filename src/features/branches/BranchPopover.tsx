@@ -67,9 +67,12 @@ export default function BranchPopover({ onClose, anchorRef }: { onClose: () => v
   ];
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "Escape") { event.preventDefault(); onClose(); anchorRef.current?.focus(); }
-    if (event.key === "ArrowDown") { event.preventDefault(); setActive((index) => Math.min(flat.length - 1, index + 1)); }
-    if (event.key === "ArrowUp") { event.preventDefault(); setActive((index) => Math.max(0, index - 1)); }
-    if (event.key === "Enter" && flat[active]) { event.preventDefault(); void checkout(flat[active]); }
+    if (event.key === "ArrowDown" && flat.length) { event.preventDefault(); setActive((index) => Math.min(flat.length - 1, index + 1)); }
+    if (event.key === "ArrowUp" && flat.length) { event.preventDefault(); setActive((index) => Math.max(0, index - 1)); }
+    if (event.key === "Enter" && flat[active] && !(event.target as HTMLElement | null)?.closest("button")) {
+      event.preventDefault();
+      void checkout(flat[active]);
+    }
   };
   const row = (branch: BranchInfo, index: number) => <div
     key={`${branch.isRemote}:${branch.name}`} data-index={index}

@@ -1,5 +1,5 @@
 import { Check, type LucideIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { computeMenuPosition, nextEnabledIndex } from "../utils/menuPosition";
 import { menuClassName, menuItemClassName, menuItemDangerClassName } from "./ui";
@@ -9,8 +9,8 @@ export type MenuItem =
   | { type: "separator"; id: string }
   | { type: "header"; id: string; label: string };
 
-export function ContextMenu({ x, y, items, onClose, label = "Context menu", minWidth = 192 }: {
-  x: number; y: number; items: MenuItem[]; onClose: () => void; label?: string; minWidth?: number;
+export function ContextMenu({ x, y, items, onClose, label = "Context menu", minWidth = 192, triggerRef }: {
+  x: number; y: number; items: MenuItem[]; onClose: () => void; label?: string; minWidth?: number; triggerRef?: RefObject<HTMLElement | null>;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: x, top: y });
@@ -26,7 +26,11 @@ export function ContextMenu({ x, y, items, onClose, label = "Context menu", minW
   }, [x, y]);
 
   useEffect(() => {
-    const onPointerDown = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) onClose(); };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (ref.current?.contains(target) || triggerRef?.current?.contains(target)) return;
+      onClose();
+    };
     const onDismiss = () => onClose();
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("blur", onDismiss);
@@ -36,7 +40,7 @@ export function ContextMenu({ x, y, items, onClose, label = "Context menu", minW
       window.removeEventListener("blur", onDismiss);
       window.removeEventListener("resize", onDismiss);
     };
-  }, [onClose]);
+  }, [onClose, triggerRef]);
 
   const select = (item: MenuItem) => {
     if (item.type === "separator" || item.type === "header" || item.disabled) return;

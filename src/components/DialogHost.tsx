@@ -12,7 +12,12 @@ function DialogBody({ pending }: { pending: PendingDialog }) {
   const resolve = useDialogStore((state) => state.resolve);
   const ref = useRef<HTMLDialogElement>(null);
   const [value, setValue] = useState(pending.kind === "prompt" ? pending.initialValue ?? "" : "");
-  useEffect(() => { const dialog = ref.current; if (dialog && !dialog.open) dialog.showModal(); }, []);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    dialog.querySelector<HTMLElement>("[data-default-focus]")?.focus();
+  }, []);
   const cancel = () => resolve(pending.kind === "confirm" ? false : null);
   const trimmed = value.trim();
   const validation = pending.kind === "prompt" && trimmed ? pending.validate?.(trimmed) ?? null : null;
@@ -31,15 +36,15 @@ function DialogBody({ pending }: { pending: PendingDialog }) {
       {pending.message && <p className="mt-2 whitespace-pre-wrap text-ui leading-5 text-secondary">{pending.message}</p>}
       {pending.kind === "prompt" && <>
         <input
-          autoFocus value={value} onChange={(event) => setValue(event.target.value)}
+          autoFocus data-default-focus="" value={value} onChange={(event) => setValue(event.target.value)}
           placeholder={pending.placeholder} aria-label={pending.title} aria-invalid={!!validation}
           className={`mt-3 h-9 px-3 ${fieldClassName} ${validation ? "border-danger focus:border-danger focus:ring-danger/20" : ""}`}
         />
         <div className="mt-1.5 min-h-4 text-xs text-danger" aria-live="polite">{validation}</div>
       </>}
       <div className="mt-4 flex justify-end gap-2">
-        <Button variant="ghost" onClick={cancel} autoFocus={danger}>{pending.kind === "confirm" ? pending.cancelLabel ?? "Cancel" : "Cancel"}</Button>
-        <Button variant={danger ? "danger" : "primary"} type="submit" disabled={!canSubmit} autoFocus={pending.kind === "confirm" && !danger}>{pending.confirmLabel ?? "OK"}</Button>
+        <Button variant="ghost" onClick={cancel} autoFocus={danger} data-default-focus={danger ? "" : undefined}>{pending.kind === "confirm" ? pending.cancelLabel ?? "Cancel" : "Cancel"}</Button>
+        <Button variant={danger ? "danger" : "primary"} type="submit" disabled={!canSubmit} autoFocus={pending.kind === "confirm" && !danger} data-default-focus={pending.kind === "confirm" && !danger ? "" : undefined}>{pending.confirmLabel ?? "OK"}</Button>
       </div>
     </form>
   </dialog>;
