@@ -12,6 +12,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ["⇧ ⌘ F", "Find in Files"],
   ["⌘ O", "Open repository"],
   ["⌘ S", "Save current file"],
+  ["⌘ W", "Close current tab or dialog"],
   ["⌘ K / ⌥ ⌘ K", "Commit / Commit & Push"],
   ["⇧ ⌘ K", "Push commits"],
   ["F7 / ⇧ F7", "Next / Previous change in Diff"],

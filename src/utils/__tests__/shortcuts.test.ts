@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RepoStatus } from "../../types/ipc";
-import { canOpenPushDialog, resolveKShortcut } from "../shortcuts";
+import { canOpenPushDialog, isCloseShortcut, resolveCloseAction, resolveKShortcut } from "../shortcuts";
 
 const baseEvent = {
   metaKey: false,
@@ -58,5 +58,23 @@ describe("canOpenPushDialog", () => {
     expect(canOpenPushDialog({ ...baseStatus, isDetached: true }, null)).toBe(false);
     expect(canOpenPushDialog({ ...baseStatus, isUnbornHead: true }, null)).toBe(false);
     expect(canOpenPushDialog(baseStatus, "push")).toBe(false);
+  });
+});
+
+describe("isCloseShortcut", () => {
+  it("matches Cmd+W and Ctrl+W without extra modifiers", () => {
+    expect(isCloseShortcut({ ...baseEvent, metaKey: true, key: "w", code: "KeyW" })).toBe(true);
+    expect(isCloseShortcut({ ...baseEvent, ctrlKey: true, key: "W", code: "KeyW" })).toBe(true);
+    expect(isCloseShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "w" })).toBe(false);
+    expect(isCloseShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "w" })).toBe(false);
+    expect(isCloseShortcut({ ...baseEvent, key: "w" })).toBe(false);
+  });
+});
+
+describe("resolveCloseAction", () => {
+  it("prioritizes open dialogs, then active tab, otherwise does nothing", () => {
+    expect(resolveCloseAction({ hasOpenDialog: true, activeTabId: "tab-1" })).toBe("dialog");
+    expect(resolveCloseAction({ hasOpenDialog: false, activeTabId: "tab-1" })).toBe("tab");
+    expect(resolveCloseAction({ hasOpenDialog: false, activeTabId: null })).toBe("none");
   });
 });

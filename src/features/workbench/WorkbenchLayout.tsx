@@ -1,7 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { Archive, Folder, GitCommitHorizontal, History, Settings } from "lucide-react";
-import { useEffect } from "react";
-import { api, onRepoChanged } from "../../api/tauri";
+import { useEffect, useRef } from "react";
+import { api, onCloseActiveRequested, onRepoChanged } from "../../api/tauri";
 import DialogHost from "../../components/DialogHost";
 import NotificationHost from "../../components/NotificationHost";
 import SplitPane from "../../components/SplitPane";
@@ -11,7 +11,7 @@ import { useGitStore } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { shouldRefreshHistory } from "../../utils/repoEvents";
-import { canOpenPushDialog, resolveKShortcut } from "../../utils/shortcuts";
+import { canOpenPushDialog, isCloseShortcut, resolveCloseAction, resolveKShortcut } from "../../utils/shortcuts";
 import CommitPanel from "../commit-panel/CommitPanel";
 import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
@@ -29,6 +29,24 @@ export default function WorkbenchLayout() {
   const { activeRepo, sidebarMode, sidebarVisible, logVisible, toggleSidebar, toggleLog, openRepo, expandedDirs, loadDirectory, setQuickOpenVisible, setFindInFilesVisible } = useWorkspaceStore();
   const { status, refreshStatus, refreshBranches, refreshTags, loadLog, refreshStashes, stashes, commit } = useGitStore();
   const saveActiveTab = useEditorStore((state) => state.saveActiveTab);
+  const lastCloseRef = useRef<{ source: "menu" | "keydown"; at: number } | null>(null);
+
+  const triggerClose = (source: "menu" | "keydown") => {
+    const now = Date.now();
+    const last = lastCloseRef.current;
+    if (last && last.source !== source && now - last.at < 50) return;
+    lastCloseRef.current = { source, at: now };
+
+    const openDialogs = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
+    const topDialog = openDialogs[openDialogs.length - 1];
+    const { activeTabId, closeTab } = useEditorStore.getState();
+    const action = resolveCloseAction({ hasOpenDialog: Boolean(topDialog), activeTabId });
+    if (action === "dialog" && topDialog) {
+      topDialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    } else if (action === "tab" && activeTabId) {
+      void closeTab(activeTabId);
+    }
+  };
 
   useEffect(() => { if (activeRepo && !status) void openRepo(activeRepo); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -68,9 +86,19 @@ export default function WorkbenchLayout() {
   }, [activeRepo, refreshStatus, refreshBranches, refreshTags, loadLog, refreshStashes, loadDirectory]);
 
   useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void onCloseActiveRequested(() => {
+      if (!disposed) triggerClose("menu");
+    }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; }).catch(() => undefined);
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
+
+  useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey)) return;
       const key = event.key.toLowerCase();
+      if (isCloseShortcut(event)) { event.preventDefault(); triggerClose("keydown"); return; }
       if (key === "1") { event.preventDefault(); toggleSidebar("project"); }
       if (key === "2") { event.preventDefault(); toggleSidebar("stash"); }
       if (key === "0") { event.preventDefault(); toggleSidebar("commit"); }

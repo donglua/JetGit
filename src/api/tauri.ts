@@ -111,3 +111,7 @@ export const api = {
 export function onRepoChanged(callback: (event: RepoChangedEvent) => void): Promise<UnlistenFn> {
   return listen<RepoChangedEvent>("repo:changed", (event) => callback(event.payload));
 }
+
+export function onCloseActiveRequested(callback: () => void): Promise<UnlistenFn> {
+  return listen("menu:close-active", () => callback());
+}
