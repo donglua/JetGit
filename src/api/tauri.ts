@@ -7,6 +7,8 @@ import type {
 } from "../types/ipc";
 
 export const api = {
+  markFrontendReady: () => invoke<void>("mark_frontend_ready"),
+  confirmAppClose: () => invoke<void>("confirm_app_close"),
   getGitVersion: () => invoke<string>("get_git_version"),
   setGitExecutable: (path: string | null) => invoke<string>("set_git_executable", { path }),
   getStatus: (repoPath: string) => invoke<RepoStatus>("get_status", { repoPath }),
@@ -114,4 +116,8 @@ export function onRepoChanged(callback: (event: RepoChangedEvent) => void): Prom
 
 export function onCloseActiveRequested(callback: () => void): Promise<UnlistenFn> {
   return listen("menu:close-active", () => callback());
+}
+
+export function onAppCloseRequested(callback: () => void): Promise<UnlistenFn> {
+  return listen("app:close-requested", () => callback());
 }

@@ -1,4 +1,6 @@
+import type { ConfirmOptions } from "../stores/dialogStore";
 import type { RepoStatus } from "../types/ipc";
+import { describeBusyAction } from "./busyLabel";
 
 export type KShortcutAction = "commit" | "commit-push" | "push";
 export type CloseAction = "dialog" | "tab" | "none";
@@ -51,4 +53,41 @@ export function resolveCloseAction(state: { hasOpenDialog: boolean; activeTabId:
  */
 export function canOpenPushDialog(status: RepoStatus | null, busyAction: string | null): boolean {
   return Boolean(status?.isGitRepo && !status.isDetached && !status.isUnbornHead && !busyAction);
+}
+
+/**
+ * Returns confirmation options before closing the main application when there are
+ * unsaved edits or an active Git operation; returns `null` when exiting is safe.
+ */
+export function resolveExitConfirmation(state: {
+  dirtyPaths: string[];
+  busyAction: string | null;
+}): ConfirmOptions | null {
+  const { dirtyPaths, busyAction } = state;
+  const busyDescription = describeBusyAction(busyAction);
+  if (!dirtyPaths.length && !busyDescription) return null;
+  if (dirtyPaths.length && busyDescription) {
+    return {
+      title: "Quit JetGit?",
+      message: `${dirtyPaths.length} file${dirtyPaths.length === 1 ? "" : "s"} ha${dirtyPaths.length === 1 ? "s" : "ve"} unsaved changes, and ${busyDescription.toLowerCase()}`,
+      confirmLabel: "Quit Anyway",
+      danger: true,
+    };
+  }
+  if (dirtyPaths.length) {
+    return {
+      title: "Discard unsaved changes and quit?",
+      message: dirtyPaths.length === 1
+        ? `${dirtyPaths[0]} has unsaved changes.`
+        : `${dirtyPaths.length} files have unsaved changes.`,
+      confirmLabel: "Discard & Quit",
+      danger: true,
+    };
+  }
+  return {
+    title: "Git operation in progress",
+    message: `${busyDescription} Closing now may interrupt the running operation.`,
+    confirmLabel: "Quit Anyway",
+    danger: true,
+  };
 }

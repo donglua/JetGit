@@ -1,6 +1,7 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID},
-    Emitter, Manager,
+    Emitter, Manager, RunEvent, WindowEvent,
 };
 
 pub mod commands;
@@ -10,6 +11,34 @@ pub mod git;
 
 const MENU_CLOSE_ACTIVE_ID: &str = "close-active";
 const MENU_CLOSE_WINDOW_ID: &str = "close-window";
+const MENU_QUIT_APP_ID: &str = "quit-app";
+
+#[derive(Default)]
+struct CloseGuardState {
+    frontend_ready: AtomicBool,
+    allow_close: AtomicBool,
+}
+
+impl CloseGuardState {
+    fn should_intercept(&self) -> bool {
+        self.frontend_ready.load(Ordering::SeqCst) && !self.allow_close.load(Ordering::SeqCst)
+    }
+}
+
+#[tauri::command]
+fn mark_frontend_ready(state: tauri::State<'_, CloseGuardState>) {
+    state.frontend_ready.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn confirm_app_close(app: tauri::AppHandle, state: tauri::State<'_, CloseGuardState>) {
+    state.allow_close.store(true, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close();
+    } else {
+        app.exit(0);
+    }
+}
 
 fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
     let pkg_info = app.package_info();
@@ -35,6 +64,17 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
         "Close Window",
         true,
         None::<&str>,
+    )?;
+    #[cfg(target_os = "macos")]
+    let quit_label = format!("Quit {}", pkg_info.name);
+    #[cfg(not(target_os = "macos"))]
+    let quit_label = "Quit".to_string();
+    let quit_app = MenuItem::with_id(
+        app,
+        MENU_QUIT_APP_ID,
+        quit_label,
+        true,
+        Some("CmdOrCtrl+Q"),
     )?;
 
     let window_menu = Submenu::with_id_and_items(
@@ -78,7 +118,7 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
                     &PredefinedMenuItem::hide(app, None)?,
                     &PredefinedMenuItem::hide_others(app, None)?,
                     &PredefinedMenuItem::separator(app)?,
-                    &PredefinedMenuItem::quit(app, None)?,
+                    &quit_app,
                 ],
             )?,
             &Submenu::with_items(
@@ -88,7 +128,7 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
                 &[
                     &close_active,
                     #[cfg(not(target_os = "macos"))]
-                    &PredefinedMenuItem::quit(app, None)?,
+                    &quit_app,
                 ],
             )?,
             &Submenu::with_items(
@@ -120,20 +160,40 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .menu(build_app_menu)
         .on_menu_event(|app, event| {
-            if event.id() == MENU_CLOSE_ACTIVE_ID {
+            let id = event.id();
+            if id == MENU_CLOSE_ACTIVE_ID {
                 let _ = app.emit("menu:close-active", ());
-            } else if event.id() == MENU_CLOSE_WINDOW_ID {
-                if let Some(window) = app.get_webview_window("main") {
+            } else if id == MENU_CLOSE_WINDOW_ID || id == MENU_QUIT_APP_ID {
+                let guard = app.state::<CloseGuardState>();
+                if guard.should_intercept() {
+                    let _ = app.emit("app:close-requested", ());
+                } else if id == MENU_QUIT_APP_ID {
+                    app.exit(0);
+                } else if let Some(window) = app.get_webview_window("main") {
                     let _ = window.close();
                 }
             }
         })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let guard = window.state::<CloseGuardState>();
+                    if guard.should_intercept() {
+                        api.prevent_close();
+                        let _ = window.app_handle().emit("app:close-requested", ());
+                    }
+                }
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
+        .manage(CloseGuardState::default())
         .manage(commands::fs::WatcherState::default())
         .invoke_handler(tauri::generate_handler![
+            mark_frontend_ready,
+            confirm_app_close,
             commands::fs::list_directory,
             commands::fs::create_entry,
             commands::fs::rename_entry,
@@ -191,6 +251,16 @@ pub fn run() {
             commands::git::apply_merge_resolution,
             commands::git::add_to_gitignore,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running JetGit");
+        .build(tauri::generate_context!())
+        .expect("error while building JetGit");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::ExitRequested { api, .. } = event {
+            let guard = app_handle.state::<CloseGuardState>();
+            if guard.should_intercept() {
+                api.prevent_exit();
+                let _ = app_handle.emit("app:close-requested", ());
+            }
+        }
+    });
 }

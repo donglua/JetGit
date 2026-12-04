@@ -1,17 +1,18 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { Archive, Folder, GitCommitHorizontal, History, Settings } from "lucide-react";
 import { useEffect, useRef } from "react";
-import { api, onCloseActiveRequested, onRepoChanged } from "../../api/tauri";
+import { api, onAppCloseRequested, onCloseActiveRequested, onRepoChanged } from "../../api/tauri";
 import DialogHost from "../../components/DialogHost";
 import NotificationHost from "../../components/NotificationHost";
 import SplitPane from "../../components/SplitPane";
 import { IconButton } from "../../components/ui";
+import { confirmAction } from "../../stores/dialogStore";
 import { useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { shouldRefreshHistory } from "../../utils/repoEvents";
-import { canOpenPushDialog, isCloseShortcut, resolveCloseAction, resolveKShortcut } from "../../utils/shortcuts";
+import { canOpenPushDialog, isCloseShortcut, resolveCloseAction, resolveExitConfirmation, resolveKShortcut } from "../../utils/shortcuts";
 import CommitPanel from "../commit-panel/CommitPanel";
 import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
@@ -30,6 +31,7 @@ export default function WorkbenchLayout() {
   const { status, refreshStatus, refreshBranches, refreshTags, loadLog, refreshStashes, stashes, commit } = useGitStore();
   const saveActiveTab = useEditorStore((state) => state.saveActiveTab);
   const lastCloseRef = useRef<{ source: "menu" | "keydown"; at: number } | null>(null);
+  const exitPromptOpenRef = useRef(false);
 
   const triggerClose = (source: "menu" | "keydown") => {
     const now = Date.now();
@@ -87,11 +89,44 @@ export default function WorkbenchLayout() {
 
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    let unlistenCloseActive: (() => void) | undefined;
+    let unlistenAppClose: (() => void) | undefined;
+
     void onCloseActiveRequested(() => {
       if (!disposed) triggerClose("menu");
-    }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; }).catch(() => undefined);
-    return () => { disposed = true; unlisten?.(); };
+    }).then((cleanup) => { if (disposed) cleanup(); else unlistenCloseActive = cleanup; }).catch(() => undefined);
+
+    void onAppCloseRequested(async () => {
+      if (disposed || exitPromptOpenRef.current) return;
+      const { tabs, dirtyContent } = useEditorStore.getState();
+      const dirtyPaths = tabs.filter((tab) => dirtyContent[tab.id] !== undefined).map((tab) => tab.path);
+      const { busyAction } = useGitStore.getState();
+      const confirmation = resolveExitConfirmation({ dirtyPaths, busyAction });
+      if (!confirmation) {
+        void api.confirmAppClose().catch(() => undefined);
+        return;
+      }
+      exitPromptOpenRef.current = true;
+      try {
+        const ok = await confirmAction(confirmation);
+        if (ok) void api.confirmAppClose().catch(() => undefined);
+      } finally {
+        exitPromptOpenRef.current = false;
+      }
+    }).then((cleanup) => {
+      if (disposed) {
+        cleanup();
+        return;
+      }
+      unlistenAppClose = cleanup;
+      void api.markFrontendReady().catch(() => undefined);
+    }).catch(() => undefined);
+
+    return () => {
+      disposed = true;
+      unlistenCloseActive?.();
+      unlistenAppClose?.();
+    };
   }, []);
 
   useEffect(() => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RepoStatus } from "../../types/ipc";
-import { canOpenPushDialog, isCloseShortcut, resolveCloseAction, resolveKShortcut } from "../shortcuts";
+import { canOpenPushDialog, isCloseShortcut, resolveCloseAction, resolveExitConfirmation, resolveKShortcut } from "../shortcuts";
 
 const baseEvent = {
   metaKey: false,
@@ -76,5 +76,36 @@ describe("resolveCloseAction", () => {
     expect(resolveCloseAction({ hasOpenDialog: true, activeTabId: "tab-1" })).toBe("dialog");
     expect(resolveCloseAction({ hasOpenDialog: false, activeTabId: "tab-1" })).toBe("tab");
     expect(resolveCloseAction({ hasOpenDialog: false, activeTabId: null })).toBe("none");
+  });
+});
+
+describe("resolveExitConfirmation", () => {
+  it("returns null when there are no unsaved files and no busy git action", () => {
+    expect(resolveExitConfirmation({ dirtyPaths: [], busyAction: null })).toBeNull();
+  });
+
+  it("prompts when unsaved files exist", () => {
+    expect(resolveExitConfirmation({ dirtyPaths: ["src/App.tsx"], busyAction: null })).toMatchObject({
+      title: "Discard unsaved changes and quit?",
+      message: "src/App.tsx has unsaved changes.",
+      confirmLabel: "Discard & Quit",
+      danger: true,
+    });
+    expect(resolveExitConfirmation({ dirtyPaths: ["a.ts", "b.ts"], busyAction: null })).toMatchObject({
+      message: "2 files have unsaved changes.",
+    });
+  });
+
+  it("prompts when a git operation is in progress or combined with dirty files", () => {
+    expect(resolveExitConfirmation({ dirtyPaths: [], busyAction: "push" })).toMatchObject({
+      title: "Git operation in progress",
+      confirmLabel: "Quit Anyway",
+      danger: true,
+    });
+    expect(resolveExitConfirmation({ dirtyPaths: ["a.ts"], busyAction: "commit-push" })).toMatchObject({
+      title: "Quit JetGit?",
+      confirmLabel: "Quit Anyway",
+      danger: true,
+    });
   });
 });
