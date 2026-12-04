@@ -25,10 +25,10 @@ export default function CommitComposer() {
       {recentMessages.length ? recentMessages.map((message, index) => <button role="menuitem" key={`${index}:${message}`} onClick={() => { setCommitMessage(message); setHistoryOpen(false); }} className={menuItemClassName} title={message}><span className="truncate">{message.split("\n")[0]}</span></button>) : <div className="px-2.5 py-3 text-center text-ui text-muted">No recent messages</div>}
     </div>}
     <div className="mt-3 grid grid-cols-2 gap-2">
-      <Button variant="primary" disabled={disabled} onClick={() => repo && void commit(repo)}>
+      <Button variant="primary" disabled={disabled} title="Commit (⌘K)" onClick={() => repo && void commit(repo)}>
         {busyAction === "commit" ? <LoaderCircle size={14} className="animate-spin" /> : <GitCommitHorizontal size={14} strokeWidth={1.8} />}Commit
       </Button>
-      <Button variant="secondary" disabled={disabled} onClick={() => repo && void commit(repo, true)}>
+      <Button variant="secondary" disabled={disabled} title="Commit & Push (⌥⌘K)" onClick={() => repo && void commit(repo, true)}>
         {busyAction === "commit-push" ? <LoaderCircle size={14} className="animate-spin" /> : <Upload size={14} strokeWidth={1.8} />}Commit &amp; Push
       </Button>
     </div>

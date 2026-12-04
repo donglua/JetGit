@@ -8,6 +8,7 @@ import { useGitStore } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { baseName, parentHint } from "../../utils/paths";
+import { canOpenPushDialog } from "../../utils/shortcuts";
 import BranchPopover from "../branches/BranchPopover";
 
 export default function TopToolbar() {
@@ -87,8 +88,8 @@ export default function TopToolbar() {
         </div>
         <Button
           variant="ghost"
-          title="Push commits…"
-          disabled={!status?.isGitRepo || status.isDetached || status.isUnbornHead || !!busyAction}
+          title="Push commits… (⇧⌘K)"
+          disabled={!canOpenPushDialog(status, busyAction)}
           onClick={() => setPushDialogOpen(true)}
           className="px-2.5 font-normal"
         >

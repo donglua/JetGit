@@ -11,6 +11,7 @@ import { useGitStore } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { shouldRefreshHistory } from "../../utils/repoEvents";
+import { canOpenPushDialog, resolveKShortcut } from "../../utils/shortcuts";
 import CommitPanel from "../commit-panel/CommitPanel";
 import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
@@ -83,7 +84,19 @@ export default function WorkbenchLayout() {
       if (key === "f" && event.shiftKey && activeRepo) { event.preventDefault(); setFindInFilesVisible(true); }
       if (key === "s") { if (event.defaultPrevented) return; event.preventDefault(); void saveActiveTab(); }
       if (key === ",") { event.preventDefault(); useSettingsStore.getState().setSettingsOpen(true); }
-      if (key === "k" && activeRepo) { event.preventDefault(); useWorkspaceStore.getState().setSidebarMode("commit"); void commit(activeRepo, event.shiftKey); }
+      const kAction = resolveKShortcut(event);
+      if (kAction && activeRepo) {
+        event.preventDefault();
+        if (kAction === "push") {
+          const { status: currentStatus, busyAction } = useGitStore.getState();
+          if (canOpenPushDialog(currentStatus, busyAction)) {
+            useWorkspaceStore.getState().setPushDialogOpen(true);
+          }
+        } else {
+          useWorkspaceStore.getState().setSidebarMode("commit");
+          void commit(activeRepo, kAction === "commit-push");
+        }
+      }
     };
     window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler);
   }, [activeRepo, commit, openRepo, saveActiveTab, setFindInFilesVisible, setQuickOpenVisible, toggleLog, toggleSidebar]);

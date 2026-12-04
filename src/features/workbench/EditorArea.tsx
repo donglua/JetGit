@@ -33,7 +33,8 @@ export default function EditorArea() {
             <Button variant="primary" onClick={() => void choose()}><FolderOpen size={15} strokeWidth={1.7} />{activeRepo ? "Open Another Repository" : "Open Repository"}</Button>
             <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[11px] text-muted" aria-label="Keyboard shortcuts">
               <span className="flex items-center gap-1.5"><kbd className="kbd">⌘ K</kbd>Commit</span>
-              <span className="flex items-center gap-1.5"><kbd className="kbd">⇧ ⌘ K</kbd>Commit &amp; Push</span>
+              <span className="flex items-center gap-1.5"><kbd className="kbd">⌥ ⌘ K</kbd>Commit &amp; Push</span>
+              <span className="flex items-center gap-1.5"><kbd className="kbd">⇧ ⌘ K</kbd>Push</span>
               <span className="flex items-center gap-1.5"><kbd className="kbd">⌘ S</kbd>Save</span>
             </div>
           </div>}
