@@ -44,6 +44,7 @@ pub fn run() {
             commands::git::git_pull,
             commands::git::git_push,
             commands::git::get_log_page,
+            commands::git::get_file_blame,
             commands::git::get_commit_detail,
             commands::git::get_commit_files,
             commands::git::get_recent_commit_messages,

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::error::{AppError, AppResult};
+use crate::git::blame::{self, BlameLine};
 use crate::git::branch::{self, BranchInfo, SyncResult};
 use crate::git::commit_ops::{self, ResetMode};
 use crate::git::diff::{self, FileDiff};
@@ -192,6 +193,10 @@ pub async fn get_log_page(
         limit,
     )
     .await
+}
+#[tauri::command]
+pub async fn get_file_blame(repo_path: String, path: String) -> AppResult<Vec<BlameLine>> {
+    blame::get_file_blame(Path::new(&repo_path), &path).await
 }
 #[tauri::command]
 pub async fn get_commit_detail(repo_path: String, hash: String) -> AppResult<CommitDetail> {
