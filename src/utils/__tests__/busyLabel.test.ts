@@ -11,6 +11,10 @@ describe("describeBusyAction", () => {
     ["cherry-pick:a1b2c3d", "Cherry-picking a1b2c3d…"],
     ["revert:a1b2c3d", "Reverting a1b2c3d…"],
     ["reset:a1b2c3d", "Resetting to a1b2c3d…"],
+    ["stash", "Stashing changes…"],
+    ["stash-apply:stash@{0}", "Applying stash@{0}…"],
+    ["stash-pop:stash@{0}", "Popping stash@{0}…"],
+    ["stash-drop:stash@{0}", "Dropping stash@{0}…"],
     ["unknown", "Working…"],
   ])("%s", (action, label) => { expect(describeBusyAction(action)).toBe(label); });
 });

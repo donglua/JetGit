@@ -19,6 +19,10 @@ export function describeBusyAction(action: string | null): string | null {
     case "cherry-pick": return `Cherry-picking ${arg}…`;
     case "revert": return `Reverting ${arg}…`;
     case "reset": return `Resetting to ${arg}…`;
+    case "stash": return "Stashing changes…";
+    case "stash-apply": return `Applying ${arg}…`;
+    case "stash-pop": return `Popping ${arg}…`;
+    case "stash-drop": return `Dropping ${arg}…`;
     default: return "Working…";
   }
 }

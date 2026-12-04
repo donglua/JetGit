@@ -13,6 +13,10 @@ describe("workspace layout persistence", () => {
     localStorage.setItem("jetgit.layout", JSON.stringify({ sidebarMode: "commit", sidebarVisible: false, logVisible: "yes" }));
     expect(loadLayout()).toEqual({ sidebarMode: "commit", sidebarVisible: false, logVisible: false });
   });
+  it("restores stash sidebar mode", () => {
+    localStorage.setItem("jetgit.layout", JSON.stringify({ sidebarMode: "stash", sidebarVisible: true, logVisible: false }));
+    expect(loadLayout().sidebarMode).toBe("stash");
+  });
   it("clears recent repos except the active repo safely", () => {
     useWorkspaceStore.setState({ activeRepo: "/repo/a", recentRepos: ["/repo/a", "/repo/b"] });
     useWorkspaceStore.getState().clearRecentRepos();

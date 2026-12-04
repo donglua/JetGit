@@ -116,6 +116,22 @@ export interface CommitLogItem {
   subject: string;
 }
 export interface CommitFileChange { path: string; oldPath: string | null; status: string }
+export interface StashEntry {
+  index: number;
+  reference: string;
+  hash: string;
+  branch: string;
+  message: string;
+  timestamp: number;
+}
+export interface StashDetail {
+  index: number;
+  reference: string;
+  hash: string;
+  message: string;
+  timestamp: number;
+  files: CommitFileChange[];
+}
 export interface CommitDetail {
   hash: string;
   parents: string[];

@@ -6,7 +6,7 @@ import { isBoolean, isRecord, readJson, writeJson } from "../utils/persist";
 import { useGitStore } from "./gitStore";
 import { activateRepo, currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
 
-export type SidebarMode = "project" | "commit";
+export type SidebarMode = "project" | "commit" | "stash";
 interface WorkspaceState {
   activeRepo: string | null;
   recentRepos: string[];
@@ -31,7 +31,7 @@ const LAYOUT_KEY = "jetgit.layout";
 export function loadLayout(): { sidebarMode: SidebarMode; sidebarVisible: boolean; logVisible: boolean } {
   const raw = readJson<Record<string, unknown>>(LAYOUT_KEY, {}, isRecord);
   return {
-    sidebarMode: raw.sidebarMode === "commit" ? "commit" : "project",
+    sidebarMode: raw.sidebarMode === "commit" || raw.sidebarMode === "stash" ? raw.sidebarMode : "project",
     sidebarVisible: isBoolean(raw.sidebarVisible) ? raw.sidebarVisible : true,
     logVisible: isBoolean(raw.logVisible) ? raw.logVisible : false,
   };
@@ -66,6 +66,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         status: null, branches: [], logItems: [], selectedCommit: null, selectedHash: null, selectionMap: {},
         commitMessage: "", amend: false, recentMessages: [], busyAction: null, errorToast: null,
         logLoading: false, logHasMore: true, logBranch: null, logSearch: "",
+        stashes: [], selectedStash: null, logPath: null,
       });
     }
     try {

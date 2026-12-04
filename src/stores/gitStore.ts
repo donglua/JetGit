@@ -3,6 +3,7 @@ import { api } from "../api/tauri";
 import {
   asAppError, type AppErrorPayload, type BranchInfo, type CommitDetail,
   type CommitLogItem, type CommitRequest, type FileDiff, type RepoStatus, type ResetMode,
+  type StashDetail, type StashEntry,
 } from "../types/ipc";
 import { isNotFullyMergedError } from "../utils/branchGroups";
 import { toggleHunkSelection, toggleLineSelection, type FileSelectionState } from "../utils/diffSelection";
@@ -25,6 +26,9 @@ interface GitState {
   logHasMore: boolean;
   logBranch: string | null;
   logSearch: string;
+  logPath: string | null;
+  stashes: StashEntry[];
+  selectedStash: StashDetail | null;
   refreshAll: (repoPath: string) => Promise<void>;
   refreshStatus: (repoPath: string) => Promise<void>;
   refreshBranches: (repoPath: string) => Promise<void>;
@@ -50,6 +54,14 @@ interface GitState {
   loadLog: (repoPath: string, reset?: boolean) => Promise<void>;
   selectCommit: (repoPath: string, hash: string) => Promise<void>;
   setLogFilter: (branch: string | null, search: string) => void;
+  setLogPath: (logPath: string | null) => void;
+  showPathHistory: (repoPath: string, path: string) => Promise<void>;
+  clearPathHistory: (repoPath: string) => Promise<void>;
+  refreshStashes: (repoPath: string) => Promise<void>;
+  selectStash: (repoPath: string, reference: string | null) => Promise<void>;
+  createStash: (repoPath: string, message: string | null, includeUntracked: boolean) => Promise<void>;
+  applyStash: (repoPath: string, reference: string, pop?: boolean) => Promise<void>;
+  dropStash: (repoPath: string, reference: string) => Promise<void>;
   clearError: () => void;
 }
 
@@ -60,13 +72,16 @@ let recentMessagesRequest = 0;
 let amendRequest = 0;
 let logRequest = 0;
 let commitDetailRequest = 0;
+let stashesRequest = 0;
+let stashDetailRequest = 0;
 
 export const useGitStore = create<GitState>((set, get) => ({
   status: null, branches: [], logItems: [], selectedCommit: null, selectedHash: null, selectionMap: {},
   commitMessage: "", amend: false, recentMessages: [], busyAction: null, errorToast: null,
-  logLoading: false, logHasMore: true, logBranch: null, logSearch: "",
+  logLoading: false, logHasMore: true, logBranch: null, logSearch: "", logPath: null,
+  stashes: [], selectedStash: null,
   refreshAll: async (repoPath) => {
-    await Promise.all([get().refreshStatus(repoPath), get().refreshBranches(repoPath), get().loadLog(repoPath, true)]);
+    await Promise.all([get().refreshStatus(repoPath), get().refreshBranches(repoPath), get().loadLog(repoPath, true), get().refreshStashes(repoPath)]);
     const generation = currentRepoGeneration();
     const request = ++recentMessagesRequest;
     try {
@@ -279,7 +294,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     const skip = reset ? 0 : get().logItems.length;
     set({ logLoading: true, ...(reset ? { logItems: [], selectedCommit: null, selectedHash: null } : {}) });
     try {
-      const items = await api.getLogPage(repoPath, branch, search, skip, 100);
+      const items = await api.getLogPage(repoPath, branch, search, skip, 100, get().logPath);
       if (request !== logRequest || !isCurrentRepoRequest(repoPath, generation)) return;
       set((state) => ({ logItems: reset ? items : [...state.logItems, ...items], logHasMore: items.length === 100, logLoading: false }));
     } catch (error) {
@@ -305,5 +320,79 @@ export const useGitStore = create<GitState>((set, get) => ({
     }
   },
   setLogFilter: (logBranch, logSearch) => set({ logBranch, logSearch }),
+  setLogPath: (logPath) => set({ logPath }),
+  showPathHistory: async (repoPath, path) => {
+    set({ logPath: path });
+    await get().loadLog(repoPath, true);
+  },
+  clearPathHistory: async (repoPath) => {
+    set({ logPath: null });
+    await get().loadLog(repoPath, true);
+  },
+  refreshStashes: async (repoPath) => {
+    const generation = currentRepoGeneration();
+    const request = ++stashesRequest;
+    try {
+      const stashes = await api.listStashes(repoPath);
+      if (!isCurrentRepoRequest(repoPath, generation) || request !== stashesRequest) return;
+      set((state) => {
+        // A selected stash whose index shifted must follow its reference again.
+        const keep = state.selectedStash && stashes.some((item) => item.reference === state.selectedStash!.reference)
+          ? state.selectedStash
+          : null;
+        return { stashes, selectedStash: keep };
+      });
+    } catch {
+      if (isCurrentRepoRequest(repoPath, generation) && request === stashesRequest) set({ stashes: [], selectedStash: null });
+    }
+  },
+  selectStash: async (repoPath, reference) => {
+    if (!reference) { set({ selectedStash: null }); return; }
+    const generation = currentRepoGeneration();
+    const request = ++stashDetailRequest;
+    try {
+      const selectedStash = await api.getStashDetail(repoPath, reference);
+      if (request === stashDetailRequest && isCurrentRepoRequest(repoPath, generation)) set({ selectedStash });
+    } catch (error) {
+      if (request === stashDetailRequest && isCurrentRepoRequest(repoPath, generation)) {
+        set({ selectedStash: null });
+        useGitStore.setState({ errorToast: asAppError(error) });
+      }
+    }
+  },
+  createStash: async (repoPath, message, includeUntracked) => {
+    if (get().busyAction) return;
+    set({ busyAction: "stash" });
+    try {
+      await api.createStash(repoPath, message?.trim() ? message.trim() : null, includeUntracked);
+      await get().refreshAll(repoPath);
+      notify({ tone: "success", title: "Stashed changes", message: includeUntracked ? "Untracked files were included." : undefined });
+    } catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
+  applyStash: async (repoPath, reference, pop = false) => {
+    if (get().busyAction) return;
+    set({ busyAction: `${pop ? "stash-pop" : "stash-apply"}:${reference}` });
+    try {
+      await api.applyStash(repoPath, reference, pop);
+      await get().refreshAll(repoPath);
+      const conflicts = get().status?.conflicts.length ?? 0;
+      notify(conflicts
+        ? { tone: "warning", title: `${pop ? "Pop" : "Apply"} of ${reference} has conflicts`, message: `${conflicts} file(s) need resolution in the Commit panel.` }
+        : { tone: "success", title: `${pop ? "Popped" : "Applied"} ${reference}` });
+    } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    finally { set({ busyAction: null }); }
+  },
+  dropStash: async (repoPath, reference) => {
+    if (get().busyAction) return;
+    set({ busyAction: `stash-drop:${reference}` });
+    try {
+      await api.dropStash(repoPath, reference);
+      if (get().selectedStash?.reference === reference) set({ selectedStash: null });
+      await get().refreshStashes(repoPath);
+      notify({ tone: "success", title: `Dropped ${reference}` });
+    } catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
   clearError: () => set({ errorToast: null }),
 }));

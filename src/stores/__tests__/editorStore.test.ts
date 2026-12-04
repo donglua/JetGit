@@ -162,4 +162,10 @@ describe("editorStore bulk close and reorder", () => {
     useEditorStore.getState().moveTab(a, c);
     expect(useEditorStore.getState().tabs.map((tab) => tab.title)).toEqual(["b.txt", "c.txt", "a.txt"]);
   });
+  it("opens stash-diff tabs with distinct ids per stash reference", () => {
+    useEditorStore.getState().openStashDiff("stash@{0}", "a.txt");
+    useEditorStore.getState().openStashDiff("stash@{1}", "a.txt");
+    expect(useEditorStore.getState().tabs).toHaveLength(2);
+    expect(useEditorStore.getState().tabs[0]).toMatchObject({ type: "stash-diff", stashRef: "stash@{0}" });
+  });
 });

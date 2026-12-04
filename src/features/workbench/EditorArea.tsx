@@ -19,7 +19,7 @@ export default function EditorArea() {
     <TabBar />
     <div id="workbench-tabpanel" role="tabpanel" className="min-h-0 flex-1 outline-none">
       {tab?.type === "source" && <SourceEditor key={tab.id} tab={tab} />}
-      {(tab?.type === "working-diff" || tab?.type === "commit-diff") && <DiffViewer key={tab.id} tab={tab} />}
+      {(tab?.type === "working-diff" || tab?.type === "commit-diff" || tab?.type === "stash-diff") && <DiffViewer key={tab.id} tab={tab} />}
       {tab?.type === "merge" && <ThreeWayMergeView key={tab.id} tab={tab} />}
       {!tab && <div className="relative h-full overflow-hidden">
         <div className="pointer-events-none absolute inset-x-0 top-0 mx-auto h-px max-w-2xl bg-gradient-to-r from-transparent via-line to-transparent" />

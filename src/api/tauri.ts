@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   BranchInfo, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
   DirEntry, FileDiff, MergeConflictData, RepoChangedEvent, RepoStatus,
-  ResetMode, SyncResult, TextFileContent,
+  ResetMode, StashDetail, StashEntry, SyncResult, TextFileContent,
 } from "../types/ipc";
 
 export const api = {
@@ -59,12 +59,23 @@ export const api = {
   push: (repoPath: string, setUpstream = false) =>
     invoke<SyncResult>("git_push", { repoPath, setUpstream }),
 
-  getLogPage: (repoPath: string, branchFilter: string | null, search: string | null, skip: number, limit = 100) =>
-    invoke<CommitLogItem[]>("get_log_page", { repoPath, branchFilter, search, skip, limit }),
+  getLogPage: (repoPath: string, branchFilter: string | null, search: string | null, skip: number, limit = 100, pathFilter: string | null = null) =>
+    invoke<CommitLogItem[]>("get_log_page", { repoPath, branchFilter, search, pathFilter, skip, limit }),
   getCommitDetail: (repoPath: string, hash: string) =>
     invoke<CommitDetail>("get_commit_detail", { repoPath, hash }),
   getRecentCommitMessages: (repoPath: string, limit = 20) =>
     invoke<string[]>("get_recent_commit_messages", { repoPath, limit }),
+  getStashDiff: (repoPath: string, reference: string, path: string, oldPath?: string | null) =>
+    invoke<FileDiff>("get_stash_diff", { repoPath, reference, path, oldPath: oldPath ?? null }),
+  listStashes: (repoPath: string) => invoke<StashEntry[]>("list_stashes", { repoPath }),
+  createStash: (repoPath: string, message: string | null, includeUntracked: boolean) =>
+    invoke<void>("create_stash", { repoPath, message, includeUntracked }),
+  applyStash: (repoPath: string, reference: string, pop = false) =>
+    invoke<SyncResult>("apply_stash", { repoPath, reference, pop }),
+  dropStash: (repoPath: string, reference: string) =>
+    invoke<void>("drop_stash", { repoPath, reference }),
+  getStashDetail: (repoPath: string, reference: string) =>
+    invoke<StashDetail>("get_stash_detail", { repoPath, reference }),
   getMergeConflict: (repoPath: string, path: string) =>
     invoke<MergeConflictData>("get_merge_conflict", { repoPath, path }),
   applyMergeResolution: (repoPath: string, path: string, resolvedContent: string) =>

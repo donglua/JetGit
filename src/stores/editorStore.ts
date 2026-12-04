@@ -6,7 +6,7 @@ import { confirmAction } from "./dialogStore";
 import { useGitStore } from "./gitStore";
 import { useWorkspaceStore } from "./workspaceStore";
 
-export type WorkbenchTabType = "source" | "working-diff" | "commit-diff" | "merge";
+export type WorkbenchTabType = "source" | "working-diff" | "commit-diff" | "stash-diff" | "merge";
 export interface WorkbenchTab {
   id: string;
   repoPath: string;
@@ -15,6 +15,7 @@ export interface WorkbenchTab {
   title: string;
   oldPath?: string | null;
   commitHash?: string;
+  stashRef?: string;
   mtimeMs?: number;
 }
 interface EditorState {
@@ -27,6 +28,7 @@ interface EditorState {
   openSource: (path: string, preview?: boolean) => void;
   openWorkingDiff: (path: string, oldPath?: string | null, preview?: boolean) => void;
   openCommitDiff: (hash: string, path: string, oldPath?: string | null) => void;
+  openStashDiff: (stashRef: string, path: string, oldPath?: string | null) => void;
   openMerge: (path: string) => void;
   closeTab: (id: string) => Promise<void>;
   closeTabs: (ids: string[]) => Promise<void>;
@@ -39,8 +41,8 @@ interface EditorState {
 }
 
 const fileName = (path: string) => path.split("/").pop() ?? path;
-const tabId = (tab: { type: WorkbenchTabType; repoPath: string; path: string; commitHash?: string }) =>
-  `${tab.type}:${tab.repoPath}:${tab.commitHash ?? ""}:${tab.path}`;
+const tabId = (tab: { type: WorkbenchTabType; repoPath: string; path: string; commitHash?: string; stashRef?: string }) =>
+  `${tab.type}:${tab.repoPath}:${tab.commitHash ?? tab.stashRef ?? ""}:${tab.path}`;
 const saveQueues = new Map<string, Promise<unknown>>();
 
 function omitKeys<V>(record: Record<string, V>, removed: Set<string>): Record<string, V> {
@@ -77,6 +79,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   openSource: (path, preview = false) => get().openTab({ type: "source", path }, preview),
   openWorkingDiff: (path, oldPath = null, preview = true) => get().openTab({ type: "working-diff", path, oldPath }, preview),
   openCommitDiff: (commitHash, path, oldPath = null) => get().openTab({ type: "commit-diff", commitHash, path, oldPath }),
+  openStashDiff: (stashRef, path, oldPath = null) => get().openTab({ type: "stash-diff", stashRef, path, oldPath }),
   openMerge: (path) => get().openTab({ type: "merge", path }),
   closeTab: (id) => get().closeTabs([id]),
   closeTabs: async (ids) => {
@@ -129,7 +132,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   saveActiveTab: async () => {
     const { activeTabId, dirtyContent } = get();
     const tab = get().tabs.find((item) => item.id === activeTabId);
-    if (!tab || !(tab.id in dirtyContent) || tab.type === "commit-diff" || tab.type === "merge") return true;
+    if (!tab || !(tab.id in dirtyContent) || tab.type === "commit-diff" || tab.type === "stash-diff" || tab.type === "merge") return true;
 
     const previous = saveQueues.get(tab.id);
     const runSave = async (): Promise<boolean> => {
