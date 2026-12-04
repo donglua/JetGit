@@ -243,3 +243,30 @@
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
+
+/* Blame / Annotate gutter in the source editor. */
+.cm-blameGutter {
+  width: 204px;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+  font-family: var(--font-code);
+  font-size: 11px;
+  user-select: none;
+}
+.cm-blame-cell {
+  height: 100%;
+  padding: 0 8px 0 6px;
+  border-left: 3px solid transparent;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cm-blame-clickable { cursor: pointer; }
+.cm-blame-clickable:hover { background: var(--surface-hover); color: var(--text-primary); }
+.cm-blame-age-0 { border-left-color: var(--vcs-untracked); }
+.cm-blame-age-1 { border-left-color: color-mix(in srgb, var(--accent) 20%, transparent); }
+.cm-blame-age-2 { border-left-color: color-mix(in srgb, var(--accent) 38%, transparent); }
+.cm-blame-age-3 { border-left-color: color-mix(in srgb, var(--accent) 56%, transparent); }
+.cm-blame-age-4 { border-left-color: color-mix(in srgb, var(--accent) 78%, transparent); }
+.cm-blame-age-5 { border-left-color: var(--accent); }

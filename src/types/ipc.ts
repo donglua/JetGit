@@ -132,6 +132,16 @@ export interface StashDetail {
   timestamp: number;
   files: CommitFileChange[];
 }
+export interface BlameLine {
+  lineNumber: number;
+  hash: string;
+  shortHash: string;
+  author: string;
+  authorMail: string;
+  authorTime: number;
+  summary: string;
+  isUncommitted: boolean;
+}
 export interface CommitDetail {
   hash: string;
   parents: string[];

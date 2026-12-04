@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  BranchInfo, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
+  BlameLine, BranchInfo, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
   DirEntry, FileDiff, MergeConflictData, RepoChangedEvent, RepoStatus,
   ResetMode, StashDetail, StashEntry, SyncResult, TextFileContent,
 } from "../types/ipc";
@@ -76,6 +76,7 @@ export const api = {
     invoke<void>("drop_stash", { repoPath, reference }),
   getStashDetail: (repoPath: string, reference: string) =>
     invoke<StashDetail>("get_stash_detail", { repoPath, reference }),
+  getFileBlame: (repoPath: string, path: string) => invoke<BlameLine[]>("get_file_blame", { repoPath, path }),
   getMergeConflict: (repoPath: string, path: string) =>
     invoke<MergeConflictData>("get_merge_conflict", { repoPath, path }),
   applyMergeResolution: (repoPath: string, path: string, resolvedContent: string) =>

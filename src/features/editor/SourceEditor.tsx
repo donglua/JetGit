@@ -1,15 +1,20 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, History, LoaderCircle, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
-import { Button } from "../../components/ui";
+import { IconButton, Button } from "../../components/ui";
 import { asAppError, type TextFileContent } from "../../types/ipc";
 import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
+import { useGitStore } from "../../stores/gitStore";
 import { useStatusStore } from "../../stores/statusStore";
+import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { buildBlameMeta } from "../../utils/blameFormat";
+import { openPathHistory } from "../../utils/openHistory";
+import { blameGutter } from "./blameGutter";
 import { darculaTheme } from "./darculaTheme";
 import { loadLanguageExtension } from "./languages";
 
@@ -17,12 +22,17 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
   const repo = tab.repoPath;
   const dirty = useEditorStore((state) => state.dirtyContent[tab.id] !== undefined);
   const externalConflict = useEditorStore((state) => state.externalConflictMtime[tab.id] !== undefined);
+  const isGitRepo = useGitStore((state) => state.status?.isGitRepo ?? false);
   const { setDirtyContent, setExternalConflict, saveActiveTab } = useEditorStore();
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  const blameCompartment = useRef(new Compartment());
   const [file, setFile] = useState<TextFileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [blameOn, setBlameOn] = useState(false);
+  const [blameLoading, setBlameLoading] = useState(false);
   const loadRequest = useRef(0);
+  const blameRequest = useRef(0);
 
   const load = useCallback(async (discardDirty = false) => {
     const request = ++loadRequest.current;
@@ -60,6 +70,7 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
         state: EditorState.create({
           doc: initialDoc,
           extensions: [
+            blameCompartment.current.of([]),
             lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(), history(), bracketMatching(),
             highlightSelectionMatches(), darculaTheme, language, EditorView.lineWrapping,
             keymap.of([
@@ -89,24 +100,63 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
     };
   }, [file, tab.id, tab.path, saveActiveTab, setDirtyContent]);
 
+  // Toggle the blame gutter through a Compartment so the editor is never rebuilt
+  // and the cursor/undo history survive.
+  useEffect(() => {
+    const current = view.current;
+    if (!blameOn || !current || !file) {
+      current?.dispatch({ effects: blameCompartment.current.reconfigure([]) });
+      return;
+    }
+    const request = ++blameRequest.current;
+    setBlameLoading(true);
+    const jumpToCommit = (hash: string) => {
+      if (!useWorkspaceStore.getState().logVisible) useWorkspaceStore.getState().toggleLog();
+      void useGitStore.getState().selectCommit(repo, hash);
+    };
+    void api.getFileBlame(repo, tab.path).then((lines) => {
+      if (request !== blameRequest.current) return;
+      const meta = buildBlameMeta(lines);
+      view.current?.dispatch({ effects: blameCompartment.current.reconfigure(blameGutter(meta, jumpToCommit)) });
+    }).catch((reason) => {
+      if (request !== blameRequest.current) return;
+      useGitStore.setState({ errorToast: asAppError(reason) });
+      setBlameOn(false);
+    }).finally(() => {
+      if (request === blameRequest.current) setBlameLoading(false);
+    });
+  }, [blameOn, repo, tab.path, tab.mtimeMs, file]);
+
   if (error) return <div role="alert" className="flex h-full items-center justify-center gap-2 bg-editor p-8 text-center text-danger"><AlertTriangle size={18} />{error}</div>;
   return (
-    <div className="relative h-full min-h-0 bg-editor">
-      {externalConflict && dirty && (
-        <div className="absolute inset-x-0 top-0 z-10 flex flex-wrap items-center justify-center gap-3 border-b border-warning/30 bg-warning/10 px-3 py-2 text-ui text-warning">
-          <span className="font-medium">File changed on disk</span>
-          <Button size="sm" variant="secondary" onClick={() => void load(true)}>Reload from Disk</Button>
-          <Button size="sm" variant="ghost" onClick={() => setExternalConflict(tab.id)}>Keep My Changes</Button>
-        </div>
-      )}
-      <div ref={host} className="h-full overflow-hidden select-text" />
-      {!file && !error && <div className="absolute inset-0 space-y-3 bg-editor p-5" aria-busy="true" aria-label="Loading file">
-        <div className="h-4 w-1/3 animate-pulse rounded bg-hover" />
-        <div className="h-4 w-3/4 animate-pulse rounded bg-hover opacity-70" />
-        <div className="h-4 w-1/2 animate-pulse rounded bg-hover opacity-50" />
-        <div className="mt-6 h-4 w-4/5 animate-pulse rounded bg-hover opacity-60" />
-        <div className="h-4 w-2/5 animate-pulse rounded bg-hover opacity-40" />
-      </div>}
+    <div className="relative flex h-full min-h-0 flex-col bg-editor">
+      <div className="flex h-8 shrink-0 items-center gap-2 border-b border-line bg-chrome px-3 text-xs text-secondary">
+        <span className="min-w-0 truncate" title={tab.path}>{tab.path}</span>
+        {dirty && blameOn && <span className="shrink-0 text-muted">(annotations reflect saved file)</span>}
+        {isGitRepo && <div className="ml-auto flex shrink-0 items-center gap-1">
+          <IconButton label="Annotate (Blame)" size="sm" selected={blameOn} disabled={blameLoading} onClick={() => setBlameOn((value) => !value)}>
+            {blameLoading ? <LoaderCircle size={13} className="animate-spin" /> : <Users size={13} />}
+          </IconButton>
+          <IconButton label="Show File History" size="sm" onClick={() => openPathHistory(repo, tab.path)}><History size={13} /></IconButton>
+        </div>}
+      </div>
+      <div className="relative min-h-0 flex-1 overflow-hidden select-text">
+        {externalConflict && dirty && (
+          <div className="absolute inset-x-0 top-0 z-10 flex flex-wrap items-center justify-center gap-3 border-b border-warning/30 bg-warning/10 px-3 py-2 text-ui text-warning">
+            <span className="font-medium">File changed on disk</span>
+            <Button size="sm" variant="secondary" onClick={() => void load(true)}>Reload from Disk</Button>
+            <Button size="sm" variant="ghost" onClick={() => setExternalConflict(tab.id)}>Keep My Changes</Button>
+          </div>
+        )}
+        <div ref={host} className="h-full overflow-hidden select-text" />
+        {!file && !error && <div className="absolute inset-0 space-y-3 bg-editor p-5" aria-busy="true" aria-label="Loading file">
+          <div className="h-4 w-1/3 animate-pulse rounded bg-hover" />
+          <div className="h-4 w-3/4 animate-pulse rounded bg-hover opacity-70" />
+          <div className="h-4 w-1/2 animate-pulse rounded bg-hover opacity-50" />
+          <div className="mt-6 h-4 w-4/5 animate-pulse rounded bg-hover opacity-60" />
+          <div className="h-4 w-2/5 animate-pulse rounded bg-hover opacity-40" />
+        </div>}
+      </div>
     </div>
   );
 }
