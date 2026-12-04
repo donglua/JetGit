@@ -9,6 +9,7 @@ import { api } from "../../api/tauri";
 import { Button } from "../../components/ui";
 import { asAppError, type TextFileContent } from "../../types/ipc";
 import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
+import { useStatusStore } from "../../stores/statusStore";
 import { darculaTheme } from "./darculaTheme";
 import { loadLanguageExtension } from "./languages";
 
@@ -67,12 +68,25 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
             ]),
             EditorView.updateListener.of((update) => {
               if (update.docChanged) setDirtyContent(tab.id, update.state.doc.toString());
+              if (update.selectionSet || update.docChanged || update.focusChanged) {
+                const main = update.state.selection.main;
+                const line = update.state.doc.lineAt(main.head);
+                useStatusStore.getState().setCursor({ line: line.number, column: main.head - line.from + 1, selected: Math.abs(main.to - main.from) });
+              }
             }),
           ],
         }),
       });
+      useStatusStore.getState().setLineEnding(file.lineEnding);
+      useStatusStore.getState().setCursor({ line: 1, column: 1, selected: 0 });
     });
-    return () => { disposed = true; view.current?.destroy(); view.current = null; };
+    return () => {
+      disposed = true;
+      view.current?.destroy();
+      view.current = null;
+      useStatusStore.getState().setCursor(null);
+      useStatusStore.getState().setLineEnding(null);
+    };
   }, [file, tab.id, tab.path, saveActiveTab, setDirtyContent]);
 
   if (error) return <div role="alert" className="flex h-full items-center justify-center gap-2 bg-editor p-8 text-center text-danger"><AlertTriangle size={18} />{error}</div>;

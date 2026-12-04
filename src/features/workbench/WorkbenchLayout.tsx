@@ -11,6 +11,7 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import CommitPanel from "../commit-panel/CommitPanel";
 import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
+import StatusBar from "../status-bar/StatusBar";
 import TopToolbar from "../toolbar/TopToolbar";
 import EditorArea from "./EditorArea";
 
@@ -86,6 +87,7 @@ export default function WorkbenchLayout() {
           : workbench) : <EditorArea />}
       </main>
     </div>
+    <StatusBar />
     <DialogHost />
     <NotificationHost />
   </div>;

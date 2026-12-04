@@ -1,0 +1,21 @@
+export function describeBusyAction(action: string | null): string | null {
+  if (!action) return null;
+  const separator = action.indexOf(":");
+  const kind = separator < 0 ? action : action.slice(0, separator);
+  const arg = separator < 0 ? "" : action.slice(separator + 1);
+  switch (kind) {
+    case "commit": return "Committing…";
+    case "commit-push": return "Committing and pushing…";
+    case "fetch": return "Fetching…";
+    case "pull": return "Pulling…";
+    case "push": return "Pushing…";
+    case "checkout": return `Checking out ${arg}…`;
+    case "create-branch": return "Creating branch…";
+    case "delete": return `Deleting ${arg}…`;
+    case "merge": return `Merging ${arg}…`;
+    case "rollback": return `Rolling back ${arg}…`;
+    case "abort": return "Aborting…";
+    case "init": return "Initializing repository…";
+    default: return "Working…";
+  }
+}
