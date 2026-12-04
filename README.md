@@ -1,6 +1,10 @@
-# JetGit
-
-[中文](README.md) | [English](README.en.md)
+<div align="center">
+  <img src="src-tauri/icons/128x128@2x.png" width="128" height="128" alt="JetGit" />
+  <h1>JetGit</h1>
+  <p>
+    <a href="README.md">中文</a> | <a href="README.en.md">English</a>
+  </p>
+</div>
 
 JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Rust 构建。应用复刻了 IntelliJ IDEA 的日常代码浏览、轻量编辑与 Git 提交、Diff、历史查看及三方合并体验，无需启动 JVM、Gradle 或重型项目索引。
 

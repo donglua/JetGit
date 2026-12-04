@@ -1,6 +1,10 @@
-# JetGit
-
-[中文](README.md) | [English](README.en.md)
+<div align="center">
+  <img src="src-tauri/icons/128x128@2x.png" width="128" height="128" alt="JetGit" />
+  <h1>JetGit</h1>
+  <p>
+    <a href="README.md">中文</a> | <a href="README.en.md">English</a>
+  </p>
+</div>
 
 JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and Rust. It reproduces the daily code-browsing, lightweight editing, and Git commit, diff, history, and 3-way merge workflow of IntelliJ IDEA without requiring a JVM, Gradle, or heavy project indexing.
 
