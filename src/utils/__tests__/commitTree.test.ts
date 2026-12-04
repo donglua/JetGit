@@ -1,4 +1,4 @@
-import { buildDirectoryTree, collectLeafPaths, getCheckState } from "../commitTree";
+import { buildDirectoryTree, collectLeafPaths, commitFilesToChanges, getCheckState } from "../commitTree";
 import type { FileChange } from "../../types/ipc";
 
 const file = (path: string): FileChange => ({ path, oldPath: null, kind: "modified", indexStatus: ".", worktreeStatus: "M", conflictCode: null });
@@ -18,5 +18,18 @@ describe("commitTree", () => {
     expect(getCheckState(root, { "src/a.txt": { kind: "partial", selectedLineIndices: [1] }, "src/b.txt": { kind: "full" } })).toBe("indeterminate");
     expect(getCheckState(root, { "src/a.txt": { kind: "full" }, "src/b.txt": { kind: "full" } })).toBe("checked");
     expect(collectLeafPaths(root)).toEqual(["src/a.txt", "src/b.txt"]);
+  });
+});
+
+describe("commitFilesToChanges", () => {
+  it("maps git status letters to change kinds", () => {
+    const changes = commitFilesToChanges([
+      { path: "a.ts", oldPath: null, status: "A" },
+      { path: "b.ts", oldPath: null, status: "D" },
+      { path: "c.ts", oldPath: "old.ts", status: "R100" },
+      { path: "d.ts", oldPath: null, status: "M" },
+    ]);
+    expect(changes.map((change) => change.kind)).toEqual(["added", "deleted", "renamed", "modified"]);
+    expect(changes[2]).toMatchObject({ oldPath: "old.ts", indexStatus: "R100", worktreeStatus: "", conflictCode: null });
   });
 });

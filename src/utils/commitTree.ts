@@ -1,4 +1,4 @@
-import type { FileChange } from "../types/ipc";
+import type { CommitFileChange, FileChange } from "../types/ipc";
 import type { FileSelectionState } from "./diffSelection";
 
 export interface ChangeTreeNode {
@@ -59,4 +59,15 @@ export function getCheckState(
   if (states.length > 0 && states.every((state) => state === "checked")) return "checked";
   if (states.some((state) => state !== "unchecked")) return "indeterminate";
   return "unchecked";
+}
+
+export function commitFilesToChanges(files: CommitFileChange[]): FileChange[] {
+  return files.map((file) => ({
+    path: file.path,
+    oldPath: file.oldPath,
+    kind: file.status.startsWith("A") ? "added" : file.status.startsWith("D") ? "deleted" : file.status.startsWith("R") ? "renamed" : "modified",
+    indexStatus: file.status,
+    worktreeStatus: "",
+    conflictCode: null,
+  }));
 }
