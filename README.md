@@ -59,6 +59,8 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 | `Cmd+Shift+K` | 执行 Commit and Push |
 | `F7` / `Shift+F7` | 在 Diff 视图中跳转到下一处 / 上一处变更 |
 | `Cmd+F` | 在编辑器或 Diff 视图中打开查找面板 |
+| `Cmd+O` | 打开仓库 |
+| `↑` / `↓` / `PageUp` / `PageDown` / `Home` / `End` | 在 Git Log 中切换提交 |
 
 ## 技术栈
 

@@ -59,6 +59,8 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 | `Cmd+Shift+K` | Commit and Push |
 | `F7` / `Shift+F7` | Jump to next / previous change in Diff view |
 | `Cmd+F` | Open find panel in Editor or Diff view |
+| `Cmd+O` | Open repository |
+| `↑` / `↓` / `PageUp` / `PageDown` / `Home` / `End` | Navigate commits in Git Log |
 
 ## Tech Stack
 
