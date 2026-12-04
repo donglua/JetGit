@@ -153,7 +153,7 @@ pub async fn get_log_page(
     parse_log_page(&output.stdout)
 }
 
-fn parse_name_status_z(raw: &[u8]) -> AppResult<Vec<CommitFileChange>> {
+pub(crate) fn parse_name_status_z(raw: &[u8]) -> AppResult<Vec<CommitFileChange>> {
     let tokens: Vec<&[u8]> = raw.split(|byte| *byte == 0).collect();
     let mut changes = Vec::new();
     let mut index = 0;

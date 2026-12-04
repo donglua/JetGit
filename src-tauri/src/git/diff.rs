@@ -405,8 +405,60 @@ pub async fn get_commit_diff(
     Ok(make_file_diff(path, old_path, base, modified, None, true))
 }
 
-pub async fn rollback_file(repo: &Path, path: &str, is_untracked: bool) -> AppResult<()> {
-    let safe_path = resolve_safe_path(repo, path)?;
+pub async fn get_stash_diff(
+    repo: &Path,
+    reference: &str,
+    path: &str,
+    old_path: Option<&str>,
+) -> AppResult<FileDiff> {
+    crate::git::stash::validate_stash_ref(reference)?;
+    let object = format!("{reference}^{{commit}}");
+    GitRunner::run(
+        repo,
+        &["rev-parse", "--verify", &object],
+        read_only_options(false),
+    )
+    .await?;
+
+    let base_ref = format!("{reference}^1");
+    let base_path = old_path.unwrap_or(path);
+    let base_size = blob_size(repo, &base_ref, base_path).await?;
+    let tracked_size = blob_size(repo, reference, path).await?;
+
+    // Files saved via `--include-untracked` live in the stash's 3rd parent (`^3`).
+    let (resolved_base_ref, resolved_mod_ref, mod_size) =
+        if base_size.is_none() && tracked_size.is_none() {
+            let untracked_ref = format!("{reference}^3");
+            let untracked_size = blob_size(repo, &untracked_ref, path).await?.unwrap_or(0);
+            (None, untracked_ref, untracked_size)
+        } else {
+            (Some(base_ref), reference.to_string(), tracked_size.unwrap_or(0))
+        };
+
+    let base_bytes_len = base_size.unwrap_or(0);
+    if base_bytes_len > MAX_TEXT_FILE_BYTES as u64 || mod_size > MAX_TEXT_FILE_BYTES as u64 {
+        return Ok(too_large_diff(
+            path,
+            old_path,
+            base_bytes_len,
+            mod_size,
+            None,
+            true,
+        ));
+    }
+
+    let base = match resolved_base_ref.as_deref() {
+        Some(parent) => read_blob(repo, parent, base_path).await?.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let modified = read_blob(repo, &resolved_mod_ref, path)
+        .await?
+        .unwrap_or_default();
+
+    Ok(make_file_diff(path, old_path, base, modified, None, true))
+}
+
+pub async fn rollback_file(repo: &Path, path: &str, is_untracked: bool) -> AppResult<()> {    let safe_path = resolve_safe_path(repo, path)?;
     if is_untracked {
         ensure_existing_parent(repo, &safe_path).await?;
         match tokio::fs::remove_file(&safe_path).await {
@@ -772,5 +824,34 @@ mod tests {
         let diff = get_working_diff(temp.path(), "link", None).await.unwrap();
         assert_eq!(diff.modified_content.as_deref(), outside.to_str());
         assert_ne!(diff.modified_content.as_deref(), Some("must not be read"));
+    }
+
+    #[tokio::test]
+    async fn stash_diff_reads_tracked_and_untracked_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        for args in [
+            vec!["init", "--quiet", "-b", "main"],
+            vec!["config", "user.name", "Test"],
+            vec!["config", "user.email", "test@example.com"],
+        ] {
+            GitRunner::run(repo, &args, GitRunOptions::default()).await.unwrap();
+        }
+        std::fs::write(repo.join("a.txt"), "v1\n").unwrap();
+        GitRunner::run(repo, &["add", "a.txt"], GitRunOptions::default()).await.unwrap();
+        GitRunner::run(repo, &["commit", "-m", "init"], GitRunOptions::default()).await.unwrap();
+
+        std::fs::write(repo.join("a.txt"), "v2\n").unwrap();
+        std::fs::write(repo.join("u.txt"), "hello\n").unwrap();
+        crate::git::stash::create_stash(repo, Some("save"), true).await.unwrap();
+
+        let tracked = get_stash_diff(repo, "stash@{0}", "a.txt", None).await.unwrap();
+        assert_eq!(tracked.base_content.as_deref(), Some("v1\n"));
+        assert_eq!(tracked.modified_content.as_deref(), Some("v2\n"));
+        assert!(tracked.is_read_only);
+
+        let untracked = get_stash_diff(repo, "stash@{0}", "u.txt", None).await.unwrap();
+        assert_eq!(untracked.base_content.as_deref(), Some(""));
+        assert_eq!(untracked.modified_content.as_deref(), Some("hello\n"));
     }
 }

@@ -7,6 +7,7 @@ use crate::git::diff::{self, FileDiff};
 use crate::git::log::{self, CommitDetail, CommitFileChange, CommitLogItem};
 use crate::git::merge::{self, MergeConflictData};
 use crate::git::partial_commit::{self, CommitRequest, CommitResult};
+use crate::git::stash::{self, StashDetail, StashEntry};
 use crate::git::status::{self, RepoStatus};
 
 #[tauri::command]
@@ -123,6 +124,43 @@ pub async fn reset_to_commit(
     mode: ResetMode,
 ) -> AppResult<()> {
     commit_ops::reset_to_commit(Path::new(&repo_path), &hash, mode).await
+}
+#[tauri::command]
+pub async fn list_stashes(repo_path: String) -> AppResult<Vec<StashEntry>> {
+    stash::list_stashes(Path::new(&repo_path)).await
+}
+#[tauri::command]
+pub async fn create_stash(
+    repo_path: String,
+    message: Option<String>,
+    include_untracked: bool,
+) -> AppResult<()> {
+    stash::create_stash(Path::new(&repo_path), message.as_deref(), include_untracked).await
+}
+#[tauri::command]
+pub async fn apply_stash(
+    repo_path: String,
+    reference: String,
+    pop: bool,
+) -> AppResult<SyncResult> {
+    stash::apply_stash(Path::new(&repo_path), &reference, pop).await
+}
+#[tauri::command]
+pub async fn drop_stash(repo_path: String, reference: String) -> AppResult<()> {
+    stash::drop_stash(Path::new(&repo_path), &reference).await
+}
+#[tauri::command]
+pub async fn get_stash_detail(repo_path: String, reference: String) -> AppResult<StashDetail> {
+    stash::get_stash_detail(Path::new(&repo_path), &reference).await
+}
+#[tauri::command]
+pub async fn get_stash_diff(
+    repo_path: String,
+    reference: String,
+    path: String,
+    old_path: Option<String>,
+) -> AppResult<FileDiff> {
+    diff::get_stash_diff(Path::new(&repo_path), &reference, &path, old_path.as_deref()).await
 }
 #[tauri::command]
 pub async fn git_fetch(repo_path: String) -> AppResult<SyncResult> {
