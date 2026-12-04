@@ -168,4 +168,14 @@ describe("editorStore bulk close and reorder", () => {
     expect(useEditorStore.getState().tabs).toHaveLength(2);
     expect(useEditorStore.getState().tabs[0]).toMatchObject({ type: "stash-diff", stashRef: "stash@{0}" });
   });
+  it("opens source at a target line and updates revealLine on repeated jumps", () => {
+    useEditorStore.getState().openSourceAtLine("a.txt", 12);
+    const first = useEditorStore.getState().tabs[0]?.revealLine;
+    expect(first?.line).toBe(12);
+
+    useEditorStore.getState().openSourceAtLine("a.txt", 45);
+    const second = useEditorStore.getState().tabs[0]?.revealLine;
+    expect(second?.line).toBe(45);
+    expect(second?.token).not.toBe(first?.token);
+  });
 });

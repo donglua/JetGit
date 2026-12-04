@@ -1,8 +1,8 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { ChevronDown, Download, FolderOpen, GitBranch, GitPullRequest, LoaderCircle, Upload } from "lucide-react";
+import { ChevronDown, Download, FileSearch, FolderOpen, GitBranch, GitPullRequest, LoaderCircle, Search, Settings, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
-import { Button } from "../../components/ui";
+import { Button, IconButton } from "../../components/ui";
 import { useContextMenu } from "../../components/useContextMenu";
 import { useGitStore } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -11,9 +11,9 @@ import { baseName, parentHint } from "../../utils/paths";
 import BranchPopover from "../branches/BranchPopover";
 
 export default function TopToolbar() {
-  const { activeRepo, recentRepos, openRepo, clearRecentRepos } = useWorkspaceStore();
+  const { activeRepo, recentRepos, openRepo, clearRecentRepos, setQuickOpenVisible, setFindInFilesVisible } = useWorkspaceStore();
   const { status, busyAction, sync, abortOperation } = useGitStore();
-  const { pullMode, setPullMode } = useSettingsStore();
+  const { pullMode, setPullMode, setSettingsOpen } = useSettingsStore();
   const [branchesOpen, setBranchesOpen] = useState(false);
   const branchButtonRef = useRef<HTMLButtonElement>(null);
   const repoButtonRef = useRef<HTMLButtonElement>(null);
@@ -58,7 +58,10 @@ export default function TopToolbar() {
       {status && status.state !== "normal" && <Button variant="danger" size="sm" onClick={() => activeRepo && void abortOperation(activeRepo)} title="Abort current operation">{status.state.toUpperCase()} · Abort</Button>}
       <div className="ml-auto flex items-center gap-1">
         {status?.isGitRepo && (status.ahead > 0 || status.behind > 0) && <span className="mr-1 flex items-center gap-2 font-mono text-[11px] text-muted" title={`${status.ahead} ahead, ${status.behind} behind`}><span className="text-vcs-added">↑ {status.ahead}</span><span className="text-vcs-untracked">↓ {status.behind}</span></span>}
-        <div className="mr-1 h-4 w-px bg-line" aria-hidden="true" />
+        <IconButton label="Go to File (⌘P)" disabled={!activeRepo} onClick={() => setQuickOpenVisible(true)}><FileSearch size={14} strokeWidth={1.7} /></IconButton>
+        <IconButton label="Find in Files (⇧⌘F)" disabled={!activeRepo} onClick={() => setFindInFilesVisible(true)}><Search size={14} strokeWidth={1.7} /></IconButton>
+        <IconButton label="Settings (⌘,)" onClick={() => setSettingsOpen(true)}><Settings size={14} strokeWidth={1.7} /></IconButton>
+        <div className="mx-1 h-4 w-px bg-line" aria-hidden="true" />
         <SyncButton action="fetch" icon={Download} label="Fetch" />
         <div className="flex items-center">
           <Button variant="ghost" title={`Pull (${pullMode})`} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void sync(activeRepo, "pull", { rebase: pullMode === "rebase" })} className="rounded-r-none px-2.5 font-normal">

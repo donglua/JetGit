@@ -34,6 +34,18 @@ export interface DirEntry {
   isIgnored: boolean;
   isHidden: boolean;
 }
+export interface SearchMatchItem {
+  path: string;
+  lineNumber: number;
+  column: number;
+  matchLength: number;
+  lineText: string;
+}
+export interface SearchFilesResponse {
+  matches: SearchMatchItem[];
+  truncated: boolean;
+  filesSearched: number;
+}
 
 export type LineEnding = "lf" | "crlf";
 export interface TextFileContent {

@@ -17,6 +17,7 @@ export interface WorkbenchTab {
   commitHash?: string;
   stashRef?: string;
   mtimeMs?: number;
+  revealLine?: { line: number; token: number };
 }
 interface EditorState {
   tabs: WorkbenchTab[];
@@ -26,6 +27,7 @@ interface EditorState {
   externalConflictMtime: Record<string, number>;
   openTab: (tab: Omit<WorkbenchTab, "id" | "title" | "repoPath"> & { id?: string; title?: string; repoPath?: string }, preview?: boolean) => void;
   openSource: (path: string, preview?: boolean) => void;
+  openSourceAtLine: (path: string, line: number, preview?: boolean) => void;
   openWorkingDiff: (path: string, oldPath?: string | null, preview?: boolean) => void;
   openCommitDiff: (hash: string, path: string, oldPath?: string | null) => void;
   openStashDiff: (stashRef: string, path: string, oldPath?: string | null) => void;
@@ -77,6 +79,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     });
   },
   openSource: (path, preview = false) => get().openTab({ type: "source", path }, preview),
+  openSourceAtLine: (path, line, preview = false) => {
+    get().openTab({ type: "source", path }, preview);
+    const repoPath = useWorkspaceStore.getState().activeRepo ?? "";
+    const id = tabId({ type: "source", repoPath, path });
+    set((state) => ({
+      previewTabId: !preview && state.previewTabId === id ? null : state.previewTabId,
+      tabs: state.tabs.map((item) => item.id === id ? { ...item, revealLine: { line, token: Date.now() + Math.random() } } : item),
+    }));
+  },
   openWorkingDiff: (path, oldPath = null, preview = true) => get().openTab({ type: "working-diff", path, oldPath }, preview),
   openCommitDiff: (commitHash, path, oldPath = null) => get().openTab({ type: "commit-diff", commitHash, path, oldPath }),
   openStashDiff: (stashRef, path, oldPath = null) => get().openTab({ type: "stash-diff", stashRef, path, oldPath }),

@@ -13,6 +13,8 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import CommitPanel from "../commit-panel/CommitPanel";
 import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
+import FindInFilesDialog from "../search/FindInFilesDialog";
+import QuickOpenDialog from "../search/QuickOpenDialog";
 import SettingsDialog from "../settings/SettingsDialog";
 import StashPanel from "../stash/StashPanel";
 import StatusBar from "../status-bar/StatusBar";
@@ -20,7 +22,7 @@ import TopToolbar from "../toolbar/TopToolbar";
 import EditorArea from "./EditorArea";
 
 export default function WorkbenchLayout() {
-  const { activeRepo, sidebarMode, sidebarVisible, logVisible, toggleSidebar, toggleLog, openRepo, expandedDirs, loadDirectory } = useWorkspaceStore();
+  const { activeRepo, sidebarMode, sidebarVisible, logVisible, toggleSidebar, toggleLog, openRepo, expandedDirs, loadDirectory, setQuickOpenVisible, setFindInFilesVisible } = useWorkspaceStore();
   const { status, refreshStatus, refreshBranches, loadLog, refreshStashes, stashes, commit } = useGitStore();
   const saveActiveTab = useEditorStore((state) => state.saveActiveTab);
 
@@ -60,16 +62,19 @@ export default function WorkbenchLayout() {
       if (key === "2") { event.preventDefault(); toggleSidebar("stash"); }
       if (key === "0") { event.preventDefault(); toggleSidebar("commit"); }
       if (key === "9") { event.preventDefault(); toggleLog(); }
-      if (key === "o") {
+      if (key === "p" || (key === "o" && event.shiftKey)) {
+        if (activeRepo) { event.preventDefault(); setQuickOpenVisible(true); }
+      } else if (key === "o") {
         event.preventDefault();
         void open({ directory: true, multiple: false }).then((path) => { if (typeof path === "string") void openRepo(path); });
       }
+      if (key === "f" && event.shiftKey && activeRepo) { event.preventDefault(); setFindInFilesVisible(true); }
       if (key === "s") { if (event.defaultPrevented) return; event.preventDefault(); void saveActiveTab(); }
       if (key === ",") { event.preventDefault(); useSettingsStore.getState().setSettingsOpen(true); }
       if (key === "k" && activeRepo) { event.preventDefault(); useWorkspaceStore.getState().setSidebarMode("commit"); void commit(activeRepo, event.shiftKey); }
     };
     window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler);
-  }, [activeRepo, commit, openRepo, saveActiveTab, toggleLog, toggleSidebar]);
+  }, [activeRepo, commit, openRepo, saveActiveTab, setFindInFilesVisible, setQuickOpenVisible, toggleLog, toggleSidebar]);
 
   const changes = (status?.changes.length ?? 0) + (status?.untracked.length ?? 0);
   const workbench = logVisible
@@ -103,6 +108,8 @@ export default function WorkbenchLayout() {
     </div>
     <StatusBar />
     <SettingsDialog />
+    <QuickOpenDialog />
+    <FindInFilesDialog />
     <DialogHost />
     <NotificationHost />
   </div>;

@@ -16,6 +16,8 @@ interface WorkspaceState {
   sidebarMode: SidebarMode;
   sidebarVisible: boolean;
   logVisible: boolean;
+  quickOpenVisible: boolean;
+  findInFilesVisible: boolean;
   openRepo: (path: string) => Promise<void>;
   loadDirectory: (relDir?: string) => Promise<void>;
   toggleDirectory: (relDir: string) => Promise<void>;
@@ -23,6 +25,8 @@ interface WorkspaceState {
   setSidebarMode: (mode: SidebarMode) => void;
   toggleSidebar: (mode: SidebarMode) => void;
   toggleLog: () => void;
+  setQuickOpenVisible: (visible: boolean) => void;
+  setFindInFilesVisible: (visible: boolean) => void;
   revealInProject: (relPath: string) => Promise<void>;
   clearRecentRepos: () => void;
 }
@@ -53,6 +57,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   directoryChildren: {},
   expandedDirs: [],
   showIgnored: false,
+  quickOpenVisible: false,
+  findInFilesVisible: false,
   ...loadLayout(),
   openRepo: async (path) => {
     const switched = get().activeRepo !== path;
@@ -112,6 +118,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     saveLayout(get());
   },
   toggleLog: () => { set((state) => ({ logVisible: !state.logVisible })); saveLayout(get()); },
+  setQuickOpenVisible: (quickOpenVisible) => set({ quickOpenVisible }),
+  setFindInFilesVisible: (findInFilesVisible) => set({ findInFilesVisible }),
   revealInProject: async (relPath) => {
     get().setSidebarMode("project");
     for (const dir of ancestorDirs(relPath)) {

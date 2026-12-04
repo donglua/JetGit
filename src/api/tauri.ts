@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   BlameLine, BranchInfo, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
   DirEntry, FileDiff, MergeConflictData, RepoChangedEvent, RepoStatus,
-  ResetMode, StashDetail, StashEntry, SyncResult, TextFileContent,
+  ResetMode, SearchFilesResponse, StashDetail, StashEntry, SyncResult, TextFileContent,
 } from "../types/ipc";
 
 export const api = {
@@ -26,6 +26,9 @@ export const api = {
   writeTextFile: (repoPath: string, relPath: string, content: string) =>
     invoke<number>("write_text_file", { repoPath, relPath, content }),
   watchRepo: (repoPath: string) => invoke<void>("watch_repo", { repoPath }),
+  listRepoFiles: (repoPath: string) => invoke<string[]>("list_repo_files", { repoPath }),
+  searchInFiles: (repoPath: string, query: string, caseSensitive = false, filePattern: string | null = null, maxResults = 500) =>
+    invoke<SearchFilesResponse>("search_in_files", { repoPath, query, caseSensitive, filePattern, maxResults }),
 
   getWorkingDiff: (repoPath: string, path: string, oldPath?: string | null) =>
     invoke<FileDiff>("get_working_diff", { repoPath, path, oldPath: oldPath ?? null }),

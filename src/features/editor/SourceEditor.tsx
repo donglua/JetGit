@@ -130,6 +130,18 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
     });
   }, [blameOn, viewVersion, repo, tab.path, tab.mtimeMs, file]);
 
+  useEffect(() => {
+    const current = view.current;
+    if (!current || !tab.revealLine) return;
+    const lineNo = Math.max(1, Math.min(current.state.doc.lines, tab.revealLine.line));
+    const lineInfo = current.state.doc.line(lineNo);
+    current.dispatch({
+      selection: { anchor: lineInfo.from },
+      effects: EditorView.scrollIntoView(lineInfo.from, { y: "center" }),
+    });
+    current.focus();
+  }, [viewVersion, tab.revealLine]);
+
   if (error) return <div role="alert" className="flex h-full items-center justify-center gap-2 bg-editor p-8 text-center text-danger"><AlertTriangle size={18} />{error}</div>;
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-editor">
