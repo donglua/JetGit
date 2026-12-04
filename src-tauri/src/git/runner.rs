@@ -51,6 +51,8 @@ impl GitRunner {
             .args(args)
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", "true")
+            .env("GIT_SEQUENCE_EDITOR", "true")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 

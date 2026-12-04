@@ -8,6 +8,8 @@ describe("describeBusyAction", () => {
     ["checkout:feature/x", "Checking out feature/x…"], ["merge:dev", "Merging dev…"],
     ["delete:old", "Deleting old…"], ["rollback:src/a.ts", "Rolling back src/a.ts…"],
     ["create-branch", "Creating branch…"], ["abort", "Aborting…"], ["init", "Initializing repository…"],
+    ["rebase:main", "Rebasing onto main…"],
+    ["rebase-continue", "Continuing rebase…"],
     ["cherry-pick:a1b2c3d", "Cherry-picking a1b2c3d…"],
     ["revert:a1b2c3d", "Reverting a1b2c3d…"],
     ["reset:a1b2c3d", "Resetting to a1b2c3d…"],

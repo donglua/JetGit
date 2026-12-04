@@ -16,6 +16,8 @@ export function describeBusyAction(action: string | null): string | null {
     case "rollback": return `Rolling back ${arg}…`;
     case "abort": return "Aborting…";
     case "init": return "Initializing repository…";
+    case "rebase": return `Rebasing onto ${arg}…`;
+    case "rebase-continue": return "Continuing rebase…";
     case "cherry-pick": return `Cherry-picking ${arg}…`;
     case "revert": return `Reverting ${arg}…`;
     case "reset": return `Resetting to ${arg}…`;

@@ -38,6 +38,8 @@ pub fn run() {
             commands::git::cherry_pick,
             commands::git::revert_commit,
             commands::git::reset_to_commit,
+            commands::git::rebase_branch,
+            commands::git::continue_rebase,
             commands::git::list_stashes,
             commands::git::create_stash,
             commands::git::apply_stash,

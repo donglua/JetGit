@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { ChevronDown, Download, FileSearch, FolderOpen, GitBranch, GitPullRequest, LoaderCircle, Search, Settings, Upload } from "lucide-react";
+import { ChevronDown, Download, FileSearch, FolderOpen, GitBranch, GitPullRequest, LoaderCircle, Play, Search, Settings, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import { Button, IconButton } from "../../components/ui";
@@ -12,7 +12,7 @@ import BranchPopover from "../branches/BranchPopover";
 
 export default function TopToolbar() {
   const { activeRepo, recentRepos, openRepo, clearRecentRepos, setQuickOpenVisible, setFindInFilesVisible } = useWorkspaceStore();
-  const { status, busyAction, sync, abortOperation } = useGitStore();
+  const { status, busyAction, sync, abortOperation, continueRebase } = useGitStore();
   const { pullMode, setPullMode, setSettingsOpen } = useSettingsStore();
   const [branchesOpen, setBranchesOpen] = useState(false);
   const branchButtonRef = useRef<HTMLButtonElement>(null);
@@ -55,6 +55,18 @@ export default function TopToolbar() {
         </button>
         {branchesOpen && <BranchPopover anchorRef={branchButtonRef} onClose={() => setBranchesOpen(false)} />}
       </div>}
+      {status?.state === "rebasing" && (
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={!!busyAction || status.conflicts.length > 0}
+          onClick={() => activeRepo && void continueRebase(activeRepo)}
+          title={status.conflicts.length > 0 ? "Resolve all conflicts before continuing rebase" : "Continue rebase"}
+        >
+          <Play size={13} strokeWidth={1.8} />
+          Continue Rebase
+        </Button>
+      )}
       {status && status.state !== "normal" && <Button variant="danger" size="sm" onClick={() => activeRepo && void abortOperation(activeRepo)} title="Abort current operation">{status.state.toUpperCase()} · Abort</Button>}
       <div className="ml-auto flex items-center gap-1">
         {status?.isGitRepo && (status.ahead > 0 || status.behind > 0) && <span className="mr-1 flex items-center gap-2 font-mono text-[11px] text-muted" title={`${status.ahead} ahead, ${status.behind} behind`}><span className="text-vcs-added">↑ {status.ahead}</span><span className="text-vcs-untracked">↓ {status.behind}</span></span>}

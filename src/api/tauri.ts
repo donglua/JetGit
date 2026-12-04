@@ -53,6 +53,10 @@ export const api = {
   mergeBranch: (repoPath: string, name: string) =>
     invoke<SyncResult>("merge_branch", { repoPath, name }),
   abortOperation: (repoPath: string) => invoke<void>("abort_operation", { repoPath }),
+  rebaseBranch: (repoPath: string, onto: string) =>
+    invoke<SyncResult>("rebase_branch", { repoPath, onto }),
+  continueRebase: (repoPath: string) =>
+    invoke<SyncResult>("continue_rebase", { repoPath }),
   cherryPick: (repoPath: string, hash: string) =>
     invoke<SyncResult>("cherry_pick", { repoPath, hash }),
   revertCommit: (repoPath: string, hash: string, mainline?: number | null) =>

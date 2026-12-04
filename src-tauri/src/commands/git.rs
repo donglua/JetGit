@@ -136,6 +136,14 @@ pub async fn reset_to_commit(
     commit_ops::reset_to_commit(Path::new(&repo_path), &hash, mode).await
 }
 #[tauri::command]
+pub async fn rebase_branch(repo_path: String, onto: String) -> AppResult<SyncResult> {
+    commit_ops::rebase_branch(Path::new(&repo_path), &onto).await
+}
+#[tauri::command]
+pub async fn continue_rebase(repo_path: String) -> AppResult<SyncResult> {
+    commit_ops::continue_rebase(Path::new(&repo_path)).await
+}
+#[tauri::command]
 pub async fn list_stashes(repo_path: String) -> AppResult<Vec<StashEntry>> {
     stash::list_stashes(Path::new(&repo_path)).await
 }

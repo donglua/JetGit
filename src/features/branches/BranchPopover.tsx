@@ -1,4 +1,4 @@
-import { GitBranch, GitBranchPlus, GitMerge, MoreHorizontal, Trash2 } from "lucide-react";
+import { GitBranch, GitBranchPlus, GitMerge, GitPullRequest, MoreHorizontal, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import { useContextMenu } from "../../components/useContextMenu";
@@ -11,7 +11,7 @@ import { groupBranches, localNameForRemote, validateBranchName } from "../../uti
 
 export default function BranchPopover({ onClose, anchorRef }: { onClose: () => void; anchorRef: RefObject<HTMLElement | null> }) {
   const repo = useWorkspaceStore((state) => state.activeRepo);
-  const { branches, status, checkoutBranch, createBranch, deleteBranch, mergeBranch } = useGitStore();
+  const { branches, status, checkoutBranch, createBranch, deleteBranch, mergeBranch, rebaseBranch } = useGitStore();
   const [filter, setFilter] = useState("");
   const [active, setActive] = useState(0);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -60,6 +60,7 @@ export default function BranchPopover({ onClose, anchorRef }: { onClose: () => v
     { id: "checkout", label: "Checkout", icon: GitBranch, disabled: branch.isCurrent, onSelect: () => void checkout(branch) },
     { id: "new-from", label: `New Branch from '${branch.name}'…`, icon: GitBranchPlus, onSelect: () => void newBranch(branch.name, branch.isRemote ? localNameForRemote(branch.name) : "") },
     { id: "merge", label: `Merge '${branch.name}' into '${current}'`, icon: GitMerge, disabled: branch.isCurrent, onSelect: () => void merge(branch) },
+    { id: "rebase", label: `Rebase '${current}' onto '${branch.name}'`, icon: GitPullRequest, disabled: branch.isCurrent || (!!status && status.state !== "normal"), onSelect: () => { onClose(); void rebaseBranch(repo, branch.name); } },
     ...(!branch.isRemote && !branch.isCurrent ? [
       { type: "separator", id: "sep" },
       { id: "delete", label: "Delete…", icon: Trash2, danger: true, onSelect: () => void remove(branch) },

@@ -48,6 +48,8 @@ interface GitState {
   mergeBranch: (repoPath: string, name: string) => Promise<void>;
   sync: (repoPath: string, action: "fetch" | "pull" | "push", options?: { rebase?: boolean }) => Promise<void>;
   abortOperation: (repoPath: string) => Promise<void>;
+  rebaseBranch: (repoPath: string, onto: string) => Promise<void>;
+  continueRebase: (repoPath: string) => Promise<void>;
   cherryPick: (repoPath: string, hash: string) => Promise<void>;
   revertCommit: (repoPath: string, hash: string, mainline?: number | null) => Promise<void>;
   resetToCommit: (repoPath: string, hash: string, mode: ResetMode) => Promise<void>;
@@ -239,6 +241,34 @@ export const useGitStore = create<GitState>((set, get) => ({
     if (get().busyAction) return;
     set({ busyAction: "abort" });
     try { await api.abortOperation(repoPath); await get().refreshAll(repoPath); } catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
+  rebaseBranch: async (repoPath, onto) => {
+    if (get().busyAction) return;
+    set({ busyAction: `rebase:${onto}` });
+    try {
+      await api.rebaseBranch(repoPath, onto);
+      await get().refreshAll(repoPath);
+      const nextStatus = get().status;
+      const conflicts = nextStatus?.conflicts.length ?? 0;
+      notify(conflicts > 0 || nextStatus?.state === "rebasing"
+        ? { tone: "warning", title: `Rebase onto ${onto} paused with conflicts`, message: `${conflicts} file(s) need resolution before Continue Rebase.` }
+        : { tone: "success", title: `Rebased onto ${onto}` });
+    } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    finally { set({ busyAction: null }); }
+  },
+  continueRebase: async (repoPath) => {
+    if (get().busyAction) return;
+    set({ busyAction: "rebase-continue" });
+    try {
+      await api.continueRebase(repoPath);
+      await get().refreshAll(repoPath);
+      const nextStatus = get().status;
+      const conflicts = nextStatus?.conflicts.length ?? 0;
+      notify(conflicts > 0 || nextStatus?.state === "rebasing"
+        ? { tone: "warning", title: "Rebase still has conflicts", message: `${conflicts} file(s) need resolution before continuing.` }
+        : { tone: "success", title: "Rebase completed" });
+    } catch (error) { fail(error); await get().refreshStatus(repoPath); }
     finally { set({ busyAction: null }); }
   },
   cherryPick: async (repoPath, hash) => {

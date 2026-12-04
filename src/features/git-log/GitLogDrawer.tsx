@@ -1,4 +1,4 @@
-import { Cherry, Copy, GitBranchPlus, History, LoaderCircle, RefreshCw, RotateCcw, Search, Undo2, X } from "lucide-react";
+import { Cherry, Copy, GitBranchPlus, GitPullRequest, History, LoaderCircle, RefreshCw, RotateCcw, Search, Undo2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import SplitPane from "../../components/SplitPane";
@@ -21,7 +21,7 @@ const refTone = (ref: string) => ref.includes("HEAD") ? "success" : ref.startsWi
 
 export default function GitLogDrawer() {
   const repo = useWorkspaceStore((state) => state.activeRepo);
-  const { status, branches, logItems, selectedHash, logLoading, logHasMore, logBranch, logSearch, logPath, setLogPath, loadLog, selectCommit, setLogFilter, initRepo, createBranch, cherryPick, revertCommit, resetToCommit } = useGitStore();
+  const { status, branches, logItems, selectedHash, logLoading, logHasMore, logBranch, logSearch, logPath, setLogPath, loadLog, selectCommit, setLogFilter, initRepo, createBranch, cherryPick, revertCommit, rebaseBranch, resetToCommit } = useGitStore();
   const [search, setSearch] = useState(logSearch);
   const [branch, setBranch] = useState(logBranch ?? "");
   const [scrollTop, setScrollTop] = useState(0);
@@ -101,6 +101,15 @@ export default function GitLogDrawer() {
         confirmLabel: "Revert",
       });
       if (ok) await revertCommit(repo, commit.hash, isMerge ? 1 : null);
+    })() },
+    { id: "rebase", label: "Rebase Current Branch onto Here…", icon: GitPullRequest, disabled: !!status && status.state !== "normal", onSelect: () => void (async () => {
+      if (!repo) return;
+      const ok = await confirmAction({
+        title: `Rebase ${status?.branch ?? "HEAD"} onto ${commit.shortHash}?`,
+        message: commit.subject,
+        confirmLabel: "Rebase",
+      });
+      if (ok) await rebaseBranch(repo, commit.hash);
     })() },
     { id: "reset", label: "Reset Current Branch to Here…", icon: RotateCcw, danger: true, disabled: !!status && status.state !== "normal", onSelect: () => void (async () => {
       if (!repo) return;

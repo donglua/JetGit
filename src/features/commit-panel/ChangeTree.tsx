@@ -74,7 +74,7 @@ export default function ChangeTree({ title, files, untracked = false }: { title:
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const { menu, openAt, close } = useContextMenu<ChangeTreeNode>();
   const nodes = useMemo(() => buildDirectoryTree(files), [files]);
-  const disabled = status?.state === "merging" || status?.state === "cherryPicking" || status?.state === "reverting";
+  const disabled = status?.state === "merging" || status?.state === "cherryPicking" || status?.state === "reverting" || status?.state === "rebasing";
   const toggleCollapsed = (path: string) => setCollapsed((current) => { const next = new Set(current); if (next.has(path)) next.delete(path); else next.add(path); return next; });
   const action = async (kind: "diff" | "source" | "rollback" | "ignore" | "delete", node: ChangeTreeNode) => {
     if (!repo) return;
