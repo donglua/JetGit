@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { api } from "../api/tauri";
 import {
   asAppError, type AppErrorPayload, type BranchInfo, type CommitDetail,
-  type CommitLogItem, type CommitRequest, type FileDiff, type RepoStatus,
+  type CommitLogItem, type CommitRequest, type FileDiff, type RepoStatus, type ResetMode,
 } from "../types/ipc";
 import { isNotFullyMergedError } from "../utils/branchGroups";
 import { toggleHunkSelection, toggleLineSelection, type FileSelectionState } from "../utils/diffSelection";
@@ -43,6 +43,9 @@ interface GitState {
   mergeBranch: (repoPath: string, name: string) => Promise<void>;
   sync: (repoPath: string, action: "fetch" | "pull" | "push", options?: { rebase?: boolean }) => Promise<void>;
   abortOperation: (repoPath: string) => Promise<void>;
+  cherryPick: (repoPath: string, hash: string) => Promise<void>;
+  revertCommit: (repoPath: string, hash: string, mainline?: number | null) => Promise<void>;
+  resetToCommit: (repoPath: string, hash: string, mode: ResetMode) => Promise<void>;
   initRepo: (repoPath: string) => Promise<void>;
   loadLog: (repoPath: string, reset?: boolean) => Promise<void>;
   selectCommit: (repoPath: string, hash: string) => Promise<void>;
@@ -220,6 +223,45 @@ export const useGitStore = create<GitState>((set, get) => ({
     if (get().busyAction) return;
     set({ busyAction: "abort" });
     try { await api.abortOperation(repoPath); await get().refreshAll(repoPath); } catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
+  cherryPick: async (repoPath, hash) => {
+    if (get().busyAction) return;
+    const short = hash.slice(0, 8);
+    set({ busyAction: `cherry-pick:${short}` });
+    try {
+      await api.cherryPick(repoPath, hash);
+      await get().refreshAll(repoPath);
+      const conflicts = get().status?.conflicts.length ?? 0;
+      notify(conflicts
+        ? { tone: "warning", title: `Cherry-pick of ${short} has conflicts`, message: `${conflicts} file(s) need resolution in the Commit panel.` }
+        : { tone: "success", title: `Cherry-picked ${short}` });
+    } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    finally { set({ busyAction: null }); }
+  },
+  revertCommit: async (repoPath, hash, mainline = null) => {
+    if (get().busyAction) return;
+    const short = hash.slice(0, 8);
+    set({ busyAction: `revert:${short}` });
+    try {
+      await api.revertCommit(repoPath, hash, mainline);
+      await get().refreshAll(repoPath);
+      const conflicts = get().status?.conflicts.length ?? 0;
+      notify(conflicts
+        ? { tone: "warning", title: `Revert of ${short} has conflicts`, message: `${conflicts} file(s) need resolution in the Commit panel.` }
+        : { tone: "success", title: `Reverted ${short}` });
+    } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    finally { set({ busyAction: null }); }
+  },
+  resetToCommit: async (repoPath, hash, mode) => {
+    if (get().busyAction) return;
+    const short = hash.slice(0, 8);
+    set({ busyAction: `reset:${short}` });
+    try {
+      await api.resetToCommit(repoPath, hash, mode);
+      await get().refreshAll(repoPath);
+      notify({ tone: "success", title: `Reset (${mode}) to ${short}` });
+    } catch (error) { fail(error); }
     finally { set({ busyAction: null }); }
   },
   initRepo: async (repoPath) => {

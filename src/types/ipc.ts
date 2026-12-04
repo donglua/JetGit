@@ -1,4 +1,5 @@
-export type RepoState = "normal" | "merging" | "rebasing" | "cherryPicking";
+export type RepoState = "normal" | "merging" | "rebasing" | "cherryPicking" | "reverting";
+export type ResetMode = "soft" | "mixed" | "hard";
 export type FileChangeKind = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
 
 export interface FileChange {

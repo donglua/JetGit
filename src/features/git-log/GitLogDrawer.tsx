@@ -1,14 +1,14 @@
-import { Copy, GitBranchPlus, History, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
+import { Cherry, Copy, GitBranchPlus, History, LoaderCircle, RefreshCw, RotateCcw, Search, Undo2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import SplitPane from "../../components/SplitPane";
 import { useContextMenu } from "../../components/useContextMenu";
 import { Badge, Button, EmptyState, IconButton, PanelHeader, Select } from "../../components/ui";
-import { promptAction } from "../../stores/dialogStore";
+import { chooseAction, confirmAction, promptAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { notify } from "../../stores/notificationStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-import type { CommitLogItem } from "../../types/ipc";
+import type { CommitLogItem, ResetMode } from "../../types/ipc";
 import { validateBranchName } from "../../utils/branchGroups";
 import { computeGraphLayout, getRowLaneCount } from "../../utils/graphLayout";
 import { formatDateTime, formatRelativeTime } from "../../utils/time";
@@ -21,7 +21,7 @@ const refTone = (ref: string) => ref.includes("HEAD") ? "success" : ref.startsWi
 
 export default function GitLogDrawer() {
   const repo = useWorkspaceStore((state) => state.activeRepo);
-  const { status, branches, logItems, selectedHash, logLoading, logHasMore, logBranch, logSearch, loadLog, selectCommit, setLogFilter, initRepo, createBranch } = useGitStore();
+  const { status, branches, logItems, selectedHash, logLoading, logHasMore, logBranch, logSearch, loadLog, selectCommit, setLogFilter, initRepo, createBranch, cherryPick, revertCommit, resetToCommit } = useGitStore();
   const [search, setSearch] = useState(logSearch);
   const [branch, setBranch] = useState(logBranch ?? "");
   const [scrollTop, setScrollTop] = useState(0);
@@ -89,6 +89,33 @@ export default function GitLogDrawer() {
       if (!repo) return;
       const name = await promptAction({ title: `New branch from ${commit.shortHash}`, placeholder: "Branch name", confirmLabel: "Create", validate: validateBranchName });
       if (name) await createBranch(repo, name, commit.hash);
+    })() },
+    { type: "separator", id: "sep-ops" },
+    { id: "cherry-pick", label: "Cherry-Pick", icon: Cherry, disabled: !!status && status.state !== "normal", onSelect: () => { if (repo) void cherryPick(repo, commit.hash); } },
+    { id: "revert", label: "Revert Commit…", icon: Undo2, disabled: !!status && status.state !== "normal", onSelect: () => void (async () => {
+      if (!repo) return;
+      const isMerge = commit.parents.length > 1;
+      const ok = await confirmAction({
+        title: `Revert ${commit.shortHash}?`,
+        message: isMerge ? `Creates a new commit undoing merge "${commit.subject}" (mainline parent 1).` : `Creates a new commit undoing "${commit.subject}".`,
+        confirmLabel: "Revert",
+      });
+      if (ok) await revertCommit(repo, commit.hash, isMerge ? 1 : null);
+    })() },
+    { id: "reset", label: "Reset Current Branch to Here…", icon: RotateCcw, danger: true, disabled: !!status && status.state !== "normal", onSelect: () => void (async () => {
+      if (!repo) return;
+      const mode = await chooseAction<ResetMode>({
+        title: `Reset ${status?.branch ?? "HEAD"} to ${commit.shortHash}`,
+        message: commit.subject,
+        confirmLabel: "Reset",
+        initialValue: "mixed",
+        options: [
+          { value: "soft", label: "Soft", description: "Moves HEAD only. Keeps index and working tree unchanged." },
+          { value: "mixed", label: "Mixed", description: "Resets index, keeps working tree changes as local modifications." },
+          { value: "hard", label: "Hard", description: "Discards all tracked changes in index and working tree. Cannot be undone.", danger: true },
+        ],
+      });
+      if (mode) await resetToCommit(repo, commit.hash, mode);
     })() },
   ];
 

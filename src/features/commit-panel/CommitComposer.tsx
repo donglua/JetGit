@@ -8,7 +8,7 @@ export default function CommitComposer() {
   const repo = useWorkspaceStore((state) => state.activeRepo);
   const { status, commitMessage, amend, recentMessages, busyAction, setCommitMessage, setAmend, commit } = useGitStore();
   const [historyOpen, setHistoryOpen] = useState(false);
-  const specialState = status?.state === "merging" || status?.state === "cherryPicking";
+  const specialState = status?.state === "merging" || status?.state === "cherryPicking" || status?.state === "reverting";
   const disabled = !repo || !status?.isGitRepo || !commitMessage.trim() || !!busyAction || (status?.conflicts.length ?? 0) > 0;
   return <section aria-label="Commit composer" className="relative shrink-0 border-t border-line bg-chrome p-3">
     <div className="mb-2 flex h-6 items-center">

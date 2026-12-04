@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   BranchInfo, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
   DirEntry, FileDiff, MergeConflictData, RepoChangedEvent, RepoStatus,
-  SyncResult, TextFileContent,
+  ResetMode, SyncResult, TextFileContent,
 } from "../types/ipc";
 
 export const api = {
@@ -48,6 +48,12 @@ export const api = {
   mergeBranch: (repoPath: string, name: string) =>
     invoke<SyncResult>("merge_branch", { repoPath, name }),
   abortOperation: (repoPath: string) => invoke<void>("abort_operation", { repoPath }),
+  cherryPick: (repoPath: string, hash: string) =>
+    invoke<SyncResult>("cherry_pick", { repoPath, hash }),
+  revertCommit: (repoPath: string, hash: string, mainline?: number | null) =>
+    invoke<SyncResult>("revert_commit", { repoPath, hash, mainline: mainline ?? null }),
+  resetToCommit: (repoPath: string, hash: string, mode: ResetMode) =>
+    invoke<void>("reset_to_commit", { repoPath, hash, mode }),
   fetch: (repoPath: string) => invoke<SyncResult>("git_fetch", { repoPath }),
   pull: (repoPath: string, rebase = false) => invoke<SyncResult>("git_pull", { repoPath, rebase }),
   push: (repoPath: string, setUpstream = false) =>
