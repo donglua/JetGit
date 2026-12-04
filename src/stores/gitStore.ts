@@ -7,6 +7,7 @@ import {
 } from "../types/ipc";
 import { isNotFullyMergedError } from "../utils/branchGroups";
 import { toggleHunkSelection, toggleLineSelection, type FileSelectionState } from "../utils/diffSelection";
+import { reconcileSelectedStash } from "../utils/stashReconcile";
 import { notify } from "./notificationStore";
 import { currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
 
@@ -335,13 +336,10 @@ export const useGitStore = create<GitState>((set, get) => ({
     try {
       const stashes = await api.listStashes(repoPath);
       if (!isCurrentRepoRequest(repoPath, generation) || request !== stashesRequest) return;
-      set((state) => {
-        // A selected stash whose index shifted must follow its reference again.
-        const keep = state.selectedStash && stashes.some((item) => item.reference === state.selectedStash!.reference)
-          ? state.selectedStash
-          : null;
-        return { stashes, selectedStash: keep };
-      });
+      set((state) => ({
+        stashes,
+        selectedStash: reconcileSelectedStash(state.selectedStash, stashes),
+      }));
     } catch {
       if (isCurrentRepoRequest(repoPath, generation) && request === stashesRequest) set({ stashes: [], selectedStash: null });
     }

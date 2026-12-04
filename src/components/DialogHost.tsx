@@ -62,7 +62,7 @@ function DialogBody({ pending }: { pending: PendingDialog }) {
         })}
       </div>}
       <div className="mt-4 flex justify-end gap-2">
-        <Button variant="ghost" onClick={cancel} autoFocus={danger} data-default-focus={danger ? "" : undefined}>{pending.kind === "confirm" ? pending.cancelLabel ?? "Cancel" : "Cancel"}</Button>
+        <Button variant="ghost" onClick={cancel} autoFocus={pending.kind === "confirm" && danger} data-default-focus={pending.kind === "confirm" && danger ? "" : undefined}>{pending.kind === "confirm" ? pending.cancelLabel ?? "Cancel" : "Cancel"}</Button>
         <Button variant={danger ? "danger" : "primary"} type="submit" disabled={!canSubmit} autoFocus={pending.kind === "confirm" && !danger} data-default-focus={pending.kind === "confirm" && !danger ? "" : undefined}>{pending.confirmLabel ?? "OK"}</Button>
       </div>
     </form>

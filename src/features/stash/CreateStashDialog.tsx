@@ -16,8 +16,8 @@ export default function CreateStashDialog({ open, onClose }: { open: boolean; on
   useEffect(() => {
     if (!open) return;
     setMessage("");
-    setIncludeUntracked(untrackedCount > 0);
-  }, [open, untrackedCount]);
+    setIncludeUntracked((useGitStore.getState().status?.untracked.length ?? 0) > 0);
+  }, [open]);
 
   useEffect(() => {
     const dialog = ref.current;

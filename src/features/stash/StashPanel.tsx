@@ -1,4 +1,4 @@
-import { Archive, ChevronDown, ChevronRight, Folder, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Archive, ChevronDown, ChevronRight, Folder, MoreHorizontal, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useMemo, useState, type MouseEvent } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import FileIcon from "../../components/FileIcon";
@@ -42,6 +42,7 @@ function StashRow({ reference, selected, onSelect, onContext }: {
       <span className={`min-w-0 flex-1 truncate text-xs ${selected ? "text-primary" : "text-secondary"}`}>{entry.message || "(no message)"}</span>
       <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex focus-within:flex">
         <IconButton label={`Apply ${reference}`} size="sm" disabled={disabled} onClick={(event) => { event.stopPropagation(); if (repo) void applyStash(repo, reference, false); }} className="h-5 w-5"><Archive size={12} /></IconButton>
+        <IconButton label={`Actions for ${reference}`} size="sm" onClick={(event) => { event.stopPropagation(); onContext(event); }} className="h-5 w-5"><MoreHorizontal size={12} /></IconButton>
       </div>
     </div>
   </div>;

@@ -23,6 +23,7 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
   const dirty = useEditorStore((state) => state.dirtyContent[tab.id] !== undefined);
   const externalConflict = useEditorStore((state) => state.externalConflictMtime[tab.id] !== undefined);
   const isGitRepo = useGitStore((state) => state.status?.isGitRepo ?? false);
+  const isUntracked = useGitStore((state) => state.status?.untracked.some((item) => item.path === tab.path) ?? false);
   const { setDirtyContent, setExternalConflict, saveActiveTab } = useEditorStore();
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -31,6 +32,7 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
   const [error, setError] = useState<string | null>(null);
   const [blameOn, setBlameOn] = useState(false);
   const [blameLoading, setBlameLoading] = useState(false);
+  const [viewVersion, setViewVersion] = useState(0);
   const loadRequest = useRef(0);
   const blameRequest = useRef(0);
 
@@ -90,6 +92,7 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
       });
       useStatusStore.getState().setLineEnding(file.lineEnding);
       useStatusStore.getState().setCursor({ line: 1, column: 1, selected: 0 });
+      setViewVersion((version) => version + 1);
     });
     return () => {
       disposed = true;
@@ -125,7 +128,7 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
     }).finally(() => {
       if (request === blameRequest.current) setBlameLoading(false);
     });
-  }, [blameOn, repo, tab.path, tab.mtimeMs, file]);
+  }, [blameOn, viewVersion, repo, tab.path, tab.mtimeMs, file]);
 
   if (error) return <div role="alert" className="flex h-full items-center justify-center gap-2 bg-editor p-8 text-center text-danger"><AlertTriangle size={18} />{error}</div>;
   return (
@@ -134,7 +137,7 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
         <span className="min-w-0 truncate" title={tab.path}>{tab.path}</span>
         {dirty && blameOn && <span className="shrink-0 text-muted">(annotations reflect saved file)</span>}
         {isGitRepo && <div className="ml-auto flex shrink-0 items-center gap-1">
-          <IconButton label="Annotate (Blame)" size="sm" selected={blameOn} disabled={blameLoading} onClick={() => setBlameOn((value) => !value)}>
+          <IconButton label="Annotate (Blame)" title={isUntracked ? "Annotate is unavailable for untracked files" : "Annotate (Blame)"} size="sm" selected={blameOn} disabled={blameLoading || isUntracked} onClick={() => setBlameOn((value) => !value)}>
             {blameLoading ? <LoaderCircle size={13} className="animate-spin" /> : <Users size={13} />}
           </IconButton>
           <IconButton label="Show File History" size="sm" onClick={() => openPathHistory(repo, tab.path)}><History size={13} /></IconButton>

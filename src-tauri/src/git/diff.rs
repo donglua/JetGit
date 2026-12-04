@@ -458,7 +458,8 @@ pub async fn get_stash_diff(
     Ok(make_file_diff(path, old_path, base, modified, None, true))
 }
 
-pub async fn rollback_file(repo: &Path, path: &str, is_untracked: bool) -> AppResult<()> {    let safe_path = resolve_safe_path(repo, path)?;
+pub async fn rollback_file(repo: &Path, path: &str, is_untracked: bool) -> AppResult<()> {
+    let safe_path = resolve_safe_path(repo, path)?;
     if is_untracked {
         ensure_existing_parent(repo, &safe_path).await?;
         match tokio::fs::remove_file(&safe_path).await {

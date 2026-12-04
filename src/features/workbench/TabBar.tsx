@@ -4,6 +4,7 @@ import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import FileIcon from "../../components/FileIcon";
 import { useContextMenu } from "../../components/useContextMenu";
 import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
+import { useGitStore } from "../../stores/gitStore";
 import { notify } from "../../stores/notificationStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { idsToClose, type CloseMode } from "../../utils/tabOps";
@@ -11,6 +12,7 @@ import { openPathHistory } from "../../utils/openHistory";
 
 export default function TabBar() {
   const { tabs, activeTabId, previewTabId, dirtyContent, setActiveTab, closeTab, closeTabs, promoteTab, moveTab } = useEditorStore();
+  const isGitRepo = useGitStore((state) => state.status?.isGitRepo ?? false);
   const revealInProject = useWorkspaceStore((state) => state.revealInProject);
   const listRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: string; x: number; active: boolean } | null>(null);
@@ -30,8 +32,8 @@ export default function TabBar() {
       { id: "close-all", label: "Close All Tabs", onSelect: () => closeMode(tab, "all") },
       { type: "separator", id: "sep" },
       { id: "copy-path", label: "Copy Path", onSelect: () => void navigator.clipboard.writeText(tab.path).then(() => notify({ tone: "success", title: "Copied path", message: tab.path })) },
-      { id: "history", label: "Show File History", icon: History, disabled: !tab.repoPath || tab.type === "merge", onSelect: () => openPathHistory(tab.repoPath, tab.path) },
-      { id: "reveal", label: "Select in Project View", disabled: tab.type === "commit-diff", onSelect: () => void revealInProject(tab.path) },
+      { id: "history", label: "Show File History", icon: History, disabled: !isGitRepo || !tab.repoPath || tab.type === "merge", onSelect: () => openPathHistory(tab.repoPath, tab.path) },
+      { id: "reveal", label: "Select in Project View", disabled: tab.type === "commit-diff" || tab.type === "stash-diff", onSelect: () => void revealInProject(tab.path) },
     ];
   };
   return (
