@@ -8,6 +8,8 @@
 
 JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and Rust. It reproduces the daily code-browsing, lightweight editing, and Git commit, diff, history, and 3-way merge workflow of IntelliJ IDEA without requiring a JVM, Gradle, or heavy project indexing.
 
+![The JetGit workbench: directory-grouped changes, an editable side-by-side diff, and the Git Log graph](docs/screenshots/workbench.png)
+
 ## Key Features
 
 ### Project Tree & Code Editor
@@ -54,6 +56,8 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 
 - **Line Attribution**: The editor toolbar's Annotate toggle switches the Blame gutter on and off losslessly through a CodeMirror `Compartment`; consecutive lines from one commit share a group, commits are colored by age, and uncommitted lines are marked `Local`.
 - **Jump to Commit**: Clicking a committed blame line opens the Git Log and selects that commit's details.
+
+![Annotate gutter grouping lines by commit, with author and date](docs/screenshots/blame.png)
 
 ### 3-Way Merge Conflict Tool
 

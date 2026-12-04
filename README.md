@@ -8,6 +8,8 @@
 
 JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Rust 构建。应用复刻了 IntelliJ IDEA 的日常代码浏览、轻量编辑与 Git 提交、Diff、历史查看及三方合并体验，无需启动 JVM、Gradle 或重型项目索引。
 
+![JetGit 工作台：目录分组变更树、可编辑的并排 Diff 与 Git Log 提交拓扑图](docs/screenshots/workbench.png)
+
 ## 核心能力
 
 ### 项目目录树与代码编辑
@@ -54,6 +56,8 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 
 - **行级归属**：编辑器顶部工具栏的 Annotate 开关通过 CodeMirror `Compartment` 无损开关 Blame 行槽，连续提交行合并为同一分组并按提交新旧着色，未提交行标记为 `Local`。
 - **跳转提交**：点击已提交的 Blame 行会自动打开 Git Log 并定位到对应提交详情。
+
+![Annotate 行级归属：按提交分组着色，并标注提交者与日期](docs/screenshots/blame.png)
 
 ### 三方冲突合并工具
 

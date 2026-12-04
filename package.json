@@ -8,7 +8,9 @@
     "build": "tsc -b && vite build",
     "test": "vitest run",
     "test:watch": "vitest",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "screenshots": "node demo/capture.mjs",
+    "fixture": "node demo/build-fixture.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.7.1",
