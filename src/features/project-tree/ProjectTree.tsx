@@ -1,7 +1,8 @@
-import { ChevronDown, ChevronRight, Eye, EyeOff, File, FilePlus, Folder, FolderOpen, FolderPlus, MoreHorizontal } from "lucide-react";
-import { useState, type MouseEvent } from "react";
+import { ChevronDown, ChevronRight, Eye, EyeOff, FilePlus, Folder, FolderOpen, FolderPlus, MoreHorizontal } from "lucide-react";
+import { useMemo, useState, type MouseEvent } from "react";
 import { api } from "../../api/tauri";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
+import FileIcon from "../../components/FileIcon";
 import { useContextMenu } from "../../components/useContextMenu";
 import { Button, EmptyState, fieldClassName, IconButton, PanelHeader } from "../../components/ui";
 import { asAppError, type DirEntry } from "../../types/ipc";
@@ -9,8 +10,9 @@ import { useEditorStore } from "../../stores/editorStore";
 import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { buildVcsIndex, vcsTextClass, type VcsIndex } from "../../utils/vcsStatus";
 
-function TreeEntry({ entry, depth, onContext }: { entry: DirEntry; depth: number; onContext: (event: MouseEvent, entry: DirEntry | null) => void }) {
+function TreeEntry({ entry, depth, vcs, onContext }: { entry: DirEntry; depth: number; vcs: VcsIndex; onContext: (event: MouseEvent, entry: DirEntry | null) => void }) {
   const { activeRepo, directoryChildren, expandedDirs, toggleDirectory } = useWorkspaceStore();
   const { openSource, promoteTab, activeTabId } = useEditorStore();
   const expanded = expandedDirs.includes(entry.relPath);
@@ -30,18 +32,21 @@ function TreeEntry({ entry, depth, onContext }: { entry: DirEntry; depth: number
       className={`group flex h-7 cursor-pointer items-center gap-1.5 pr-2 text-ui transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected text-primary shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : entry.isIgnored ? "text-disabled" : "text-secondary"}`}
       style={{ paddingLeft: 10 + depth * 14 }}
       title={entry.relPath}
+      data-path={entry.relPath}
     >
       {entry.isDir ? (expanded ? <ChevronDown size={12} className="shrink-0 text-muted" /> : <ChevronRight size={12} className="shrink-0 text-muted" />) : <span className="w-3 shrink-0" />}
-      {entry.isDir ? (expanded ? <FolderOpen size={14} strokeWidth={1.7} className="shrink-0 text-secondary" /> : <Folder size={14} strokeWidth={1.7} className="shrink-0 text-secondary" />) : <File size={14} strokeWidth={1.7} className={`shrink-0 ${selected ? "text-accent-text" : "text-muted"}`} />}
-      <span className="truncate">{entry.name}</span>
+      {entry.isDir ? (expanded ? <FolderOpen size={14} strokeWidth={1.7} className="shrink-0 text-secondary" /> : <Folder size={14} strokeWidth={1.7} className="shrink-0 text-secondary" />) : <FileIcon name={entry.name} />}
+      <span className={`truncate ${entry.isIgnored ? "text-disabled" : vcsTextClass(entry.isDir ? vcs.dirs.get(entry.relPath) : vcs.files.get(entry.relPath))}`}>{entry.name}</span>
       <button aria-label={`Actions for ${entry.name}`} onClick={(event) => { event.stopPropagation(); onContext(event, entry); }} className="ml-auto hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-active hover:text-primary group-hover:flex focus-visible:flex"><MoreHorizontal size={13} /></button>
     </div>
-    {entry.isDir && expanded && <div role="group">{(directoryChildren[entry.relPath] ?? []).map((child) => <TreeEntry key={child.relPath} entry={child} depth={depth + 1} onContext={onContext} />)}</div>}
+    {entry.isDir && expanded && <div role="group">{(directoryChildren[entry.relPath] ?? []).map((child) => <TreeEntry key={child.relPath} entry={child} depth={depth + 1} vcs={vcs} onContext={onContext} />)}</div>}
   </>;
 }
 
 export default function ProjectTree() {
   const { activeRepo, directoryChildren, expandedDirs, loadDirectory, showIgnored, setShowIgnored } = useWorkspaceStore();
+  const status = useGitStore((state) => state.status);
+  const vcs = useMemo(() => buildVcsIndex(status), [status]);
   const { menu, openAt, close } = useContextMenu<DirEntry | null>();
   const [target, setTarget] = useState<DirEntry | null>(null);
   const [creating, setCreating] = useState<"file" | "folder" | null>(null);
@@ -79,7 +84,7 @@ export default function ProjectTree() {
       <IconButton label={showIgnored ? "Hide ignored files" : "Show ignored files"} selected={showIgnored} size="sm" onClick={() => setShowIgnored(!showIgnored)}>{showIgnored ? <Eye size={14} /> : <EyeOff size={14} />}</IconButton>
     </>} />
     <div role="tree" aria-label="Project files" className="min-h-0 flex-1 overflow-auto py-1.5" onContextMenu={(event) => openAt(event, null)}>
-      {(directoryChildren[""] ?? []).map((entry) => <TreeEntry key={entry.relPath} entry={entry} depth={0} onContext={openAt} />)}
+      {(directoryChildren[""] ?? []).map((entry) => <TreeEntry key={entry.relPath} entry={entry} depth={0} vcs={vcs} onContext={openAt} />)}
       {activeRepo && !directoryChildren[""]?.length && <EmptyState compact icon={FolderOpen} title="Empty directory" description="Create a file or folder to start building your project." />}
     </div>
     {menu && <ContextMenu x={menu.x} y={menu.y} onClose={close} label="Project actions" items={[

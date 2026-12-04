@@ -1,7 +1,8 @@
-import { ChevronDown, ChevronRight, File, FileCode, FileDiff, Folder, MoreHorizontal, RotateCcw, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, FileCode, FileDiff, Folder, MoreHorizontal, RotateCcw, Trash2 } from "lucide-react";
 import { useMemo, useState, type MouseEvent } from "react";
 import { api } from "../../api/tauri";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
+import FileIcon from "../../components/FileIcon";
 import { Checkbox } from "../../components/ui";
 import { useContextMenu } from "../../components/useContextMenu";
 import { asAppError, type FileChange } from "../../types/ipc";
@@ -10,6 +11,7 @@ import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { buildDirectoryTree, collectLeafPaths, getCheckState, type ChangeTreeNode } from "../../utils/commitTree";
+import { vcsTextClass } from "../../utils/vcsStatus";
 
 function SelectionCheckbox({ node, disabled }: { node: ChangeTreeNode; disabled: boolean }) {
   const selectionMap = useGitStore((state) => state.selectionMap);
@@ -35,7 +37,7 @@ function NodeRow({ node, depth, collapsed, toggleCollapsed, disabled, untracked,
   const activeTabId = useEditorStore((state) => state.activeTabId);
   const isCollapsed = collapsed.has(node.path);
   const selected = !node.isDirectory && activeTabId === `working-diff:${repo ?? ""}::${node.path}`;
-  const color = node.file?.kind === "untracked" ? "text-vcs-untracked" : node.file?.kind === "added" ? "text-vcs-added" : node.file?.kind === "deleted" ? "text-vcs-deleted line-through" : "text-vcs-modified";
+  const color = `${vcsTextClass(node.file?.kind)} ${node.file?.kind === "deleted" ? "line-through" : ""}`;
   const open = () => node.isDirectory ? toggleCollapsed(node.path) : openWorkingDiff(node.path, node.file?.oldPath, true);
   return <>
     <div
@@ -52,7 +54,7 @@ function NodeRow({ node, depth, collapsed, toggleCollapsed, disabled, untracked,
     >
       <SelectionCheckbox node={node} disabled={disabled} />
       {node.isDirectory ? (isCollapsed ? <ChevronRight size={12} className="shrink-0 text-muted" /> : <ChevronDown size={12} className="shrink-0 text-muted" />) : <span className="w-3 shrink-0" />}
-      {node.isDirectory ? <Folder size={13} strokeWidth={1.7} className="shrink-0 text-secondary" /> : <File size={13} strokeWidth={1.7} className={`shrink-0 ${color}`} />}
+      {node.isDirectory ? <Folder size={13} strokeWidth={1.7} className="shrink-0 text-secondary" /> : <FileIcon name={node.name} size={13} />}
       <span className={`truncate ${node.isDirectory ? "text-secondary" : color}`}>{node.name}</span>
       {node.file?.oldPath && <span className="rounded bg-hover px-1 font-mono text-[10px] text-muted">R</span>}
       <button aria-label={`Actions for ${node.name}`} onClick={(event) => { event.stopPropagation(); onContext(event, node); }} className="ml-auto hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-active hover:text-primary group-hover:flex focus-visible:flex"><MoreHorizontal size={13} /></button>
