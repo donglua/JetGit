@@ -1,3 +1,4 @@
+import { open } from "@tauri-apps/plugin-dialog";
 import { Folder, GitCommitHorizontal, History } from "lucide-react";
 import { useEffect } from "react";
 import { api, onRepoChanged } from "../../api/tauri";
@@ -55,11 +56,15 @@ export default function WorkbenchLayout() {
       if (key === "1") { event.preventDefault(); toggleSidebar("project"); }
       if (key === "0") { event.preventDefault(); toggleSidebar("commit"); }
       if (key === "9") { event.preventDefault(); toggleLog(); }
+      if (key === "o") {
+        event.preventDefault();
+        void open({ directory: true, multiple: false }).then((path) => { if (typeof path === "string") void openRepo(path); });
+      }
       if (key === "s") { if (event.defaultPrevented) return; event.preventDefault(); void saveActiveTab(); }
       if (key === "k" && activeRepo) { event.preventDefault(); useWorkspaceStore.getState().setSidebarMode("commit"); void commit(activeRepo, event.shiftKey); }
     };
     window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler);
-  }, [activeRepo, commit, saveActiveTab, toggleLog, toggleSidebar]);
+  }, [activeRepo, commit, openRepo, saveActiveTab, toggleLog, toggleSidebar]);
 
   const changes = (status?.changes.length ?? 0) + (status?.untracked.length ?? 0);
   const workbench = logVisible

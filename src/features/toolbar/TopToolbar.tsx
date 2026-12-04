@@ -1,48 +1,70 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, Download, FolderOpen, GitBranch, GitPullRequest, LoaderCircle, Upload } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import { Button } from "../../components/ui";
+import { useContextMenu } from "../../components/useContextMenu";
 import { useGitStore } from "../../stores/gitStore";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { baseName, parentHint } from "../../utils/paths";
 import BranchPopover from "../branches/BranchPopover";
 
 export default function TopToolbar() {
-  const { activeRepo, recentRepos, openRepo } = useWorkspaceStore();
+  const { activeRepo, recentRepos, openRepo, clearRecentRepos } = useWorkspaceStore();
   const { status, busyAction, sync, abortOperation } = useGitStore();
+  const { pullMode, setPullMode } = useSettingsStore();
   const [branchesOpen, setBranchesOpen] = useState(false);
+  const branchButtonRef = useRef<HTMLButtonElement>(null);
+  const repoMenu = useContextMenu<null>();
+  const pullMenu = useContextMenu<null>();
   const chooseRepo = async () => {
     const selected = await open({ directory: true, multiple: false });
     if (typeof selected === "string") await openRepo(selected);
   };
-  const repoName = activeRepo?.split("/").filter(Boolean).pop() ?? "Open Repository";
-  const SyncButton = ({ action, icon: Icon, label }: { action: "fetch" | "pull" | "push"; icon: typeof Download; label: string }) => (
+  const repoName = activeRepo ? baseName(activeRepo) : "Open Repository";
+  const repoItems: MenuItem[] = [
+    { id: "open", label: "Open…", icon: FolderOpen, shortcut: "⌘O", onSelect: () => void chooseRepo() },
+    ...(recentRepos.length ? [{ type: "separator", id: "sep-1" }, { type: "header", id: "recent", label: "Recent Projects" }] as MenuItem[] : []),
+    ...recentRepos.map((repo): MenuItem => ({ id: repo, label: baseName(repo), hint: parentHint(repo), checked: repo === activeRepo, onSelect: () => void openRepo(repo) })),
+    ...(recentRepos.length > 1 ? [{ type: "separator", id: "sep-2" }, { id: "clear", label: "Clear Recent Projects", onSelect: clearRecentRepos }] as MenuItem[] : []),
+  ];
+  const SyncButton = ({ action, icon: Icon, label }: { action: "fetch" | "push"; icon: typeof Download; label: string }) => (
     <Button variant="ghost" title={label} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void sync(activeRepo, action)} className="px-2.5 font-normal">
       {busyAction === action ? <LoaderCircle size={14} className="animate-spin" /> : <Icon size={14} strokeWidth={1.7} />}<span className="max-[760px]:hidden">{label}</span>
     </Button>
   );
   return (
     <header className="relative flex h-11 shrink-0 items-center gap-2 border-b border-line bg-chrome pl-20 pr-3" data-tauri-drag-region>
-      <div className="flex h-8 min-w-0 items-center rounded-md border border-line bg-panel transition-colors duration-150 focus-within:border-line-strong hover:border-line-strong">
-        <button onClick={() => void chooseRepo()} className="flex h-full min-w-0 items-center gap-2 rounded-l-md px-2.5 transition-colors duration-150 hover:bg-hover" title={activeRepo ?? "Open local repository"}>
-          <FolderOpen size={15} strokeWidth={1.7} className="shrink-0 text-accent-text" /><span className="max-w-48 truncate text-ui font-medium tracking-[-0.01em]">{repoName}</span>
+      <Button variant="ghost" onClick={(event) => repoMenu.openAt(event, null)} title={activeRepo ?? "Open local repository"} className="h-8 min-w-0 gap-2 border-line bg-panel px-2.5 font-medium tracking-[-0.01em]">
+        <FolderOpen size={15} strokeWidth={1.7} className="shrink-0 text-accent-text" /><span className="max-w-48 truncate">{repoName}</span><ChevronDown size={12} className="shrink-0 text-muted" />
+      </Button>
+      {status?.isGitRepo && <div className="relative">
+        <button ref={branchButtonRef} onClick={() => setBranchesOpen(!branchesOpen)} aria-expanded={branchesOpen} aria-haspopup="dialog" className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2.5 text-ui text-secondary transition-colors duration-150 hover:bg-hover hover:text-primary">
+          <GitBranch size={14} strokeWidth={1.7} className="shrink-0 text-vcs-added" /><span className="max-w-36 truncate font-medium">{status.branch ?? status.headOid?.slice(0, 8) ?? "unborn HEAD"}</span><ChevronDown size={12} className={`shrink-0 transition-transform duration-150 ${branchesOpen ? "rotate-180" : ""}`} />
         </button>
-        {recentRepos.length > 0 && <select aria-label="Recent repositories" value={activeRepo ?? ""} onChange={(event) => event.target.value && void openRepo(event.target.value)} className="h-full w-8 cursor-pointer rounded-r-md border-0 border-l border-line bg-transparent px-1 text-secondary outline-none transition-colors duration-150 hover:bg-hover">
-          {!activeRepo && <option value="" aria-label="No repository selected" />}
-          {recentRepos.map((repo) => <option key={repo} value={repo} className="bg-overlay text-primary">{repo.split("/").pop()}</option>)}
-        </select>}
-      </div>
-      {status?.isGitRepo && <button onClick={() => setBranchesOpen(!branchesOpen)} aria-expanded={branchesOpen} aria-haspopup="dialog" className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2.5 text-ui text-secondary transition-colors duration-150 hover:bg-hover hover:text-primary">
-        <GitBranch size={14} strokeWidth={1.7} className="shrink-0 text-vcs-added" /><span className="max-w-36 truncate font-medium">{status.branch ?? status.headOid?.slice(0, 8) ?? "unborn HEAD"}</span><ChevronDown size={12} className={`shrink-0 transition-transform duration-150 ${branchesOpen ? "rotate-180" : ""}`} />
-      </button>}
-      {branchesOpen && <BranchPopover onClose={() => setBranchesOpen(false)} />}
+        {branchesOpen && <BranchPopover anchorRef={branchButtonRef} onClose={() => setBranchesOpen(false)} />}
+      </div>}
       {status && status.state !== "normal" && <Button variant="danger" size="sm" onClick={() => activeRepo && void abortOperation(activeRepo)} title="Abort current operation">{status.state.toUpperCase()} · Abort</Button>}
       <div className="ml-auto flex items-center gap-1">
         {status?.isGitRepo && (status.ahead > 0 || status.behind > 0) && <span className="mr-1 flex items-center gap-2 font-mono text-[11px] text-muted" title={`${status.ahead} ahead, ${status.behind} behind`}><span className="text-vcs-added">↑ {status.ahead}</span><span className="text-vcs-untracked">↓ {status.behind}</span></span>}
         <div className="mr-1 h-4 w-px bg-line" aria-hidden="true" />
         <SyncButton action="fetch" icon={Download} label="Fetch" />
-        <SyncButton action="pull" icon={GitPullRequest} label="Pull" />
+        <div className="flex items-center">
+          <Button variant="ghost" title={`Pull (${pullMode})`} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void sync(activeRepo, "pull", { rebase: pullMode === "rebase" })} className="rounded-r-none px-2.5 font-normal">
+            {busyAction === "pull" ? <LoaderCircle size={14} className="animate-spin" /> : <GitPullRequest size={14} strokeWidth={1.7} />}<span className="max-[760px]:hidden">Pull</span>
+          </Button>
+          <Button variant="ghost" aria-label="Pull options" disabled={!status?.isGitRepo || !!busyAction} onClick={(event) => pullMenu.openAt(event, null)} className="rounded-l-none px-1">
+            <ChevronDown size={12} />
+          </Button>
+        </div>
         <SyncButton action="push" icon={Upload} label="Push" />
       </div>
+      {repoMenu.menu && <ContextMenu x={repoMenu.menu.x} y={repoMenu.menu.y} items={repoItems} onClose={repoMenu.close} label="Projects" minWidth={260} />}
+      {pullMenu.menu && <ContextMenu x={pullMenu.menu.x} y={pullMenu.menu.y} onClose={pullMenu.close} label="Pull options" items={[
+        { id: "merge", label: "Pull (Merge)", checked: pullMode === "merge", onSelect: () => { setPullMode("merge"); if (activeRepo) void sync(activeRepo, "pull", { rebase: false }); } },
+        { id: "rebase", label: "Pull (Rebase)", checked: pullMode === "rebase", onSelect: () => { setPullMode("rebase"); if (activeRepo) void sync(activeRepo, "pull", { rebase: true }); } },
+      ]} />}
     </header>
   );
 }

@@ -1,55 +1,111 @@
-import { GitBranch, GitMerge, Plus, Trash2, X } from "lucide-react";
-import { useMemo, useState } from "react";
-import { Badge, Button, fieldClassName, IconButton } from "../../components/ui";
-import { confirmAction } from "../../stores/dialogStore";
+import { GitBranch, GitBranchPlus, GitMerge, MoreHorizontal, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
+import { useContextMenu } from "../../components/useContextMenu";
+import { Badge, fieldClassName } from "../../components/ui";
+import { confirmAction, promptAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
+import type { BranchInfo } from "../../types/ipc";
+import { groupBranches, localNameForRemote, validateBranchName } from "../../utils/branchGroups";
 
-export default function BranchPopover({ onClose }: { onClose: () => void }) {
+export default function BranchPopover({ onClose, anchorRef }: { onClose: () => void; anchorRef: RefObject<HTMLElement | null> }) {
   const repo = useWorkspaceStore((state) => state.activeRepo);
-  const { branches, checkoutBranch, createBranch, deleteBranch, mergeBranch, busyAction } = useGitStore();
+  const { branches, status, checkoutBranch, createBranch, deleteBranch, mergeBranch } = useGitStore();
   const [filter, setFilter] = useState("");
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState("");
-  const filtered = useMemo(() => branches.filter((branch) => branch.name.toLowerCase().includes(filter.toLowerCase())), [branches, filter]);
+  const [active, setActive] = useState(0);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const { menu, openAt, close } = useContextMenu<BranchInfo>();
+  const groups = useMemo(() => groupBranches(branches, filter), [branches, filter]);
+  const flat = useMemo(() => [...groups.local, ...groups.remote], [groups]);
+  const current = status?.branch ?? "HEAD";
+
+  useEffect(() => { setActive(0); }, [filter]);
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (panelRef.current?.contains(target) || anchorRef.current?.contains(target)) return;
+      if ((target as Element).closest?.("[role='menu']")) return;
+      onClose();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, [onClose, anchorRef]);
+  useEffect(() => {
+    panelRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [active]);
   if (!repo) return null;
-  const run = async (action: () => Promise<void>) => { await action(); onClose(); };
-  return (
-    <div role="dialog" aria-label="Branches" className="absolute left-48 top-12 z-40 w-84 overflow-hidden rounded-lg border border-line-strong bg-overlay shadow-overlay">
-      <div className="flex items-center gap-2 border-b border-line bg-chrome p-2.5">
-        <input autoFocus value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter branches" aria-label="Filter branches" className={`h-8 min-w-0 flex-1 px-2.5 ${fieldClassName}`} />
-        <IconButton label="New branch" selected={creating} onClick={() => setCreating(!creating)}><Plus size={15} /></IconButton>
-        <IconButton label="Close branches" onClick={onClose}><X size={15} /></IconButton>
+
+  const checkout = async (branch: BranchInfo) => { if (branch.isCurrent) return; onClose(); await checkoutBranch(repo, branch.name); };
+  const newBranch = async (startPoint: string | null, suggested = "") => {
+    onClose();
+    const name = await promptAction({
+      title: startPoint ? `New branch from ${startPoint}` : "New branch",
+      placeholder: "Branch name", initialValue: suggested, confirmLabel: "Create", validate: validateBranchName,
+    });
+    if (name) await createBranch(repo, name, startPoint);
+  };
+  const remove = async (branch: BranchInfo) => {
+    onClose();
+    if (!(await confirmAction({ title: `Delete branch ${branch.name}?`, confirmLabel: "Delete", danger: true }))) return;
+    const result = await deleteBranch(repo, branch.name);
+    if (result === "not-merged" && await confirmAction({
+      title: `${branch.name} is not fully merged`,
+      message: "Its commits are not reachable from the current branch. Delete it anyway?",
+      confirmLabel: "Force Delete", danger: true,
+    })) await deleteBranch(repo, branch.name, true);
+  };
+  const merge = async (branch: BranchInfo) => { onClose(); await mergeBranch(repo, branch.name); };
+  const itemsFor = (branch: BranchInfo): MenuItem[] => [
+    { id: "checkout", label: "Checkout", icon: GitBranch, disabled: branch.isCurrent, onSelect: () => void checkout(branch) },
+    { id: "new-from", label: `New Branch from '${branch.name}'…`, icon: GitBranchPlus, onSelect: () => void newBranch(branch.name, branch.isRemote ? localNameForRemote(branch.name) : "") },
+    { id: "merge", label: `Merge '${branch.name}' into '${current}'`, icon: GitMerge, disabled: branch.isCurrent, onSelect: () => void merge(branch) },
+    ...(!branch.isRemote && !branch.isCurrent ? [
+      { type: "separator", id: "sep" },
+      { id: "delete", label: "Delete…", icon: Trash2, danger: true, onSelect: () => void remove(branch) },
+    ] as MenuItem[] : []),
+  ];
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === "Escape") { event.preventDefault(); onClose(); anchorRef.current?.focus(); }
+    if (event.key === "ArrowDown") { event.preventDefault(); setActive((index) => Math.min(flat.length - 1, index + 1)); }
+    if (event.key === "ArrowUp") { event.preventDefault(); setActive((index) => Math.max(0, index - 1)); }
+    if (event.key === "Enter" && flat[active]) { event.preventDefault(); void checkout(flat[active]); }
+  };
+  const row = (branch: BranchInfo, index: number) => <div
+    key={`${branch.isRemote}:${branch.name}`} data-index={index}
+    role="option" aria-selected={index === active}
+    onMouseEnter={() => setActive(index)}
+    onClick={() => void checkout(branch)}
+    onContextMenu={(event) => openAt(event, branch)}
+    className={`group flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-ui transition-colors duration-150 ${index === active ? "bg-hover" : ""}`}
+  >
+    <GitBranch size={13} strokeWidth={1.8} className={`shrink-0 ${branch.isRemote ? "text-muted" : "text-vcs-added"}`} />
+    <div className="min-w-0 flex-1">
+      <div className="flex items-center gap-2">
+        <span className={`truncate ${branch.isCurrent ? "font-medium text-accent-text" : "text-primary"}`}>{branch.name}</span>
+        {branch.isCurrent && <Badge tone="accent">Current</Badge>}
+        {(branch.ahead > 0 || branch.behind > 0) && <span className="shrink-0 font-mono text-[10px] text-muted">↑{branch.ahead} ↓{branch.behind}</span>}
       </div>
-      {creating && <form className="flex gap-2 border-b border-line bg-panel p-2.5" onSubmit={(event) => { event.preventDefault(); if (name.trim()) void run(() => createBranch(repo, name.trim())); }}>
-        <input value={name} onChange={(event) => setName(event.target.value)} placeholder="New branch name" aria-label="New branch name" className={`h-8 min-w-0 flex-1 px-2.5 ${fieldClassName}`} />
-        <Button variant="primary" size="sm" type="submit" disabled={!name.trim() || !!busyAction} className="h-8">Create</Button>
-      </form>}
-      <div role="listbox" aria-label="Available branches" className="max-h-96 overflow-auto p-1.5">
-        <div className="flex items-center px-2 py-1 text-[11px] font-medium text-muted"><span>Branches</span><span className="ml-auto font-mono">{filtered.length}</span></div>
-        {filtered.map((branch) => (
-          <div
-            key={`${branch.isRemote}:${branch.name}`}
-            role="option"
-            aria-selected={branch.isCurrent}
-            tabIndex={0}
-            onClick={() => !branch.isCurrent && void run(() => checkoutBranch(repo, branch.name))}
-            onKeyDown={(event) => { if (!branch.isCurrent && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); void run(() => checkoutBranch(repo, branch.name)); } }}
-            className={`group flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-ui transition-colors duration-150 hover:bg-hover ${branch.isCurrent ? "bg-selected text-accent-text" : "text-secondary"}`}
-          >
-            <GitBranch size={13} strokeWidth={1.8} className={`shrink-0 ${branch.isRemote ? "text-muted" : "text-vcs-added"}`} />
-            <span className="truncate">{branch.name}</span>
-            {branch.isCurrent && <Badge tone="accent" className="ml-auto">Current</Badge>}
-            <div className="ml-auto hidden shrink-0 items-center group-hover:flex group-focus-within:flex">
-              {!branch.isCurrent && !branch.isRemote && <>
-                <IconButton label={`Merge ${branch.name}`} size="sm" onClick={(event) => { event.stopPropagation(); void run(() => mergeBranch(repo, branch.name)); }}><GitMerge size={13} /></IconButton>
-                <IconButton label={`Delete ${branch.name}`} size="sm" className="hover:text-danger" onClick={(event) => { event.stopPropagation(); void (async () => { if (await confirmAction({ title: `Delete branch ${branch.name}?`, confirmLabel: "Delete", danger: true })) await run(() => deleteBranch(repo, branch.name)); })(); }}><Trash2 size={13} /></IconButton>
-              </>}
-            </div>
-          </div>
-        ))}
-        {!filtered.length && <div className="p-6 text-center text-ui text-muted">No branches match “{filter}”</div>}
-      </div>
+      {branch.lastCommitSubject && <div className="truncate text-[11px] text-muted">{branch.lastCommitSubject}</div>}
     </div>
-  );
+    <button type="button" aria-label={`Actions for ${branch.name}`} onClick={(event) => openAt(event, branch)} className="hidden h-6 w-6 shrink-0 items-center justify-center rounded text-muted hover:bg-active hover:text-primary group-hover:flex focus-visible:flex"><MoreHorizontal size={14} /></button>
+  </div>;
+  const header = (label: string, count: number) => <div className="flex items-center px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted"><span>{label}</span><span className="ml-auto font-mono">{count}</span></div>;
+
+  return <div ref={panelRef} role="dialog" aria-label="Branches" onKeyDown={onKeyDown} className="absolute left-0 top-full z-40 mt-1 w-[22rem] overflow-hidden rounded-lg border border-line-strong bg-overlay shadow-overlay">
+    <div className="border-b border-line bg-chrome p-2.5">
+      <input autoFocus value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Search branches" aria-label="Search branches" className={`h-8 px-2.5 ${fieldClassName}`} />
+    </div>
+    <button type="button" onClick={() => void newBranch(null)} className="flex h-9 w-full items-center gap-2 border-b border-line px-3.5 text-left text-ui text-primary transition-colors duration-150 hover:bg-hover">
+      <GitBranchPlus size={14} className="text-accent-text" />New Branch…
+    </button>
+    <div role="listbox" aria-label="Branches" className="max-h-[26rem] overflow-auto p-1.5">
+      {groups.local.length > 0 && header("Local", groups.local.length)}
+      {groups.local.map((branch, index) => row(branch, index))}
+      {groups.remote.length > 0 && header("Remote", groups.remote.length)}
+      {groups.remote.map((branch, index) => row(branch, groups.local.length + index))}
+      {!flat.length && <div className="p-6 text-center text-ui text-muted">No branches match “{filter}”</div>}
+    </div>
+    {menu && <ContextMenu x={menu.x} y={menu.y} items={itemsFor(menu.payload)} onClose={close} label={`Actions for ${menu.payload.name}`} />}
+  </div>;
 }

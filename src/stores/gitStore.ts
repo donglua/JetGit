@@ -4,6 +4,7 @@ import {
   asAppError, type AppErrorPayload, type BranchInfo, type CommitDetail,
   type CommitLogItem, type CommitRequest, type FileDiff, type RepoStatus,
 } from "../types/ipc";
+import { isNotFullyMergedError } from "../utils/branchGroups";
 import { toggleHunkSelection, toggleLineSelection, type FileSelectionState } from "../utils/diffSelection";
 import { notify } from "./notificationStore";
 import { currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
@@ -37,9 +38,9 @@ interface GitState {
   rollbackFile: (repoPath: string, path: string, isUntracked?: boolean) => Promise<void>;
   checkoutBranch: (repoPath: string, name: string) => Promise<void>;
   createBranch: (repoPath: string, name: string, startPoint?: string | null) => Promise<void>;
-  deleteBranch: (repoPath: string, name: string, force?: boolean) => Promise<void>;
+  deleteBranch: (repoPath: string, name: string, force?: boolean) => Promise<"deleted" | "not-merged" | "failed">;
   mergeBranch: (repoPath: string, name: string) => Promise<void>;
-  sync: (repoPath: string, action: "fetch" | "pull" | "push") => Promise<void>;
+  sync: (repoPath: string, action: "fetch" | "pull" | "push", options?: { rebase?: boolean }) => Promise<void>;
   abortOperation: (repoPath: string) => Promise<void>;
   initRepo: (repoPath: string) => Promise<void>;
   loadLog: (repoPath: string, reset?: boolean) => Promise<void>;
@@ -170,10 +171,20 @@ export const useGitStore = create<GitState>((set, get) => ({
     finally { set({ busyAction: null }); }
   },
   deleteBranch: async (repoPath, name, force = false) => {
-    if (get().busyAction) return;
+    if (get().busyAction) return "failed";
     set({ busyAction: `delete:${name}` });
-    try { await api.deleteBranch(repoPath, name, force); await get().refreshBranches(repoPath); } catch (error) { fail(error); }
-    finally { set({ busyAction: null }); }
+    try {
+      await api.deleteBranch(repoPath, name, force);
+      await get().refreshBranches(repoPath);
+      notify({ tone: "success", title: `Deleted branch ${name}` });
+      return "deleted";
+    } catch (error) {
+      if (!force && isNotFullyMergedError(asAppError(error))) return "not-merged";
+      fail(error);
+      return "failed";
+    } finally {
+      set({ busyAction: null });
+    }
   },
   mergeBranch: async (repoPath, name) => {
     if (get().busyAction) return;
@@ -186,7 +197,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     } catch (error) { fail(error); await get().refreshStatus(repoPath); }
     finally { set({ busyAction: null }); }
   },
-  sync: async (repoPath, action) => {
+  sync: async (repoPath, action, options) => {
     if (get().busyAction) return;
     set({ busyAction: action });
     try {
@@ -194,11 +205,13 @@ export const useGitStore = create<GitState>((set, get) => ({
         const status = get().status;
         const setUpstream = Boolean(status && !status.upstream && !status.isDetached && !status.isUnbornHead);
         await api.push(repoPath, setUpstream);
+      } else if (action === "pull") {
+        await api.pull(repoPath, options?.rebase ?? false);
       } else {
-        await api[action](repoPath);
+        await api.fetch(repoPath);
       }
       await get().refreshAll(repoPath);
-      notify({ tone: "success", title: action === "fetch" ? "Fetched" : action === "pull" ? "Pulled" : "Pushed" });
+      notify({ tone: "success", title: action === "fetch" ? "Fetched" : action === "pull" ? (options?.rebase ? "Pulled with rebase" : "Pulled") : "Pushed" });
     } catch (error) { fail(error); }
     finally { set({ busyAction: null }); }
   },
