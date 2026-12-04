@@ -29,6 +29,8 @@ interface GitState {
   logBranch: string | null;
   logSearch: string;
   logPath: string | null;
+  logQueryKey: string | null;
+  logStale: boolean;
   stashes: StashEntry[];
   selectedStash: StashDetail | null;
   refreshAll: (repoPath: string) => Promise<void>;
@@ -64,6 +66,7 @@ interface GitState {
   resetToCommit: (repoPath: string, hash: string, mode: ResetMode) => Promise<void>;
   initRepo: (repoPath: string) => Promise<void>;
   loadLog: (repoPath: string, reset?: boolean) => Promise<void>;
+  markLogStale: () => void;
   selectCommit: (repoPath: string, hash: string) => Promise<void>;
   setLogFilter: (branch: string | null, search: string) => void;
   setLogPath: (logPath: string | null) => void;
@@ -78,6 +81,24 @@ interface GitState {
 }
 
 const fail = (error: unknown) => useGitStore.setState({ errorToast: asAppError(error), busyAction: null, logLoading: false });
+
+export function buildLogQueryKey(repoPath: string, branch: string | null, search: string, logPath: string | null): string {
+  return `${repoPath}\0${branch ?? ""}\0${search}\0${logPath ?? ""}`;
+}
+
+function sameLogItemsPrefix(existing: CommitLogItem[], incoming: CommitLogItem[]): boolean {
+  if (incoming.length > existing.length) return false;
+  for (let i = 0; i < incoming.length; i++) {
+    const a = existing[i]!;
+    const b = incoming[i]!;
+    if (a.hash !== b.hash || a.refs.length !== b.refs.length) return false;
+    for (let j = 0; j < a.refs.length; j++) {
+      if (a.refs[j] !== b.refs[j]) return false;
+    }
+  }
+  return true;
+}
+
 let statusRequest = 0;
 let branchesRequest = 0;
 let recentMessagesRequest = 0;
@@ -91,7 +112,7 @@ let tagsRequest = 0;
 export const useGitStore = create<GitState>((set, get) => ({
   status: null, branches: [], tags: [], logItems: [], selectedCommit: null, selectedHash: null, selectionMap: {},
   commitMessage: "", amend: false, recentMessages: [], busyAction: null, errorToast: null,
-  logLoading: false, logHasMore: true, logBranch: null, logSearch: "", logPath: null,
+  logLoading: false, logHasMore: true, logBranch: null, logSearch: "", logPath: null, logQueryKey: null, logStale: false,
   stashes: [], selectedStash: null,
   refreshAll: async (repoPath) => {
     await Promise.all([get().refreshStatus(repoPath), get().refreshBranches(repoPath), get().refreshTags(repoPath), get().loadLog(repoPath, true), get().refreshStashes(repoPath)]);
@@ -374,28 +395,62 @@ export const useGitStore = create<GitState>((set, get) => ({
     finally { set({ busyAction: null }); }
   },
   loadLog: async (repoPath, reset = false) => {
-    if (get().logLoading && !reset) return;
+    const state = get();
+    const branch = state.logBranch;
+    const search = state.logSearch;
+    const logPath = state.logPath;
+    const queryKey = buildLogQueryKey(repoPath, branch, search, logPath);
+    const queryChanged = queryKey !== state.logQueryKey;
+    if (state.logLoading && !reset && !queryChanged) return;
+
     const request = ++logRequest;
     const generation = currentRepoGeneration();
-    const branch = get().logBranch;
-    const search = get().logSearch || null;
-    const skip = reset ? 0 : get().logItems.length;
-    set({ logLoading: true, ...(reset ? { logItems: [], selectedCommit: null, selectedHash: null } : {}) });
+    const shouldClear = reset && queryChanged;
+    const skip = reset || queryChanged ? 0 : state.logItems.length;
+    set({
+      logLoading: true,
+      logQueryKey: queryKey,
+      logStale: false,
+      ...(shouldClear ? { logItems: [], logHasMore: true, selectedCommit: null, selectedHash: null } : {}),
+    });
     try {
-      const items = await api.getLogPage(repoPath, branch, search, skip, 100, get().logPath);
+      const items = await api.getLogPage(repoPath, branch, search || null, skip, 100, logPath);
       if (request !== logRequest || !isCurrentRepoRequest(repoPath, generation)) return;
-      set((state) => ({ logItems: reset ? items : [...state.logItems, ...items], logHasMore: items.length === 100, logLoading: false }));
+      set((current) => {
+        if (current.logQueryKey !== queryKey) return current;
+        if (reset || queryChanged) {
+          if (sameLogItemsPrefix(current.logItems, items) && (items.length === 100 || current.logItems.length === items.length)) {
+            return {
+              logLoading: false,
+              logHasMore: items.length === 100 ? (current.logItems.length > 100 ? current.logHasMore : true) : false,
+            };
+          }
+          const keepSelection = Boolean(current.selectedHash && items.some((item) => item.hash === current.selectedHash));
+          return {
+            logItems: items,
+            logHasMore: items.length === 100,
+            logLoading: false,
+            ...(keepSelection ? {} : { selectedCommit: null, selectedHash: null }),
+          };
+        }
+        return {
+          logItems: [...current.logItems, ...items],
+          logHasMore: items.length === 100,
+          logLoading: false,
+        };
+      });
     } catch (error) {
       if (request !== logRequest || !isCurrentRepoRequest(repoPath, generation)) return;
       const status = get().status;
-      set((state) => ({
-        logItems: reset ? [] : state.logItems,
+      set((current) => ({
+        logItems: shouldClear ? [] : current.logItems,
         logHasMore: false,
         logLoading: false,
         ...(status?.isGitRepo && !status.isUnbornHead ? { errorToast: asAppError(error) } : {}),
       }));
     }
   },
+  markLogStale: () => set({ logStale: true }),
   selectCommit: async (repoPath, hash) => {
     set({ selectedHash: hash });
     const request = ++commitDetailRequest;

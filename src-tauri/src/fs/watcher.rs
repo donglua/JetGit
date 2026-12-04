@@ -38,7 +38,21 @@ fn noisy(path: &Path, git_dir: &Path) -> bool {
         return true;
     }
     if let Ok(relative) = path.strip_prefix(git_dir) {
-        return relative.starts_with("objects") || relative.starts_with("logs");
+        if relative.as_os_str().is_empty()
+            || relative.starts_with("objects")
+            || relative.starts_with("logs")
+            || relative.starts_with("hooks")
+            || relative.starts_with("info")
+            || relative.starts_with("fsmonitor--daemon")
+        {
+            return true;
+        }
+        let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        return name.ends_with(".lock")
+            || matches!(
+                name,
+                "COMMIT_EDITMSG" | "MERGE_MSG" | "SQUASH_MSG" | "gc.pid"
+            );
     }
     false
 }
@@ -179,6 +193,19 @@ mod tests {
     fn ignores_git_objects_and_build_directories() {
         assert!(noisy(
             Path::new("/repo/.git/objects/ab/cd"),
+            Path::new("/repo/.git")
+        ));
+        assert!(noisy(
+            Path::new("/repo/.git/index.lock"),
+            Path::new("/repo/.git")
+        ));
+        assert!(noisy(Path::new("/repo/.git"), Path::new("/repo/.git")));
+        assert!(!noisy(
+            Path::new("/repo/.git/HEAD"),
+            Path::new("/repo/.git")
+        ));
+        assert!(!noisy(
+            Path::new("/repo/.git/refs/heads/main"),
             Path::new("/repo/.git")
         ));
         assert!(noisy(

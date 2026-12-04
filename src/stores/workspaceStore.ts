@@ -80,7 +80,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       useGitStore.setState({
         status: null, branches: [], tags: [], logItems: [], selectedCommit: null, selectedHash: null, selectionMap: {},
         commitMessage: "", amend: false, recentMessages: [], busyAction: null, errorToast: null,
-        logLoading: false, logHasMore: true, logBranch: null, logSearch: "",
+        logLoading: false, logHasMore: true, logBranch: null, logSearch: "", logQueryKey: null, logStale: false,
         stashes: [], selectedStash: null, logPath: null,
       });
     }

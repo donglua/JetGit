@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronRight, Copy, Folder, History } from "lucide-react";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import FileIcon from "../../components/FileIcon";
 import { Badge, EmptyState, IconButton } from "../../components/ui";
 import { useEditorStore } from "../../stores/editorStore";
@@ -7,6 +7,8 @@ import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { buildDirectoryTree, commitFilesToChanges, type ChangeTreeNode } from "../../utils/commitTree";
 import { formatDateTime, formatRelativeTime } from "../../utils/time";
+
+const EMPTY_REFS: string[] = [];
 
 const statusColor = (status: string) => status.startsWith("A") ? "text-vcs-added" : status.startsWith("D") ? "text-vcs-deleted" : status.startsWith("R") ? "text-warning" : "text-vcs-modified";
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]!.toUpperCase()).join("") || "?";
@@ -32,16 +34,15 @@ function FileNode({ node, depth, hash, collapsed, toggle }: { node: ChangeTreeNo
   </button>;
 }
 
-export default function CommitDetailPane() {
+const CommitDetailPane = memo(function CommitDetailPane() {
   const repo = useWorkspaceStore((state) => state.activeRepo);
   const detail = useGitStore((state) => state.selectedCommit);
-  const logItems = useGitStore((state) => state.logItems);
+  const refs = useGitStore((state) => (detail ? state.logItems.find((item) => item.hash === detail.hash)?.refs : undefined) ?? EMPTY_REFS);
   const selectCommit = useGitStore((state) => state.selectCommit);
   const [copied, setCopied] = useState(false);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const tree = useMemo(() => detail ? buildDirectoryTree(commitFilesToChanges(detail.files)) : [], [detail]);
   if (!detail) return <EmptyState compact icon={History} title="Select a commit" description="Inspect its message, author, and changed files here." />;
-  const refs = logItems.find((item) => item.hash === detail.hash)?.refs ?? [];
   const [subject, ...bodyLines] = detail.fullMessage.split("\n");
   const body = bodyLines.join("\n").trim();
   const toggle = (path: string) => setCollapsed((current) => { const next = new Set(current); if (next.has(path)) next.delete(path); else next.add(path); return next; });
@@ -72,4 +73,6 @@ export default function CommitDetailPane() {
       {tree.map((node) => <FileNode key={node.path} node={node} depth={0} hash={detail.hash} collapsed={collapsed} toggle={toggle} />)}
     </div>
   </div>;
-}
+});
+
+export default CommitDetailPane;

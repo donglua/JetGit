@@ -1,79 +1,117 @@
 import { Cherry, Copy, GitBranchPlus, GitCompareArrows, GitPullRequest, History, LoaderCircle, RefreshCw, RotateCcw, Search, Tag, Undo2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import SplitPane from "../../components/SplitPane";
 import { useContextMenu } from "../../components/useContextMenu";
 import { Badge, Button, EmptyState, IconButton, PanelHeader, Select } from "../../components/ui";
 import { chooseAction, confirmAction, promptAction } from "../../stores/dialogStore";
 import { useEditorStore } from "../../stores/editorStore";
-import { useGitStore } from "../../stores/gitStore";
+import { buildLogQueryKey, useGitStore } from "../../stores/gitStore";
 import { notify } from "../../stores/notificationStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import type { CommitLogItem, ResetMode } from "../../types/ipc";
 import { validateBranchName } from "../../utils/branchGroups";
-import { computeGraphLayout, getRowLaneCount } from "../../utils/graphLayout";
+import { computeGraphLayout, getRowLaneCount, type GraphRow } from "../../utils/graphLayout";
 import { formatDateTime, formatRelativeTime } from "../../utils/time";
 import { computeVisibleRange, scrollTopToReveal, shouldLoadMore } from "../../utils/virtualList";
 import CommitDetailPane from "./CommitDetailPane";
 import CommitGraphSvg from "./CommitGraphSvg";
 
 const ROW_HEIGHT = 36;
+const OVERSCAN = 16;
 const refTone = (ref: string) => ref.includes("HEAD") ? "success" : ref.startsWith("tag:") ? "warning" : "accent";
 
-export default function GitLogDrawer() {
-  const repo = useWorkspaceStore((state) => state.activeRepo);
-  const openTagDialog = useWorkspaceStore((state) => state.openTagDialog);
-  const openCompare = useEditorStore((state) => state.openCompare);
-  const { status, branches, logItems, selectedHash, logLoading, logHasMore, logBranch, logSearch, logPath, setLogPath, loadLog, selectCommit, setLogFilter, initRepo, createBranch, cherryPick, revertCommit, rebaseBranch, resetToCommit } = useGitStore();
-  const [search, setSearch] = useState(logSearch);
-  const [branch, setBranch] = useState(logBranch ?? "");
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewportHeight, setViewportHeight] = useState(400);
-  const listRef = useRef<HTMLDivElement>(null);
-  const { menu, openAt, close } = useContextMenu<CommitLogItem>();
-  const rows = useMemo(() => computeGraphLayout(logItems), [logItems]);
-  const maxLaneCount = useMemo(() => Math.max(1, ...rows.map(getRowLaneCount)), [rows]);
-  const laneStep = maxLaneCount > 12 ? 9 : 11;
-  const range = computeVisibleRange(scrollTop, viewportHeight, ROW_HEIGHT, logItems.length);
-  const selectedIndex = selectedHash ? logItems.findIndex((commit) => commit.hash === selectedHash) : -1;
-  const isGitRepo = status?.isGitRepo ?? true;
+interface CommitLogListProps {
+  repo: string | null;
+  queryKey: string | null;
+  logItems: CommitLogItem[];
+  rows: GraphRow[];
+  laneStep: number;
+  selectedHash: string | null;
+  logLoading: boolean;
+  logHasMore: boolean;
+  logBranch: string | null;
+  logSearch: string;
+  loadLog: (repoPath: string, reset?: boolean) => Promise<void>;
+  selectCommit: (repoPath: string, hash: string) => Promise<void>;
+  onOpenMenu: (event: MouseEvent, commit: CommitLogItem) => void;
+}
 
-  useEffect(() => {
-    setBranch(logBranch ?? "");
-    setSearch(logSearch);
-  }, [logBranch, logSearch]);
-  useEffect(() => { if (repo && status?.isGitRepo && !logItems.length) void loadLog(repo, true); }, [repo, status?.isGitRepo]); // eslint-disable-line react-hooks/exhaustive-deps
+const CommitLogList = memo(function CommitLogList({
+  repo,
+  queryKey,
+  logItems,
+  rows,
+  laneStep,
+  selectedHash,
+  logLoading,
+  logHasMore,
+  logBranch,
+  logSearch,
+  loadLog,
+  selectCommit,
+  onOpenMenu,
+}: CommitLogListProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const viewportHeightRef = useRef(400);
+  const prevQueryKeyRef = useRef(queryKey);
+  const [range, setRange] = useState(() => computeVisibleRange(0, 400, ROW_HEIGHT, logItems.length, OVERSCAN));
+
+  const syncRange = useCallback((count: number) => {
+    const element = listRef.current;
+    const scrollTop = element?.scrollTop ?? 0;
+    const height = element && element.clientHeight > 0 ? element.clientHeight : viewportHeightRef.current;
+    viewportHeightRef.current = height;
+    const next = computeVisibleRange(scrollTop, height, ROW_HEIGHT, count, OVERSCAN);
+    setRange((prev) => (prev.start === next.start && prev.end === next.end ? prev : next));
+  }, []);
+
+  useLayoutEffect(() => {
+    const element = listRef.current;
+    if (element && prevQueryKeyRef.current !== queryKey) {
+      prevQueryKeyRef.current = queryKey;
+      element.scrollTop = 0;
+    }
+    syncRange(logItems.length);
+  }, [queryKey, logItems.length, syncRange]);
+
   useEffect(() => {
     const element = listRef.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => setViewportHeight(element.clientHeight));
+    const observer = new ResizeObserver(() => {
+      if (element.clientHeight > 0) viewportHeightRef.current = element.clientHeight;
+      syncRange(logItems.length);
+    });
     observer.observe(element);
-    setViewportHeight(element.clientHeight);
     return () => observer.disconnect();
-  }, [isGitRepo]);
+  }, [logItems.length, syncRange]);
+
   useEffect(() => {
-    if (repo && logHasMore && !logLoading && shouldLoadMore(range.end, logItems.length)) void loadLog(repo);
+    if (repo && logHasMore && !logLoading && shouldLoadMore(range.end, logItems.length)) {
+      void loadLog(repo);
+    }
   }, [repo, logHasMore, logLoading, range.end, logItems.length, loadLog]);
 
-  if (status && !status.isGitRepo) return <div className="h-full border-t border-line bg-panel"><EmptyState icon={GitBranchPlus} title="Git Log needs a repository" description="Initialize Git in this directory to start building a commit history." action={<Button variant="primary" onClick={() => repo && void initRepo(repo)}>Initialize Git</Button>} /></div>;
+  const selectedIndex = selectedHash ? logItems.findIndex((commit) => commit.hash === selectedHash) : -1;
 
-  const applyFilter = (nextBranch = branch, nextSearch = search) => {
-    if (!repo) return;
-    setLogFilter(nextBranch || null, nextSearch.trim());
-    listRef.current?.scrollTo({ top: 0 });
-    void useGitStore.getState().loadLog(repo, true);
-  };
   const selectAt = (index: number) => {
     const commit = logItems[index];
     if (!repo || !commit) return;
     void selectCommit(repo, commit.hash);
     const element = listRef.current;
-    if (element) element.scrollTop = scrollTopToReveal(index, ROW_HEIGHT, element.scrollTop, element.clientHeight);
+    if (element) {
+      const nextTop = scrollTopToReveal(index, ROW_HEIGHT, element.scrollTop, element.clientHeight);
+      if (nextTop !== element.scrollTop) {
+        element.scrollTop = nextTop;
+        syncRange(logItems.length);
+      }
+    }
   };
+
   const onKeyDown = (event: KeyboardEvent) => {
     if (!logItems.length) return;
     const last = logItems.length - 1;
-    const page = Math.max(1, Math.floor(viewportHeight / ROW_HEIGHT) - 1);
+    const page = Math.max(1, Math.floor(viewportHeightRef.current / ROW_HEIGHT) - 1);
     const targets: Record<string, number> = {
       ArrowDown: Math.min(last, selectedIndex + 1),
       ArrowUp: Math.max(0, selectedIndex - 1),
@@ -82,8 +120,161 @@ export default function GitLogDrawer() {
       PageDown: Math.min(last, Math.max(0, selectedIndex) + page),
       PageUp: Math.max(0, selectedIndex - page),
     };
-    if (event.key in targets) { event.preventDefault(); selectAt(targets[event.key]); }
+    if (event.key in targets) {
+      event.preventDefault();
+      selectAt(targets[event.key]);
+    }
   };
+
+  return (
+    <div
+      ref={listRef}
+      role="listbox"
+      aria-label="Commits"
+      tabIndex={0}
+      aria-activedescendant={selectedHash ? `commit-${selectedHash}` : undefined}
+      onKeyDown={onKeyDown}
+      onScroll={() => syncRange(logItems.length)}
+      className="h-full overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent/50"
+    >
+      {logItems.length > 0 && (
+        <div style={{ height: logItems.length * ROW_HEIGHT, position: "relative" }}>
+          <div style={{ position: "absolute", top: range.start * ROW_HEIGHT, left: 0, right: 0 }}>
+            {logItems.slice(range.start, range.end).map((commit, offset) => {
+              const index = range.start + offset;
+              const selected = commit.hash === selectedHash;
+              return (
+                <div
+                  key={commit.hash}
+                  id={`commit-${commit.hash}`}
+                  role="option"
+                  aria-selected={selected}
+                  onClick={() => selectAt(index)}
+                  onContextMenu={(event) => { selectAt(index); onOpenMenu(event, commit); }}
+                  className={`flex h-9 cursor-pointer items-center border-b border-line/50 pr-3 text-ui hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
+                >
+                  <CommitGraphSvg row={rows[index]} laneStep={laneStep} />
+                  <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 pr-2">
+                    <span className="min-w-0 truncate text-primary" title={commit.subject}>{commit.subject}</span>
+                    {commit.refs.length > 0 && (
+                      <div className="flex max-w-[45%] shrink-0 items-center gap-1 overflow-hidden">
+                        {commit.refs.slice(0, 3).map((ref) => <Badge key={ref} tone={refTone(ref)} className="font-normal">{ref}</Badge>)}
+                      </div>
+                    )}
+                  </div>
+                  <span className="w-28 shrink-0 truncate text-xs text-muted">{commit.authorName}</span>
+                  <span className="w-20 shrink-0 text-right text-[11px] text-muted" title={formatDateTime(commit.timestamp)}>{formatRelativeTime(commit.timestamp)}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {logLoading && !logItems.length && (
+        <div aria-busy="true" aria-label="Loading commits">
+          {Array.from({ length: 7 }, (_, index) => (
+            <div key={index} className="flex h-9 items-center gap-4 border-b border-line/50 px-4">
+              <div className="h-2 w-2 animate-pulse rounded-full bg-hover" />
+              <div className="h-3 animate-pulse rounded bg-hover" style={{ width: `${62 - index * 4}%` }} />
+              <div className="ml-auto h-3 w-20 animate-pulse rounded bg-hover opacity-60" />
+            </div>
+          ))}
+        </div>
+      )}
+      {logLoading && !!logItems.length && (
+        <div className="flex items-center justify-center gap-2 p-3 text-ui text-muted">
+          <LoaderCircle size={13} className="animate-spin" />
+          Loading…
+        </div>
+      )}
+      {!logLoading && !logItems.length && (
+        <EmptyState
+          compact
+          icon={History}
+          title="No commits found"
+          description={logBranch || logSearch ? "Try another branch or clear the search filter." : "Commits will appear here after you create your first snapshot."}
+        />
+      )}
+    </div>
+  );
+});
+
+export default function GitLogDrawer() {
+  const repo = useWorkspaceStore((state) => state.activeRepo);
+  const openTagDialog = useWorkspaceStore((state) => state.openTagDialog);
+  const openCompare = useEditorStore((state) => state.openCompare);
+
+  const isGitRepoFlag = useGitStore((state) => state.status?.isGitRepo);
+  const repoState = useGitStore((state) => state.status?.state ?? "normal");
+  const headOid = useGitStore((state) => state.status?.headOid ?? null);
+  const currentBranch = useGitStore((state) => state.status?.branch ?? "HEAD");
+  const branches = useGitStore((state) => state.branches);
+  const logItems = useGitStore((state) => state.logItems);
+  const selectedHash = useGitStore((state) => state.selectedHash);
+  const logLoading = useGitStore((state) => state.logLoading);
+  const logHasMore = useGitStore((state) => state.logHasMore);
+  const logBranch = useGitStore((state) => state.logBranch);
+  const logSearch = useGitStore((state) => state.logSearch);
+  const logPath = useGitStore((state) => state.logPath);
+  const logQueryKey = useGitStore((state) => state.logQueryKey);
+  const logStale = useGitStore((state) => state.logStale);
+  const setLogPath = useGitStore((state) => state.setLogPath);
+  const loadLog = useGitStore((state) => state.loadLog);
+  const selectCommit = useGitStore((state) => state.selectCommit);
+  const setLogFilter = useGitStore((state) => state.setLogFilter);
+  const initRepo = useGitStore((state) => state.initRepo);
+  const createBranch = useGitStore((state) => state.createBranch);
+  const cherryPick = useGitStore((state) => state.cherryPick);
+  const revertCommit = useGitStore((state) => state.revertCommit);
+  const rebaseBranch = useGitStore((state) => state.rebaseBranch);
+  const resetToCommit = useGitStore((state) => state.resetToCommit);
+
+  const [search, setSearch] = useState(logSearch);
+  const [branch, setBranch] = useState(logBranch ?? "");
+  const { menu, openAt, close } = useContextMenu<CommitLogItem>();
+  const rows = useMemo(() => computeGraphLayout(logItems), [logItems]);
+  const maxLaneCount = useMemo(() => {
+    let max = 1;
+    for (const row of rows) {
+      const count = getRowLaneCount(row);
+      if (count > max) max = count;
+    }
+    return max;
+  }, [rows]);
+  const laneStep = maxLaneCount > 12 ? 9 : 11;
+  const expectedQueryKey = repo ? buildLogQueryKey(repo, logBranch, logSearch, logPath) : null;
+
+  useEffect(() => {
+    setBranch(logBranch ?? "");
+    setSearch(logSearch);
+  }, [logBranch, logSearch]);
+
+  useEffect(() => {
+    if (!repo || !isGitRepoFlag || !expectedQueryKey) return;
+    if (logStale || (!logLoading && logQueryKey !== expectedQueryKey)) {
+      void loadLog(repo, true);
+    }
+  }, [repo, isGitRepoFlag, expectedQueryKey, logQueryKey, logStale, logLoading, loadLog]);
+
+  if (isGitRepoFlag === false) {
+    return (
+      <div className="h-full border-t border-line bg-panel">
+        <EmptyState
+          icon={GitBranchPlus}
+          title="Git Log needs a repository"
+          description="Initialize Git in this directory to start building a commit history."
+          action={<Button variant="primary" onClick={() => repo && void initRepo(repo)}>Initialize Git</Button>}
+        />
+      </div>
+    );
+  }
+
+  const applyFilter = (nextBranch = branch, nextSearch = search) => {
+    if (!repo) return;
+    setLogFilter(nextBranch || null, nextSearch.trim());
+    void useGitStore.getState().loadLog(repo, true);
+  };
+
   const menuItems = (commit: CommitLogItem): MenuItem[] => [
     { id: "copy-hash", label: "Copy Revision Number", icon: Copy, onSelect: () => void navigator.clipboard.writeText(commit.hash).then(() => notify({ tone: "success", title: "Copied revision number", message: commit.shortHash })) },
     { id: "copy-subject", label: "Copy Commit Subject", onSelect: () => void navigator.clipboard.writeText(commit.subject) },
@@ -94,10 +285,10 @@ export default function GitLogDrawer() {
       if (name) await createBranch(repo, name, commit.hash);
     })() },
     { id: "new-tag", label: "New Tag…", icon: Tag, onSelect: () => openTagDialog(commit.hash) },
-    { id: "compare-head", label: "Compare with Local HEAD", icon: GitCompareArrows, disabled: commit.hash === status?.headOid, onSelect: () => openCompare(commit.shortHash, status?.branch ?? "HEAD") },
+    { id: "compare-head", label: "Compare with Local HEAD", icon: GitCompareArrows, disabled: commit.hash === headOid, onSelect: () => openCompare(commit.shortHash, currentBranch) },
     { type: "separator", id: "sep-ops" },
-    { id: "cherry-pick", label: "Cherry-Pick", icon: Cherry, disabled: !!status && status.state !== "normal", onSelect: () => { if (repo) void cherryPick(repo, commit.hash); } },
-    { id: "revert", label: "Revert Commit…", icon: Undo2, disabled: !!status && status.state !== "normal", onSelect: () => void (async () => {
+    { id: "cherry-pick", label: "Cherry-Pick", icon: Cherry, disabled: isGitRepoFlag === true && repoState !== "normal", onSelect: () => { if (repo) void cherryPick(repo, commit.hash); } },
+    { id: "revert", label: "Revert Commit…", icon: Undo2, disabled: isGitRepoFlag === true && repoState !== "normal", onSelect: () => void (async () => {
       if (!repo) return;
       const isMerge = commit.parents.length > 1;
       const ok = await confirmAction({
@@ -107,19 +298,19 @@ export default function GitLogDrawer() {
       });
       if (ok) await revertCommit(repo, commit.hash, isMerge ? 1 : null);
     })() },
-    { id: "rebase", label: "Rebase Current Branch onto Here…", icon: GitPullRequest, disabled: !!status && status.state !== "normal", onSelect: () => void (async () => {
+    { id: "rebase", label: "Rebase Current Branch onto Here…", icon: GitPullRequest, disabled: isGitRepoFlag === true && repoState !== "normal", onSelect: () => void (async () => {
       if (!repo) return;
       const ok = await confirmAction({
-        title: `Rebase ${status?.branch ?? "HEAD"} onto ${commit.shortHash}?`,
+        title: `Rebase ${currentBranch} onto ${commit.shortHash}?`,
         message: commit.subject,
         confirmLabel: "Rebase",
       });
       if (ok) await rebaseBranch(repo, commit.hash);
     })() },
-    { id: "reset", label: "Reset Current Branch to Here…", icon: RotateCcw, danger: true, disabled: !!status && status.state !== "normal", onSelect: () => void (async () => {
+    { id: "reset", label: "Reset Current Branch to Here…", icon: RotateCcw, danger: true, disabled: isGitRepoFlag === true && repoState !== "normal", onSelect: () => void (async () => {
       if (!repo) return;
       const mode = await chooseAction<ResetMode>({
-        title: `Reset ${status?.branch ?? "HEAD"} to ${commit.shortHash}`,
+        title: `Reset ${currentBranch} to ${commit.shortHash}`,
         message: commit.subject,
         confirmLabel: "Reset",
         initialValue: "mixed",
@@ -151,39 +342,31 @@ export default function GitLogDrawer() {
       <span className="truncate font-mono text-primary" title={logPath}>History: {logPath}</span>
       <button type="button" aria-label="Clear path filter" onClick={() => { setLogPath(null); if (repo) void loadLog(repo, true); }} className="ml-auto flex h-5 w-5 items-center justify-center rounded text-muted hover:bg-hover hover:text-primary"><X size={12} /></button>
     </div>}
-    <SplitPane storageKey="log-detail" initialSize={620} minSize={320} maxSize={900} className="min-h-0 flex-1" first={<div
-      ref={listRef} role="listbox" aria-label="Commits" tabIndex={0}
-      aria-activedescendant={selectedHash ? `commit-${selectedHash}` : undefined}
-      onKeyDown={onKeyDown}
-      onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
-      className="h-full overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent/50"
-    >
-      <div style={{ height: logItems.length * ROW_HEIGHT, position: "relative" }}>
-        <div style={{ transform: `translateY(${range.start * ROW_HEIGHT}px)` }}>
-          {logItems.slice(range.start, range.end).map((commit, offset) => {
-            const index = range.start + offset;
-            const selected = commit.hash === selectedHash;
-            return <div
-              key={commit.hash} id={`commit-${commit.hash}`} role="option" aria-selected={selected}
-              onClick={() => selectAt(index)}
-              onContextMenu={(event) => { selectAt(index); openAt(event, commit); }}
-              className={`flex h-9 cursor-pointer items-center border-b border-line/50 pr-3 text-ui transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
-            >
-              <CommitGraphSvg row={rows[index]} laneStep={laneStep} />
-              <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 pr-2">
-                <span className="min-w-0 truncate text-primary" title={commit.subject}>{commit.subject}</span>
-                {commit.refs.length > 0 && <div className="flex max-w-[45%] shrink-0 items-center gap-1 overflow-hidden">{commit.refs.slice(0, 3).map((ref) => <Badge key={ref} tone={refTone(ref)} className="font-normal">{ref}</Badge>)}</div>}
-              </div>
-              <span className="w-28 shrink-0 truncate text-xs text-muted">{commit.authorName}</span>
-              <span className="w-20 shrink-0 text-right text-[11px] text-muted" title={formatDateTime(commit.timestamp)}>{formatRelativeTime(commit.timestamp)}</span>
-            </div>;
-          })}
-        </div>
-      </div>
-      {logLoading && !logItems.length && <div aria-busy="true" aria-label="Loading commits">{Array.from({ length: 7 }, (_, index) => <div key={index} className="flex h-9 items-center gap-4 border-b border-line/50 px-4"><div className="h-2 w-2 animate-pulse rounded-full bg-hover" /><div className="h-3 animate-pulse rounded bg-hover" style={{ width: `${62 - index * 4}%` }} /><div className="ml-auto h-3 w-20 animate-pulse rounded bg-hover opacity-60" /></div>)}</div>}
-      {logLoading && !!logItems.length && <div className="flex items-center justify-center gap-2 p-3 text-ui text-muted"><LoaderCircle size={13} className="animate-spin" />Loading…</div>}
-      {!logLoading && !logItems.length && <EmptyState compact icon={History} title="No commits found" description={logBranch || search ? "Try another branch or clear the search filter." : "Commits will appear here after you create your first snapshot."} />}
-    </div>} second={<CommitDetailPane />} />
+    <SplitPane
+      storageKey="log-detail"
+      initialSize={620}
+      minSize={320}
+      maxSize={900}
+      className="min-h-0 flex-1"
+      first={
+        <CommitLogList
+          repo={repo}
+          queryKey={expectedQueryKey}
+          logItems={logItems}
+          rows={rows}
+          laneStep={laneStep}
+          selectedHash={selectedHash}
+          logLoading={logLoading}
+          logHasMore={logHasMore}
+          logBranch={logBranch}
+          logSearch={logSearch}
+          loadLog={loadLog}
+          selectCommit={selectCommit}
+          onOpenMenu={openAt}
+        />
+      }
+      second={<CommitDetailPane />}
+    />
     {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.payload)} onClose={close} label={`Actions for ${menu.payload.shortHash}`} />}
   </section>;
 }

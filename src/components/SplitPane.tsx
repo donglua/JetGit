@@ -50,7 +50,14 @@ export default function SplitPane({ direction = "horizontal", initialSize = 300,
   };
   return (
     <div ref={container} className={`flex min-h-0 min-w-0 ${horizontal ? "flex-row" : "flex-col"} ${className}`}>
-      <div className="min-h-0 min-w-0 overflow-hidden" style={{ [horizontal ? "width" : "height"]: size, flexShrink: 0 }}>{first}</div>
+      <div
+        className="min-h-0 min-w-0 overflow-hidden"
+        style={{
+          [horizontal ? "width" : "height"]: size,
+          [horizontal ? "maxWidth" : "maxHeight"]: "calc(100% - 80px)",
+          flexShrink: 0,
+        }}
+      >{first}</div>
       <div
         role="separator"
         aria-label={horizontal ? "Resize sidebar" : "Resize Git Log"}

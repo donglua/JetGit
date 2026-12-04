@@ -1,10 +1,11 @@
+import { memo } from "react";
 import { getRowLaneCount, type GraphRow } from "../../utils/graphLayout";
 
 const colors = ["var(--graph-1)", "var(--graph-2)", "var(--graph-3)", "var(--graph-4)", "var(--graph-5)", "var(--graph-6)"];
 const ROW_HEIGHT = 36;
 const MID_Y = ROW_HEIGHT / 2;
 
-export default function CommitGraphSvg({
+const CommitGraphSvg = memo(function CommitGraphSvg({
   row,
   laneCount,
   laneStep = 11,
@@ -47,4 +48,6 @@ export default function CommitGraphSvg({
       <circle cx={x(row.lane)} cy={MID_Y} r={radius} fill="var(--surface-panel)" stroke={strokeFor(row.colorIndex)} strokeWidth={nodeStroke} />
     </svg>
   );
-}
+});
+
+export default CommitGraphSvg;

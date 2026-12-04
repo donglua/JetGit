@@ -10,6 +10,7 @@ import { useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { shouldRefreshHistory } from "../../utils/repoEvents";
 import CommitPanel from "../commit-panel/CommitPanel";
 import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
@@ -36,7 +37,16 @@ export default function WorkbenchLayout() {
     void onRepoChanged((event) => {
       if (disposed) return;
       void refreshStatus(activeRepo);
-      if (event.gitChanged) { void refreshBranches(activeRepo); void refreshTags(activeRepo); void loadLog(activeRepo, true); void refreshStashes(activeRepo); }
+      if (event.gitChanged && shouldRefreshHistory(event.paths)) {
+        void refreshBranches(activeRepo);
+        void refreshTags(activeRepo);
+        void refreshStashes(activeRepo);
+        if (useWorkspaceStore.getState().logVisible) {
+          void loadLog(activeRepo, true);
+        } else {
+          useGitStore.getState().markLogStale();
+        }
+      }
       if (event.fsChanged) void Promise.all(["", ...useWorkspaceStore.getState().expandedDirs].map((dir) => loadDirectory(dir)));
       const { tabs, dirtyContent } = useEditorStore.getState();
       const changedSet = new Set(event.paths);
