@@ -39,15 +39,31 @@ describe("settings persistence", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
   it("loads defaults when nothing is stored", () => {
-    expect(loadSettings()).toEqual({ uiFontSize: 14, editorFontSize: 14, pullMode: "merge" });
+    expect(loadSettings()).toEqual({ uiFontSize: 14, editorFontSize: 14, pullMode: "merge", theme: "dark", gitExecutable: "" });
   });
-  it("clamps stored font sizes and validates pull mode", () => {
-    localStorage.setItem("jetgit.settings", JSON.stringify({ uiFontSize: 99, editorFontSize: 2, pullMode: "weird" }));
-    expect(loadSettings()).toEqual({ uiFontSize: MAX_FONT_SIZE, editorFontSize: MIN_FONT_SIZE, pullMode: "merge" });
+  it("clamps stored font sizes and validates pull mode and theme", () => {
+    localStorage.setItem("jetgit.settings", JSON.stringify({ uiFontSize: 99, editorFontSize: 2, pullMode: "weird", theme: "neon", gitExecutable: " /usr/local/bin/git " }));
+    expect(loadSettings()).toEqual({ uiFontSize: MAX_FONT_SIZE, editorFontSize: MIN_FONT_SIZE, pullMode: "merge", theme: "dark", gitExecutable: "/usr/local/bin/git" });
   });
-  it("persists changes", () => {
+  it("persists changes and resets defaults", () => {
     useSettingsStore.getState().setUiFontSize(16);
     useSettingsStore.getState().setPullMode("rebase");
-    expect(JSON.parse(localStorage.getItem("jetgit.settings")!)).toMatchObject({ uiFontSize: 16, pullMode: "rebase" });
+    useSettingsStore.getState().setTheme("light");
+    useSettingsStore.getState().setGitExecutable("/opt/homebrew/bin/git");
+    expect(JSON.parse(localStorage.getItem("jetgit.settings")!)).toMatchObject({
+      uiFontSize: 16,
+      pullMode: "rebase",
+      theme: "light",
+      gitExecutable: "/opt/homebrew/bin/git",
+    });
+
+    useSettingsStore.getState().resetDefaults();
+    expect(useSettingsStore.getState()).toMatchObject({
+      uiFontSize: DEFAULT_UI_FONT_SIZE,
+      editorFontSize: DEFAULT_EDITOR_FONT_SIZE,
+      pullMode: "merge",
+      theme: "dark",
+      gitExecutable: "",
+    });
   });
 });

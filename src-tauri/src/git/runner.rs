@@ -1,9 +1,21 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::RwLock;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::error::{AppError, AppResult};
+
+static GIT_EXECUTABLE: RwLock<String> = RwLock::new(String::new());
+
+fn current_git_executable() -> String {
+    let guard = GIT_EXECUTABLE.read().unwrap_or_else(|e| e.into_inner());
+    if guard.is_empty() {
+        "git".to_string()
+    } else {
+        guard.clone()
+    }
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct GitRunOptions {
@@ -34,7 +46,7 @@ pub struct GitRunner;
 
 impl GitRunner {
     pub async fn run(repo: &Path, args: &[&str], opts: GitRunOptions) -> AppResult<GitOutput> {
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(current_git_executable());
         cmd.current_dir(repo)
             .args(args)
             .env("LC_ALL", "C")
@@ -119,5 +131,58 @@ impl GitRunner {
             return Err(AppError::NotAGitRepo(repo.display().to_string()));
         }
         Ok(PathBuf::from(out.stdout_lossy().trim()))
+    }
+
+    pub async fn check_git_version(executable: Option<&str>) -> AppResult<String> {
+        if let Some(raw) = executable {
+            if raw.chars().any(|c| c == '\0' || c == '\n' || c == '\r') {
+                return Err(AppError::InvalidRequest("Invalid Git executable path".into()));
+            }
+        }
+        let bin = executable
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(current_git_executable);
+        let output = Command::new(&bin)
+            .arg("--version")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map_err(|_| AppError::InvalidRequest(format!("Unable to run Git executable '{bin}'")))?;
+        if !output.status.success() {
+            return Err(AppError::InvalidRequest(format!(
+                "Unable to run Git executable '{bin}'"
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    pub async fn set_git_executable(executable: Option<&str>) -> AppResult<String> {
+        let normalized = executable.map(str::trim).filter(|s| !s.is_empty());
+        let version = Self::check_git_version(Some(normalized.unwrap_or("git"))).await?;
+        *GIT_EXECUTABLE.write().unwrap_or_else(|e| e.into_inner()) =
+            normalized.unwrap_or("").to_string();
+        Ok(version)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn check_git_version_reports_installed_git() {
+        let version = GitRunner::check_git_version(None).await.unwrap();
+        assert!(version.contains("git version"), "unexpected output: {version}");
+    }
+
+    #[tokio::test]
+    async fn set_git_executable_rejects_invalid_path_without_mutating_default() {
+        assert!(GitRunner::set_git_executable(Some("/nonexistent/git-bin-xyz"))
+            .await
+            .is_err());
+        assert!(GitRunner::check_git_version(None).await.is_ok());
     }
 }

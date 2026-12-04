@@ -17,6 +17,8 @@ pub fn run() {
             commands::fs::read_text_file,
             commands::fs::write_text_file,
             commands::fs::watch_repo,
+            commands::git::get_git_version,
+            commands::git::set_git_executable,
             commands::git::get_status,
             commands::git::init_repo,
             commands::git::get_working_diff,

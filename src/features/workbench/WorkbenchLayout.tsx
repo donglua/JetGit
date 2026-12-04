@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { Archive, Folder, GitCommitHorizontal, History } from "lucide-react";
+import { Archive, Folder, GitCommitHorizontal, History, Settings } from "lucide-react";
 import { useEffect } from "react";
 import { api, onRepoChanged } from "../../api/tauri";
 import DialogHost from "../../components/DialogHost";
@@ -8,10 +8,12 @@ import SplitPane from "../../components/SplitPane";
 import { IconButton } from "../../components/ui";
 import { useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import CommitPanel from "../commit-panel/CommitPanel";
 import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
+import SettingsDialog from "../settings/SettingsDialog";
 import StashPanel from "../stash/StashPanel";
 import StatusBar from "../status-bar/StatusBar";
 import TopToolbar from "../toolbar/TopToolbar";
@@ -63,6 +65,7 @@ export default function WorkbenchLayout() {
         void open({ directory: true, multiple: false }).then((path) => { if (typeof path === "string") void openRepo(path); });
       }
       if (key === "s") { if (event.defaultPrevented) return; event.preventDefault(); void saveActiveTab(); }
+      if (key === ",") { event.preventDefault(); useSettingsStore.getState().setSettingsOpen(true); }
       if (key === "k" && activeRepo) { event.preventDefault(); useWorkspaceStore.getState().setSidebarMode("commit"); void commit(activeRepo, event.shiftKey); }
     };
     window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler);
@@ -87,7 +90,10 @@ export default function WorkbenchLayout() {
         {railButton("project", "Project (⌘1)", Folder)}
         {railButton("commit", "Commit (⌘0)", GitCommitHorizontal, changes)}
         {railButton("stash", "Stashes (⌘2)", Archive, stashes.length)}
-        <div className="mt-auto"><IconButton label="Git Log (⌘9)" selected={logVisible} onClick={toggleLog} className={`h-10 w-10 rounded-lg ${logVisible ? "shadow-[inset_2px_0_0_var(--accent)]" : ""}`}><History size={18} strokeWidth={1.7} /></IconButton></div>
+        <div className="mt-auto flex flex-col items-center gap-1">
+          <IconButton label="Git Log (⌘9)" selected={logVisible} onClick={toggleLog} className={`h-10 w-10 rounded-lg ${logVisible ? "shadow-[inset_2px_0_0_var(--accent)]" : ""}`}><History size={18} strokeWidth={1.7} /></IconButton>
+          <IconButton label="Settings (⌘,)" onClick={() => useSettingsStore.getState().setSettingsOpen(true)} className="h-10 w-10 rounded-lg"><Settings size={18} strokeWidth={1.7} /></IconButton>
+        </div>
       </nav>
       <main className="min-w-0 flex-1">
         {activeRepo ? (sidebarVisible
@@ -96,6 +102,7 @@ export default function WorkbenchLayout() {
       </main>
     </div>
     <StatusBar />
+    <SettingsDialog />
     <DialogHost />
     <NotificationHost />
   </div>;

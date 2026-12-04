@@ -8,9 +8,18 @@ use crate::git::diff::{self, FileDiff};
 use crate::git::log::{self, CommitDetail, CommitFileChange, CommitLogItem};
 use crate::git::merge::{self, MergeConflictData};
 use crate::git::partial_commit::{self, CommitRequest, CommitResult};
+use crate::git::runner::GitRunner;
 use crate::git::stash::{self, StashDetail, StashEntry};
 use crate::git::status::{self, RepoStatus};
 
+#[tauri::command]
+pub async fn get_git_version() -> AppResult<String> {
+    GitRunner::check_git_version(None).await
+}
+#[tauri::command]
+pub async fn set_git_executable(path: Option<String>) -> AppResult<String> {
+    GitRunner::set_git_executable(path.as_deref()).await
+}
 #[tauri::command]
 pub async fn get_status(repo_path: String) -> AppResult<RepoStatus> {
     status::get_status(Path::new(&repo_path)).await

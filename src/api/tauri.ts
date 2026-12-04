@@ -7,6 +7,8 @@ import type {
 } from "../types/ipc";
 
 export const api = {
+  getGitVersion: () => invoke<string>("get_git_version"),
+  setGitExecutable: (path: string | null) => invoke<string>("set_git_executable", { path }),
   getStatus: (repoPath: string) => invoke<RepoStatus>("get_status", { repoPath }),
   initRepo: (repoPath: string) => invoke<void>("init_repo", { repoPath }),
   listDirectory: (repoPath: string, relDir = "", showIgnored = false) =>
