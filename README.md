@@ -34,12 +34,23 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 
 - **分支弹窗**：支持按名称过滤本地与远程分支，执行切换、新建、删除与合并操作。
 - **远程同步**：工具栏提供 Fetch、Pull、Push 操作及当前分支的 Ahead / Behind 计数展示。
-- **仓库状态处理**：处于 Merge、Rebase 或 Cherry-Pick 状态时，顶部栏显示状态标识与中止入口；非 Git 目录支持一键执行 `git init`。
+- **仓库状态处理**：处于 Merge、Rebase、Cherry-Pick 或 Revert 状态时，顶部栏显示状态标识与中止入口；非 Git 目录支持一键执行 `git init`。
+
+### 提交操作与 Stash
+
+- **Cherry-Pick / Revert / Reset**：在 Git Log 右键菜单中对提交执行 Cherry-Pick、Revert（合并提交按 mainline 1 处理），以及带 Soft / Mixed / Hard 说明的 Reset；产生冲突时进入 Cherry-Pick / Revert 状态并在 Commit 面板中解决或中止。
+- **Stash 全套操作**：侧栏 Stashes 面板支持保存（可选说明与未跟踪文件）、列表浏览、按文件树预览只读 Diff、Apply / Pop 与二次确认的 Drop；Commit 面板头部提供快捷 Stash 入口。
 
 ### Git Log 与提交拓扑图
 
 - **分页历史与拓扑图**：底部可折叠抽屉展示分页提交记录与 SVG 分支拓扑图，支持按本地分支与关键词过滤。
 - **提交详情查看**：选中提交后展示完整提交信息与变更文件树，点击文件即可打开只读历史 Diff。
+- **文件与目录历史**：从项目树、变更树、标签页或编辑器工具栏打开「Show History」，Git Log 以路径过滤条展示该文件 / 目录的历史，单文件历史可穿透重命名跟踪。
+
+### Blame / Annotate
+
+- **行级归属**：编辑器顶部工具栏的 Annotate 开关通过 CodeMirror `Compartment` 无损开关 Blame 行槽，连续提交行合并为同一分组并按提交新旧着色，未提交行标记为 `Local`。
+- **跳转提交**：点击已提交的 Blame 行会自动打开 Git Log 并定位到对应提交详情。
 
 ### 三方冲突合并工具
 
@@ -53,6 +64,7 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 | --- | --- |
 | `Cmd+1` | 切换左侧 Project 面板 |
 | `Cmd+0` | 切换左侧 Commit 面板 |
+| `Cmd+2` | 切换左侧 Stashes 面板 |
 | `Cmd+9` | 切换底部 Git Log 抽屉 |
 | `Cmd+S` | 保存当前标签页 |
 | `Cmd+K` | 执行 Commit |

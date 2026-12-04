@@ -1,4 +1,4 @@
-import { Archive, ChevronDown, ChevronRight, Folder, MoreHorizontal, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Archive, ChevronDown, ChevronRight, Folder, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useMemo, useState, type MouseEvent } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import FileIcon from "../../components/FileIcon";
@@ -9,7 +9,7 @@ import { confirmAction } from "../../stores/dialogStore";
 import { useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { buildDirectoryTree, collectLeafPaths, commitFilesToChanges, type ChangeTreeNode } from "../../utils/commitTree";
+import { buildDirectoryTree, commitFilesToChanges, type ChangeTreeNode } from "../../utils/commitTree";
 import { formatRelativeTime } from "../../utils/time";
 import { vcsTextClass } from "../../utils/vcsStatus";
 import CreateStashDialog from "./CreateStashDialog";

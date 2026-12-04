@@ -34,12 +34,23 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 
 - **Branch Popover**: Filter local and remote branches by name, check out branches, create new branches, delete branches, and merge branches into the current branch.
 - **Remote Sync**: Toolbar actions for Fetch, Pull, and Push with ahead/behind indicators for the active branch.
-- **Repository State Handling**: Displays a status indicator and abort action during Merge, Rebase, or Cherry-Pick states; offers a one-click `git init` action in non-Git directories.
+- **Repository State Handling**: Displays a status indicator and abort action during Merge, Rebase, Cherry-Pick, or Revert states; offers a one-click `git init` action in non-Git directories.
+
+### Commit Actions & Stash
+
+- **Cherry-Pick / Revert / Reset**: Run Cherry-Pick, Revert (merge commits use mainline parent 1), and Reset with explained Soft / Mixed / Hard modes from the Git Log context menu; conflicts enter the Cherry-Pick / Revert state for resolution or abort in the Commit panel.
+- **Full Stash Support**: A Stashes sidebar panel covers save (with an optional message and untracked files), browsing, read-only per-file diffs from a directory tree, Apply / Pop, and Drop behind a confirmation; the Commit panel header adds a quick Stash entry.
 
 ### Git Log & Commit Graph
 
 - **Paginated History & Topology Graph**: Collapsible bottom drawer displaying paginated commit history with an SVG branch topology graph, filterable by local branch and search keyword.
 - **Commit Details**: Selecting a commit shows its full message, metadata, and directory-grouped changed files tree; clicking any file opens a read-only historical diff.
+- **File & Directory History**: "Show History" from the project tree, change tree, tab context menu, or editor toolbar filters Git Log with a path chip; single-file history follows renames.
+
+### Blame / Annotate
+
+- **Line Attribution**: The editor toolbar's Annotate toggle switches the Blame gutter on and off losslessly through a CodeMirror `Compartment`; consecutive lines from one commit share a group, commits are colored by age, and uncommitted lines are marked `Local`.
+- **Jump to Commit**: Clicking a committed blame line opens the Git Log and selects that commit's details.
 
 ### 3-Way Merge Conflict Tool
 
@@ -53,6 +64,7 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 | --- | --- |
 | `Cmd+1` | Toggle left Project panel |
 | `Cmd+0` | Toggle left Commit panel |
+| `Cmd+2` | Toggle left Stashes panel |
 | `Cmd+9` | Toggle bottom Git Log drawer |
 | `Cmd+S` | Save current tab |
 | `Cmd+K` | Commit |
