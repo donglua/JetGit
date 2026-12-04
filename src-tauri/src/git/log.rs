@@ -130,7 +130,7 @@ pub async fn get_log_page(
     let max_count = format!("--max-count={}", limit.min(1000));
     let skip = format!("--skip={skip}");
     let grep = search.map(|query| format!("--grep={query}"));
-    let mut args = vec!["log", "--topo-order", LOG_FORMAT, &max_count, &skip];
+    let mut args = vec!["log", "--date-order", LOG_FORMAT, &max_count, &skip];
     if let Some(grep) = grep.as_deref() {
         args.push(grep);
     }
@@ -369,6 +369,98 @@ mod tests {
         assert_eq!(
             get_recent_commit_messages(repo, 20).await.unwrap(),
             vec!["needle second", "root message"]
+        );
+    }
+
+    async fn git_at(repo: &Path, args: &[&str], timestamp: i64) {
+        let date = format!("{timestamp} +0000");
+        let output = tokio::process::Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .env("LC_ALL", "C")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn interleaves_repeated_merges_with_date_order() {
+        let temp = TempDir::new().unwrap();
+        let repo = temp.path();
+        git(repo, &["init", "--quiet", "-b", "master"]).await;
+        git(repo, &["config", "user.name", "JetGit Tests"]).await;
+        git(repo, &["config", "user.email", "jetgit@example.invalid"]).await;
+        let mut ts = 1_700_000_000i64;
+        git_at(repo, &["commit", "--allow-empty", "-m", "root"], ts).await;
+        git(repo, &["checkout", "--quiet", "-b", "sit"]).await;
+        ts += 10;
+        git_at(repo, &["commit", "--allow-empty", "-m", "sit-0"], ts).await;
+
+        for i in 1..=4 {
+            git(repo, &["checkout", "--quiet", "master"]).await;
+            ts += 10;
+            git_at(
+                repo,
+                &["commit", "--allow-empty", "-m", &format!("master-{i}")],
+                ts,
+            )
+            .await;
+            git(repo, &["checkout", "--quiet", "sit"]).await;
+            ts += 10;
+            git_at(
+                repo,
+                &["commit", "--allow-empty", "-m", &format!("sit-{i}")],
+                ts,
+            )
+            .await;
+            ts += 10;
+            git_at(
+                repo,
+                &[
+                    "merge",
+                    "--quiet",
+                    "--no-ff",
+                    "master",
+                    "-m",
+                    &format!("Merge branch 'master' into sit ({i})"),
+                ],
+                ts,
+            )
+            .await;
+        }
+
+        git(repo, &["checkout", "--quiet", "master"]).await;
+        ts += 10;
+        git_at(repo, &["commit", "--allow-empty", "-m", "master-unmerged"], ts).await;
+        git(repo, &["checkout", "--quiet", "sit"]).await;
+        ts += 100;
+        git_at(repo, &["commit", "--allow-empty", "-m", "sit-latest"], ts).await;
+
+        let subjects: Vec<String> = get_log_page(repo, None, None, 0, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|item| item.subject)
+            .collect();
+        let merge4 = subjects
+            .iter()
+            .position(|s| s == "Merge branch 'master' into sit (4)")
+            .unwrap();
+        let master4 = subjects.iter().position(|s| s == "master-4").unwrap();
+        let merge3 = subjects
+            .iter()
+            .position(|s| s == "Merge branch 'master' into sit (3)")
+            .unwrap();
+        assert!(
+            merge4 < master4 && master4 < merge3,
+            "expected master-4 between merge 4 and merge 3, got {subjects:?}"
         );
     }
 }

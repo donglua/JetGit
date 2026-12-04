@@ -4,7 +4,7 @@ import SplitPane from "../../components/SplitPane";
 import { Badge, Button, EmptyState, IconButton, PanelHeader } from "../../components/ui";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { computeGraphLayout } from "../../utils/graphLayout";
+import { computeGraphLayout, getRowLaneCount } from "../../utils/graphLayout";
 import CommitDetailPane from "./CommitDetailPane";
 import CommitGraphSvg from "./CommitGraphSvg";
 
@@ -23,7 +23,8 @@ export default function GitLogDrawer() {
   const [search, setSearch] = useState("");
   const [branch, setBranch] = useState<string>("");
   const rows = useMemo(() => computeGraphLayout(logItems), [logItems]);
-  const laneCount = Math.max(1, ...rows.flatMap((row) => [row.lane + 1, ...row.passingLanes.map((lane) => lane + 1)]));
+  const maxLaneCount = useMemo(() => Math.max(1, ...rows.map(getRowLaneCount)), [rows]);
+  const laneStep = maxLaneCount > 12 ? 9 : 11;
   useEffect(() => { if (repo && status?.isGitRepo && !logItems.length) void loadLog(repo, true); }, [repo, status?.isGitRepo]); // eslint-disable-line react-hooks/exhaustive-deps
   if (status && !status.isGitRepo) return <div className="h-full border-t border-line bg-panel"><EmptyState icon={GitBranchPlus} title="Git Log needs a repository" description="Initialize Git in this directory to start building a commit history." action={<Button variant="primary" onClick={() => repo && void initRepo(repo)}>Initialize Git</Button>} /></div>;
   const applyFilter = (nextBranch = branch, nextSearch = search) => {
@@ -47,9 +48,11 @@ export default function GitLogDrawer() {
         onKeyDown={(event) => { if (repo && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); void selectCommit(repo, commit.hash); } }}
         className={`flex h-9 cursor-pointer items-center border-b border-line/50 pr-3 text-ui transition-colors duration-150 hover:bg-hover ${selectedCommit?.hash === commit.hash ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
       >
-        <CommitGraphSvg row={rows[index]} laneCount={laneCount} />
-        <span className="w-[min(42vw,520px)] shrink-0 truncate text-primary" title={commit.subject}>{commit.subject}</span>
-        <div className="flex min-w-0 flex-1 gap-1 overflow-hidden">{commit.refs.slice(0, 3).map((ref) => <Badge key={ref} tone={ref.includes("HEAD") ? "success" : "accent"} className="font-normal">{ref}</Badge>)}</div>
+        <CommitGraphSvg row={rows[index]} laneStep={laneStep} />
+        <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 pr-2">
+          <span className="min-w-0 truncate text-primary" title={commit.subject}>{commit.subject}</span>
+          {commit.refs.length > 0 && <div className="flex max-w-[45%] shrink-0 items-center gap-1 overflow-hidden">{commit.refs.slice(0, 3).map((ref) => <Badge key={ref} tone={ref.includes("HEAD") ? "success" : "accent"} className="font-normal">{ref}</Badge>)}</div>}
+        </div>
         <span className="w-28 shrink-0 truncate text-xs text-muted">{commit.authorName}</span><span className="w-16 shrink-0 text-right font-mono text-[11px] text-muted">{relative(commit.timestamp)}</span>
       </div>)}
       {logLoading && !logItems.length && <div aria-busy="true" aria-label="Loading commits">{Array.from({ length: 7 }, (_, index) => <div key={index} className="flex h-9 items-center gap-4 border-b border-line/50 px-4"><div className="h-2 w-2 animate-pulse rounded-full bg-hover" /><div className="h-3 animate-pulse rounded bg-hover" style={{ width: `${62 - index * 4}%` }} /><div className="ml-auto h-3 w-20 animate-pulse rounded bg-hover opacity-60" /></div>)}</div>}

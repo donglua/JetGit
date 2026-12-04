@@ -1,4 +1,4 @@
-import { computeGraphLayout } from "../graphLayout";
+import { computeGraphLayout, getRowLaneCount } from "../graphLayout";
 import type { CommitLogItem } from "../../types/ipc";
 
 const commit = (hash: string, parents: string[]): CommitLogItem => ({
@@ -23,5 +23,21 @@ describe("graphLayout", () => {
     expect(rows[2].lane).toBe(0);
     expect(rows[3].lane).toBe(1);
     expect(rows[3].edges).toEqual([]);
+  });
+
+  it("tracks incoming lines and per-row lane counts", () => {
+    const rows = computeGraphLayout([
+      commit("tip", ["a", "b"]),
+      commit("a", ["r"]),
+      commit("b", ["r"]),
+      commit("r", ["base"]),
+      commit("base", []),
+    ]);
+    expect(rows[0].hasIncoming).toBe(false);
+    expect(rows[1].hasIncoming).toBe(true);
+    expect(rows[2].edges).toEqual([{ fromLane: 1, toLane: 0, colorIndex: 0, isMerge: false }]);
+    expect(rows[3].lane).toBe(0);
+    expect(rows[3].passingLanes).toEqual([]);
+    expect(rows.map(getRowLaneCount)).toEqual([2, 2, 2, 1, 1]);
   });
 });
