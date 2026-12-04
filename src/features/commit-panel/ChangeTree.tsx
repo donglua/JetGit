@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, File, FileCode, FileDiff, Folder, MoreHorizo
 import { useMemo, useState, type MouseEvent } from "react";
 import { api } from "../../api/tauri";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
+import { Checkbox } from "../../components/ui";
 import { useContextMenu } from "../../components/useContextMenu";
 import { asAppError, type FileChange } from "../../types/ipc";
 import { useEditorStore } from "../../stores/editorStore";
@@ -15,13 +16,12 @@ function SelectionCheckbox({ node, disabled }: { node: ChangeTreeNode; disabled:
   const toggleFile = useGitStore((state) => state.toggleFile);
   const toggleFolder = useGitStore((state) => state.toggleFolder);
   const state = getCheckState(node, selectionMap);
-  return <input
-    ref={(input) => { if (input) input.indeterminate = state === "indeterminate"; }}
-    type="checkbox" checked={state === "checked"} disabled={disabled}
+  return <Checkbox
+    indeterminate={state === "indeterminate"}
+    checked={state === "checked"} disabled={disabled}
     aria-label={`Include ${node.name} in commit`}
     onClick={(event) => event.stopPropagation()}
     onChange={() => node.isDirectory ? toggleFolder(collectLeafPaths(node), state === "unchecked") : toggleFile(node.path)}
-    className="m-0 h-3.5 w-3.5 shrink-0 accent-accent"
   />;
 }
 

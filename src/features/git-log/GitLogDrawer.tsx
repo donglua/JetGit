@@ -1,7 +1,7 @@
 import { GitBranchPlus, History, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import SplitPane from "../../components/SplitPane";
-import { Badge, Button, EmptyState, IconButton, PanelHeader } from "../../components/ui";
+import { Badge, Button, EmptyState, IconButton, PanelHeader, Select } from "../../components/ui";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { computeGraphLayout, getRowLaneCount } from "../../utils/graphLayout";
@@ -34,7 +34,7 @@ export default function GitLogDrawer() {
   };
   return <section aria-label="Git history" className="flex h-full min-h-0 flex-col border-t border-line bg-panel">
     <PanelHeader title="Git Log" count={logItems.length} actions={<div className="flex items-center gap-1.5">
-      <select aria-label="Filter by branch" value={branch} onChange={(event) => { const nextBranch = event.target.value; setBranch(nextBranch); applyFilter(nextBranch, search); }} className="h-7 max-w-36 rounded-md border border-line bg-input px-2 text-xs text-secondary outline-none transition-colors duration-150 focus:border-accent"><option value="" className="bg-overlay text-primary">All Branches</option>{branches.filter((item) => !item.isRemote).map((item) => <option key={item.name} value={item.name} className="bg-overlay text-primary">{item.name}</option>)}</select>
+      <Select aria-label="Filter by branch" value={branch} onChange={(event) => { const nextBranch = event.target.value; setBranch(nextBranch); applyFilter(nextBranch, search); }} className="max-w-40"><option value="">All Branches</option>{branches.filter((item) => !item.isRemote).map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</Select>
       <form role="search" onSubmit={(event) => { event.preventDefault(); applyFilter(); }} className="flex h-7 w-52 items-center gap-1.5 rounded-md border border-line bg-input px-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20"><Search size={12} className="shrink-0 text-muted" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search commits" aria-label="Search commits" className="min-w-0 flex-1 bg-transparent text-xs text-primary outline-none placeholder:text-muted" />{search && <button type="button" aria-label="Clear commit search" onClick={() => { setSearch(""); applyFilter(branch, ""); }} className="text-muted hover:text-primary"><X size={11} /></button>}</form>
       <IconButton label="Refresh Git Log" size="sm" disabled={logLoading} onClick={() => repo && void loadLog(repo, true)}><RefreshCw size={13} className={logLoading ? "animate-spin" : ""} /></IconButton>
     </div>} />

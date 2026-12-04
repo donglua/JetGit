@@ -1,6 +1,6 @@
 import { ChevronDown, GitCommitHorizontal, LoaderCircle, Upload } from "lucide-react";
 import { useState } from "react";
-import { Button, fieldClassName, menuClassName, menuItemClassName } from "../../components/ui";
+import { Button, Checkbox, fieldClassName, menuClassName, menuItemClassName } from "../../components/ui";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 
@@ -17,7 +17,7 @@ export default function CommitComposer() {
     </div>
     <textarea id="commit-message" value={commitMessage} onChange={(event) => setCommitMessage(event.target.value)} placeholder="Describe what changed and why" className={`h-24 resize-none px-3 py-2 leading-5 select-text ${fieldClassName}`} />
     <div className="mt-2 flex h-5 items-center gap-3 text-ui">
-      <label className={`flex cursor-pointer items-center gap-2 text-secondary ${status?.isUnbornHead || specialState ? "cursor-default opacity-40" : ""}`}><input type="checkbox" checked={amend} disabled={status?.isUnbornHead || specialState} onChange={(event) => repo && void setAmend(repo, event.target.checked)} className="m-0 h-3.5 w-3.5" />Amend previous commit</label>
+      <label className={`flex cursor-pointer items-center gap-2 text-secondary ${status?.isUnbornHead || specialState ? "cursor-default opacity-40" : ""}`}><Checkbox checked={amend} disabled={status?.isUnbornHead || specialState} onChange={(event) => repo && void setAmend(repo, event.target.checked)} />Amend previous commit</label>
       <kbd className="ml-auto font-mono text-[10px] text-muted">⌘ K</kbd>
     </div>
     {historyOpen && <div role="menu" aria-label="Recent commit messages" className={`absolute bottom-full right-3 z-30 mb-2 max-h-56 w-[calc(100%-24px)] overflow-auto ${menuClassName}`}>

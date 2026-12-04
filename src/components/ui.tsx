@@ -1,5 +1,5 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
-import type { LucideIcon } from "lucide-react";
+import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from "react";
+import { Check, ChevronDown, Minus, type LucideIcon } from "lucide-react";
 
 const join = (...classes: Array<string | false | undefined>) => classes.filter(Boolean).join(" ");
 
@@ -88,3 +88,23 @@ export const fieldClassName = "w-full rounded-md border border-line-strong bg-in
 export const menuClassName = "rounded-lg border border-line-strong bg-overlay p-1.5 text-ui text-primary shadow-overlay";
 export const menuItemClassName = "flex h-8 w-full items-center rounded-md px-2.5 text-left text-primary transition-colors duration-150 hover:bg-hover";
 export const menuItemDangerClassName = "flex h-8 w-full items-center rounded-md px-2.5 text-left text-danger transition-colors duration-150 hover:bg-hover";
+
+export function Select({ className, children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return <span className={join("relative inline-flex", className)}>
+    <select {...props} className="h-7 w-full cursor-pointer appearance-none truncate rounded-md border border-line bg-input pl-2 pr-7 text-xs text-secondary outline-none transition-[border-color,box-shadow] duration-150 hover:border-line-strong focus:border-accent focus:ring-2 focus:ring-accent/20">{children}</select>
+    <ChevronDown size={12} aria-hidden="true" className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-muted" />
+  </span>;
+}
+
+export function Checkbox({ indeterminate = false, className, ...props }: InputHTMLAttributes<HTMLInputElement> & { indeterminate?: boolean }) {
+  return <span className={join("relative inline-flex h-3.5 w-3.5 shrink-0", className)}>
+    <input
+      type="checkbox"
+      ref={(input) => { if (input) input.indeterminate = indeterminate; }}
+      {...props}
+      className="peer m-0 h-3.5 w-3.5 cursor-pointer appearance-none rounded-[3px] border border-line-strong bg-input transition-colors duration-150 checked:border-accent checked:bg-accent indeterminate:border-accent indeterminate:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)] disabled:cursor-default disabled:opacity-40"
+    />
+    <Check size={10} strokeWidth={3} aria-hidden="true" className="pointer-events-none absolute left-[2px] top-[2px] hidden text-white peer-checked:block peer-indeterminate:hidden" />
+    <Minus size={10} strokeWidth={3} aria-hidden="true" className="pointer-events-none absolute left-[2px] top-[2px] hidden text-white peer-indeterminate:block" />
+  </span>;
+}
