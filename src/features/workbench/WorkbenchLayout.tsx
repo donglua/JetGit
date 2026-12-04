@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { Folder, GitCommitHorizontal, History } from "lucide-react";
+import { Archive, Folder, GitCommitHorizontal, History } from "lucide-react";
 import { useEffect } from "react";
 import { api, onRepoChanged } from "../../api/tauri";
 import DialogHost from "../../components/DialogHost";
@@ -12,13 +12,14 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import CommitPanel from "../commit-panel/CommitPanel";
 import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
+import StashPanel from "../stash/StashPanel";
 import StatusBar from "../status-bar/StatusBar";
 import TopToolbar from "../toolbar/TopToolbar";
 import EditorArea from "./EditorArea";
 
 export default function WorkbenchLayout() {
   const { activeRepo, sidebarMode, sidebarVisible, logVisible, toggleSidebar, toggleLog, openRepo, expandedDirs, loadDirectory } = useWorkspaceStore();
-  const { status, refreshStatus, refreshBranches, loadLog, commit } = useGitStore();
+  const { status, refreshStatus, refreshBranches, loadLog, refreshStashes, stashes, commit } = useGitStore();
   const saveActiveTab = useEditorStore((state) => state.saveActiveTab);
 
   useEffect(() => { if (activeRepo && !status) void openRepo(activeRepo); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -29,7 +30,7 @@ export default function WorkbenchLayout() {
     void onRepoChanged((event) => {
       if (disposed) return;
       void refreshStatus(activeRepo);
-      if (event.gitChanged) { void refreshBranches(activeRepo); void loadLog(activeRepo, true); }
+      if (event.gitChanged) { void refreshBranches(activeRepo); void loadLog(activeRepo, true); void refreshStashes(activeRepo); }
       if (event.fsChanged) void Promise.all(["", ...useWorkspaceStore.getState().expandedDirs].map((dir) => loadDirectory(dir)));
       const { tabs, dirtyContent } = useEditorStore.getState();
       const changedSet = new Set(event.paths);
@@ -47,13 +48,14 @@ export default function WorkbenchLayout() {
       }
     }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; }).catch(() => undefined);
     return () => { disposed = true; unlisten?.(); };
-  }, [activeRepo, refreshStatus, refreshBranches, loadLog, loadDirectory]);
+  }, [activeRepo, refreshStatus, refreshBranches, loadLog, refreshStashes, loadDirectory]);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey)) return;
       const key = event.key.toLowerCase();
       if (key === "1") { event.preventDefault(); toggleSidebar("project"); }
+      if (key === "2") { event.preventDefault(); toggleSidebar("stash"); }
       if (key === "0") { event.preventDefault(); toggleSidebar("commit"); }
       if (key === "9") { event.preventDefault(); toggleLog(); }
       if (key === "o") {
@@ -70,7 +72,7 @@ export default function WorkbenchLayout() {
   const workbench = logVisible
     ? <SplitPane direction="vertical" storageKey="log-drawer" initialSize={Math.max(360, window.innerHeight - 390)} minSize={280} maxSize={1600} className="h-full" first={<EditorArea />} second={<GitLogDrawer key={activeRepo ?? "none"} />} />
     : <EditorArea />;
-  const railButton = (mode: "project" | "commit", label: string, Icon: typeof Folder, badge?: number) => {
+  const railButton = (mode: "project" | "commit" | "stash", label: string, Icon: typeof Folder, badge?: number) => {
     const selected = sidebarVisible && sidebarMode === mode;
     return <IconButton label={label} selected={selected} onClick={() => toggleSidebar(mode)} className={`relative h-10 w-10 rounded-lg ${selected ? "shadow-[inset_2px_0_0_var(--accent)]" : ""}`}>
       <Icon size={18} strokeWidth={1.7} />
@@ -84,11 +86,12 @@ export default function WorkbenchLayout() {
       <nav aria-label="Workbench views" className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-line bg-chrome py-2">
         {railButton("project", "Project (⌘1)", Folder)}
         {railButton("commit", "Commit (⌘0)", GitCommitHorizontal, changes)}
+        {railButton("stash", "Stashes (⌘2)", Archive, stashes.length)}
         <div className="mt-auto"><IconButton label="Git Log (⌘9)" selected={logVisible} onClick={toggleLog} className={`h-10 w-10 rounded-lg ${logVisible ? "shadow-[inset_2px_0_0_var(--accent)]" : ""}`}><History size={18} strokeWidth={1.7} /></IconButton></div>
       </nav>
       <main className="min-w-0 flex-1">
         {activeRepo ? (sidebarVisible
-          ? <SplitPane storageKey="sidebar" initialSize={288} minSize={232} maxSize={480} className="h-full" first={sidebarMode === "project" ? <ProjectTree /> : <CommitPanel />} second={workbench} />
+          ? <SplitPane storageKey="sidebar" initialSize={288} minSize={232} maxSize={480} className="h-full" first={sidebarMode === "project" ? <ProjectTree /> : sidebarMode === "commit" ? <CommitPanel /> : <StashPanel />} second={workbench} />
           : workbench) : <EditorArea />}
       </main>
     </div>
