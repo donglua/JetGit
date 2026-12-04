@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api } from "../api/tauri";
 import { asAppError } from "../types/ipc";
+import { confirmAction } from "./dialogStore";
 import { useGitStore } from "./gitStore";
 import { useWorkspaceStore } from "./workspaceStore";
 
@@ -26,7 +27,7 @@ interface EditorState {
   openWorkingDiff: (path: string, oldPath?: string | null, preview?: boolean) => void;
   openCommitDiff: (hash: string, path: string, oldPath?: string | null) => void;
   openMerge: (path: string) => void;
-  closeTab: (id: string) => void;
+  closeTab: (id: string) => Promise<void>;
   setActiveTab: (id: string) => void;
   promoteTab: (id: string) => void;
   setDirtyContent: (id: string, content?: string) => void;
@@ -70,11 +71,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   openWorkingDiff: (path, oldPath = null, preview = true) => get().openTab({ type: "working-diff", path, oldPath }, preview),
   openCommitDiff: (commitHash, path, oldPath = null) => get().openTab({ type: "commit-diff", commitHash, path, oldPath }),
   openMerge: (path) => get().openTab({ type: "merge", path }),
-  closeTab: (id) => {
+  closeTab: async (id) => {
     const state = get();
     const tab = state.tabs.find((item) => item.id === id);
-    if (tab && state.dirtyContent[id] !== undefined && typeof window !== "undefined"
-      && !window.confirm(`Discard unsaved changes in ${tab.path}?`)) return;
+    if (tab && state.dirtyContent[id] !== undefined) {
+      const ok = await confirmAction({ title: "Discard unsaved changes?", message: `${tab.path} has unsaved changes.`, confirmLabel: "Discard", danger: true });
+      if (!ok) return;
+    }
     set((current) => {
       const index = current.tabs.findIndex((item) => item.id === id);
       const tabs = current.tabs.filter((tab) => tab.id !== id);

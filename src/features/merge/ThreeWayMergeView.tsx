@@ -9,6 +9,7 @@ import { api } from "../../api/tauri";
 import { Badge, Button } from "../../components/ui";
 import { asAppError, type MergeConflictData } from "../../types/ipc";
 import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
+import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { acceptAllNonConflictingText, assembleResolvedText, countRemainingConflicts, createMergeState, resolveConflict, type ConflictChoice, type MergeState } from "../../utils/mergeState";
 import { darculaTheme } from "../editor/darculaTheme";
@@ -107,10 +108,10 @@ export default function ThreeWayMergeView({ tab }: { tab: WorkbenchTab }) {
   const remaining = mergeState ? countRemainingConflicts(mergeState) : 0;
   const apply = async () => {
     if (!repo || !mergeState) return;
-    if (remaining > 0 && !window.confirm("Conflict markers remain. Apply your manual edits and mark resolved?")) return;
+    if (remaining > 0 && !(await confirmAction({ title: "Conflict markers remain", message: "Apply your manual edits and mark the file as resolved?", confirmLabel: "Apply Anyway" }))) return;
     setSaving(true);
     setApplyError(null);
-    try { await api.applyMergeResolution(repo, tab.path, center.current?.state.doc.toString() ?? result); setDirtyContent(tab.id); await useGitStore.getState().refreshStatus(repo); closeTab(tab.id); }
+    try { await api.applyMergeResolution(repo, tab.path, center.current?.state.doc.toString() ?? result); setDirtyContent(tab.id); await useGitStore.getState().refreshStatus(repo); void closeTab(tab.id); }
     catch (reason) { setApplyError(asAppError(reason).message); }
     finally { setSaving(false); }
   };

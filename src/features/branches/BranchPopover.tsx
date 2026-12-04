@@ -1,6 +1,7 @@
 import { GitBranch, GitMerge, Plus, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge, Button, fieldClassName, IconButton } from "../../components/ui";
+import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 
@@ -42,7 +43,7 @@ export default function BranchPopover({ onClose }: { onClose: () => void }) {
             <div className="ml-auto hidden shrink-0 items-center group-hover:flex group-focus-within:flex">
               {!branch.isCurrent && !branch.isRemote && <>
                 <IconButton label={`Merge ${branch.name}`} size="sm" onClick={(event) => { event.stopPropagation(); void run(() => mergeBranch(repo, branch.name)); }}><GitMerge size={13} /></IconButton>
-                <IconButton label={`Delete ${branch.name}`} size="sm" className="hover:text-danger" onClick={(event) => { event.stopPropagation(); if (window.confirm(`Delete branch ${branch.name}?`)) void run(() => deleteBranch(repo, branch.name)); }}><Trash2 size={13} /></IconButton>
+                <IconButton label={`Delete ${branch.name}`} size="sm" className="hover:text-danger" onClick={(event) => { event.stopPropagation(); void (async () => { if (await confirmAction({ title: `Delete branch ${branch.name}?`, confirmLabel: "Delete", danger: true })) await run(() => deleteBranch(repo, branch.name)); })(); }}><Trash2 size={13} /></IconButton>
               </>}
             </div>
           </div>

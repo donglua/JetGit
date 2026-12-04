@@ -4,6 +4,7 @@ import { api } from "../../api/tauri";
 import { Button, EmptyState, fieldClassName, IconButton, menuClassName, menuItemClassName, menuItemDangerClassName, PanelHeader } from "../../components/ui";
 import { asAppError, type DirEntry } from "../../types/ipc";
 import { useEditorStore } from "../../stores/editorStore";
+import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 
@@ -56,7 +57,7 @@ export default function ProjectTree() {
     if (!activeRepo || !menu?.entry) return;
     const entry = menu.entry; setMenu(null);
     if (kind === "rename") { setRenaming(true); setName(entry.name); setMenu({ x: 0, y: 0, entry }); return; }
-    if (kind === "delete" && !window.confirm(`Delete ${entry.relPath}?`)) return;
+    if (kind === "delete" && !(await confirmAction({ title: `Delete ${entry.name}?`, message: `${entry.relPath} will be permanently deleted.`, confirmLabel: "Delete", danger: true }))) return;
     try {
       if (kind === "delete") await api.deleteEntry(activeRepo, entry.relPath);
       if (kind === "reveal") await api.revealInFinder(activeRepo, entry.relPath);

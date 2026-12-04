@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/tauri";
+import { useDialogStore } from "../dialogStore";
 import { resetSaveQueuesForTests, useEditorStore } from "../editorStore";
 import { useWorkspaceStore } from "../workspaceStore";
 
@@ -109,18 +110,20 @@ describe("editorStore unsaved preview and close protection", () => {
     expect(useEditorStore.getState().previewTabId).not.toBe(first);
   });
 
-  it("requires confirmation before closing a dirty tab", () => {
-    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
-    vi.stubGlobal("window", { confirm });
+  it("requires confirmation before closing a dirty tab", async () => {
     useEditorStore.getState().openSource("a.txt");
     const id = useEditorStore.getState().activeTabId!;
     useEditorStore.getState().setDirtyContent(id, "draft");
 
-    useEditorStore.getState().closeTab(id);
+    const first = useEditorStore.getState().closeTab(id);
+    expect(useDialogStore.getState().pending?.title).toBe("Discard unsaved changes?");
+    useDialogStore.getState().resolve(false);
+    await first;
     expect(useEditorStore.getState().tabs).toHaveLength(1);
-    useEditorStore.getState().closeTab(id);
+
+    const second = useEditorStore.getState().closeTab(id);
+    useDialogStore.getState().resolve(true);
+    await second;
     expect(useEditorStore.getState().tabs).toHaveLength(0);
-    expect(confirm).toHaveBeenCalledTimes(2);
-    vi.unstubAllGlobals();
   });
 });

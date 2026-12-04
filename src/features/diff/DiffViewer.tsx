@@ -10,6 +10,7 @@ import { api } from "../../api/tauri";
 import { IconButton } from "../../components/ui";
 import { asAppError, type FileDiff } from "../../types/ipc";
 import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
+import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { reconcileSelectionAfterEdit } from "../../utils/diffSelection";
 import { darculaTheme } from "../editor/darculaTheme";
@@ -117,7 +118,7 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
   }, [diff, mode, tab.id, tab.path, historical, repo, load, saveActiveTab, setDirtyContent]);
 
   const rollbackFile = async () => {
-    if (!window.confirm(`Rollback all changes in ${tab.path}?`)) return;
+    if (!(await confirmAction({ title: "Rollback file?", message: `All local changes in ${tab.path} will be lost.`, confirmLabel: "Rollback", danger: true }))) return;
     try {
       await api.rollbackFile(repo, tab.path, false);
       setDirtyContent(tab.id);

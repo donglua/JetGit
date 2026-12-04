@@ -18,7 +18,7 @@ export default function TabBar() {
             tabIndex={active ? 0 : -1}
             onClick={() => setActiveTab(tab.id)}
             onDoubleClick={() => promoteTab(tab.id)}
-            onAuxClick={(event) => { if (event.button === 1) closeTab(tab.id); }}
+            onAuxClick={(event) => { if (event.button === 1) void closeTab(tab.id); }}
             onKeyDown={(event) => {
               if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setActiveTab(tab.id); }
               if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -35,7 +35,7 @@ export default function TabBar() {
             <Icon size={14} strokeWidth={1.7} className={tab.type === "merge" ? "shrink-0 text-vcs-conflict" : "shrink-0 text-vcs-modified"} />
             <span className={`truncate ${previewTabId === tab.id ? "italic" : ""}`} title={tab.path}>{tab.title}</span>
             {dirtyContent[tab.id] !== undefined && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved changes" />}
-            <button aria-label={`Close ${tab.title}`} onClick={(event) => { event.stopPropagation(); closeTab(tab.id); }} className={`ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted transition-[background-color,color,opacity] duration-150 hover:bg-active hover:text-primary focus-visible:opacity-100 ${active ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}><X size={12} /></button>
+            <button aria-label={`Close ${tab.title}`} onClick={(event) => { event.stopPropagation(); void closeTab(tab.id); }} className={`ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted transition-[background-color,color,opacity] duration-150 hover:bg-active hover:text-primary focus-visible:opacity-100 ${active ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}><X size={12} /></button>
           </div>
         );
       })}
