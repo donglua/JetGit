@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api } from "../api/tauri";
 import { asAppError, type DirEntry } from "../types/ipc";
+import { isBoolean, isRecord, readJson, writeJson } from "../utils/persist";
 import { useGitStore } from "./gitStore";
 import { activateRepo, currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
 
@@ -23,6 +24,18 @@ interface WorkspaceState {
   toggleLog: () => void;
 }
 
+const LAYOUT_KEY = "jetgit.layout";
+export function loadLayout(): { sidebarMode: SidebarMode; sidebarVisible: boolean; logVisible: boolean } {
+  const raw = readJson<Record<string, unknown>>(LAYOUT_KEY, {}, isRecord);
+  return {
+    sidebarMode: raw.sidebarMode === "commit" ? "commit" : "project",
+    sidebarVisible: isBoolean(raw.sidebarVisible) ? raw.sidebarVisible : true,
+    logVisible: isBoolean(raw.logVisible) ? raw.logVisible : false,
+  };
+}
+const saveLayout = (state: { sidebarMode: SidebarMode; sidebarVisible: boolean; logVisible: boolean }) =>
+  writeJson(LAYOUT_KEY, { sidebarMode: state.sidebarMode, sidebarVisible: state.sidebarVisible, logVisible: state.logVisible });
+
 const readRecent = () => {
   try { return JSON.parse(localStorage.getItem("jetgit.recentRepos") ?? "[]") as string[]; }
   catch { return []; }
@@ -37,9 +50,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   directoryChildren: {},
   expandedDirs: [],
   showIgnored: false,
-  sidebarMode: "project",
-  sidebarVisible: true,
-  logVisible: false,
+  ...loadLayout(),
   openRepo: async (path) => {
     const switched = get().activeRepo !== path;
     const generation = activateRepo(path);
@@ -91,10 +102,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ showIgnored, directoryChildren: {}, expandedDirs: [] });
     void get().loadDirectory("");
   },
-  setSidebarMode: (sidebarMode) => set({ sidebarMode, sidebarVisible: true }),
-  toggleSidebar: (mode) => set((state) => ({
-    sidebarMode: mode,
-    sidebarVisible: state.sidebarMode === mode ? !state.sidebarVisible : true,
-  })),
-  toggleLog: () => set((state) => ({ logVisible: !state.logVisible })),
+  setSidebarMode: (sidebarMode) => { set({ sidebarMode, sidebarVisible: true }); saveLayout(get()); },
+  toggleSidebar: (mode) => {
+    set((state) => ({ sidebarMode: mode, sidebarVisible: state.sidebarMode === mode ? !state.sidebarVisible : true }));
+    saveLayout(get());
+  },
+  toggleLog: () => { set((state) => ({ logVisible: !state.logVisible })); saveLayout(get()); },
 }));

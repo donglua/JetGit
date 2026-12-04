@@ -61,7 +61,7 @@ export default function WorkbenchLayout() {
 
   const changes = (status?.changes.length ?? 0) + (status?.untracked.length ?? 0);
   const workbench = logVisible
-    ? <SplitPane direction="vertical" initialSize={Math.max(360, window.innerHeight - 390)} minSize={280} maxSize={1600} className="h-full" first={<EditorArea />} second={<GitLogDrawer />} />
+    ? <SplitPane direction="vertical" storageKey="log-drawer" initialSize={Math.max(360, window.innerHeight - 390)} minSize={280} maxSize={1600} className="h-full" first={<EditorArea />} second={<GitLogDrawer />} />
     : <EditorArea />;
   const railButton = (mode: "project" | "commit", label: string, Icon: typeof Folder, badge?: number) => {
     const selected = sidebarVisible && sidebarMode === mode;
@@ -81,7 +81,7 @@ export default function WorkbenchLayout() {
       </nav>
       <main className="min-w-0 flex-1">
         {activeRepo ? (sidebarVisible
-          ? <SplitPane initialSize={288} minSize={232} maxSize={480} className="h-full" first={sidebarMode === "project" ? <ProjectTree /> : <CommitPanel />} second={workbench} />
+          ? <SplitPane storageKey="sidebar" initialSize={288} minSize={232} maxSize={480} className="h-full" first={sidebarMode === "project" ? <ProjectTree /> : <CommitPanel />} second={workbench} />
           : workbench) : <EditorArea />}
       </main>
     </div>
