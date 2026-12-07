@@ -3,7 +3,15 @@ import { api } from "../../api/tauri";
 import { memoryStorage } from "../../test/memoryStorage";
 import { loadRepoSession, saveRepoSession, type PersistedTab } from "../../utils/repoSessionStore";
 import { useDialogStore } from "../dialogStore";
-import { resetSaveQueuesForTests, useEditorStore } from "../editorStore";
+import {
+  flushLiveBuffer,
+  isTabDirty,
+  readDirtyBuffer,
+  registerLiveBuffer,
+  resetSaveQueuesForTests,
+  useEditorStore,
+} from "../editorStore";
+import { useStatusStore } from "../statusStore";
 import { useWorkspaceStore } from "../workspaceStore";
 
 vi.mock("../../api/tauri", () => ({
@@ -34,8 +42,9 @@ function resetStores() {
   useWorkspaceStore.setState({ activeRepo: "/repo-a" });
   useEditorStore.setState({
     tabs: [], activeTabId: null, previewTabId: null, recentFiles: [],
-    dirtyContent: {}, externalConflictMtime: {},
+    dirtyTabs: {}, dirtyContent: {}, externalConflictMtime: {},
   });
+  useStatusStore.setState({ cursor: null, lineEnding: null });
   mockedWrite.mockReset();
 }
 
@@ -357,6 +366,8 @@ describe("editorStore session persistence", () => {
   it("clears dirty buffers and external conflicts when restoring", () => {
     useEditorStore.getState().openSource("stale.txt");
     const stale = useEditorStore.getState().activeTabId!;
+    const unregisterStale = registerLiveBuffer(stale, () => "live stale");
+    useEditorStore.getState().markTabDirty(stale, true);
     useEditorStore.getState().setDirtyContent(stale, "unsaved");
     useEditorStore.getState().setExternalConflict(stale, 4242);
 
@@ -364,10 +375,13 @@ describe("editorStore session persistence", () => {
 
     const state = useEditorStore.getState();
     const restoredId = state.tabs[0].id;
+    expect(state.dirtyTabs).toEqual({});
     expect(state.dirtyContent).toEqual({});
     expect(state.externalConflictMtime).toEqual({});
+    expect(readDirtyBuffer(stale)).toBeUndefined();
     expect(state.dirtyContent[restoredId]).toBeUndefined();
     expect(state.externalConflictMtime[restoredId]).toBeUndefined();
+    unregisterStale();
   });
 
   it("clearAllTabs resets every editor slot", () => {
@@ -381,8 +395,134 @@ describe("editorStore session persistence", () => {
 
     expect(useEditorStore.getState()).toMatchObject({
       tabs: [], activeTabId: null, previewTabId: null,
-      dirtyContent: {}, externalConflictMtime: {},
+      dirtyTabs: {}, dirtyContent: {}, externalConflictMtime: {},
     });
+  });
+});
+
+describe("editorStore live buffer registry and statusStore short-circuiting", () => {
+  beforeEach(resetStores);
+
+  it("tracks live dirty buffer without mutating store on repeated markTabDirty(true)", () => {
+    useEditorStore.getState().clearAllTabs();
+    useEditorStore.getState().openTab({ repoPath: "/repo", type: "source", path: "a.ts" });
+    const tabId = useEditorStore.getState().activeTabId!;
+    let text = "v1";
+    const unregister = registerLiveBuffer(tabId, () => text);
+
+    let notifications = 0;
+    const unsub = useEditorStore.subscribe(() => { notifications += 1; });
+
+    useEditorStore.getState().markTabDirty(tabId, true);
+    text = "v2";
+    useEditorStore.getState().markTabDirty(tabId, true);
+    useEditorStore.getState().markTabDirty(tabId, true);
+
+    expect(notifications).toBe(1);
+    expect(isTabDirty(useEditorStore.getState(), tabId)).toBe(true);
+    expect(readDirtyBuffer(tabId)).toBe("v2");
+
+    flushLiveBuffer(tabId);
+    unregister();
+    expect(useEditorStore.getState().dirtyContent[tabId]).toBe("v2");
+    expect(readDirtyBuffer(tabId)).toBe("v2");
+    unsub();
+  });
+
+  it("markTabDirty(false) clears dirtyTabs and dirtyContent and short-circuits when clean", () => {
+    useEditorStore.getState().openSource("a.ts");
+    const tabId = useEditorStore.getState().activeTabId!;
+    useEditorStore.getState().markTabDirty(tabId, true);
+    useEditorStore.getState().setDirtyContent(tabId, "draft");
+
+    let notifications = 0;
+    const unsub = useEditorStore.subscribe(() => { notifications += 1; });
+
+    useEditorStore.getState().markTabDirty(tabId, false);
+    useEditorStore.getState().markTabDirty(tabId, false);
+
+    expect(notifications).toBe(1);
+    expect(isTabDirty(useEditorStore.getState(), tabId)).toBe(false);
+    expect(useEditorStore.getState().dirtyTabs[tabId]).toBeUndefined();
+    expect(useEditorStore.getState().dirtyContent[tabId]).toBeUndefined();
+    unsub();
+  });
+
+  it("setDirtyContent(id, undefined) clears both dirtyContent and dirtyTabs", () => {
+    useEditorStore.getState().openSource("a.ts");
+    const tabId = useEditorStore.getState().activeTabId!;
+    useEditorStore.getState().markTabDirty(tabId, true);
+    useEditorStore.getState().setDirtyContent(tabId, "draft");
+    expect(isTabDirty(useEditorStore.getState(), tabId)).toBe(true);
+
+    useEditorStore.getState().setDirtyContent(tabId, undefined);
+    expect(isTabDirty(useEditorStore.getState(), tabId)).toBe(false);
+    expect(useEditorStore.getState().dirtyTabs[tabId]).toBeUndefined();
+    expect(useEditorStore.getState().dirtyContent[tabId]).toBeUndefined();
+  });
+
+  it("saveActiveTab reads from live buffer and preserves mid-save edits", async () => {
+    const write = deferred<number>();
+    mockedWrite.mockReturnValue(write.promise);
+    useEditorStore.getState().openSource("a.ts");
+    const tabId = useEditorStore.getState().activeTabId!;
+    let text = "v1";
+    const unregister = registerLiveBuffer(tabId, () => text);
+    useEditorStore.getState().markTabDirty(tabId, true);
+
+    const saving = useEditorStore.getState().saveActiveTab();
+    expect(mockedWrite).toHaveBeenCalledWith("/repo-a", "a.ts", "v1");
+
+    // Edit typed mid-save must keep the tab dirty when the older write resolves.
+    text = "v2";
+    write.resolve(200);
+    expect(await saving).toBe(true);
+    expect(isTabDirty(useEditorStore.getState(), tabId)).toBe(true);
+    expect(readDirtyBuffer(tabId)).toBe("v2");
+
+    // Saving again without mid-save edits clears dirty state.
+    mockedWrite.mockResolvedValueOnce(201);
+    expect(await useEditorStore.getState().saveActiveTab()).toBe(true);
+    expect(mockedWrite).toHaveBeenLastCalledWith("/repo-a", "a.ts", "v2");
+    expect(isTabDirty(useEditorStore.getState(), tabId)).toBe(false);
+    expect(readDirtyBuffer(tabId)).toBeUndefined();
+    unregister();
+  });
+
+  it("protects dirtyTabs preview tabs, requires close confirmation, and cleans up liveBuffers", async () => {
+    useEditorStore.getState().openSource("a.ts", true);
+    const previewId = useEditorStore.getState().activeTabId!;
+    const unregister = registerLiveBuffer(previewId, () => "live draft");
+    useEditorStore.getState().markTabDirty(previewId, true);
+
+    useEditorStore.getState().openSource("b.ts", true);
+    expect(useEditorStore.getState().tabs.some((tab) => tab.id === previewId)).toBe(true);
+    expect(useEditorStore.getState().previewTabId).not.toBe(previewId);
+
+    const closing = useEditorStore.getState().closeTab(previewId);
+    expect(useDialogStore.getState().pending?.title).toBe("Discard unsaved changes?");
+    useDialogStore.getState().resolve(true);
+    await closing;
+
+    expect(isTabDirty(useEditorStore.getState(), previewId)).toBe(false);
+    expect(readDirtyBuffer(previewId)).toBeUndefined();
+    unregister();
+  });
+
+  it("short-circuits useStatusStore.setCursor and setLineEnding when values are identical", () => {
+    let calls = 0;
+    const unsub = useStatusStore.subscribe(() => { calls += 1; });
+    useStatusStore.getState().setCursor({ line: 3, column: 5, selected: 0 });
+    useStatusStore.getState().setCursor({ line: 3, column: 5, selected: 0 });
+    expect(calls).toBe(1);
+
+    useStatusStore.getState().setLineEnding("lf");
+    useStatusStore.getState().setLineEnding("lf");
+    expect(calls).toBe(2);
+
+    useStatusStore.getState().setLineEnding("crlf");
+    expect(calls).toBe(3);
+    unsub();
   });
 });
 

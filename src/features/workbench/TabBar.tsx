@@ -3,7 +3,7 @@ import { useEffect, useRef } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import FileIcon from "../../components/FileIcon";
 import { useContextMenu } from "../../components/useContextMenu";
-import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
+import { isTabDirty, useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { notify } from "../../stores/notificationStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
@@ -11,7 +11,7 @@ import { idsToClose, type CloseMode } from "../../utils/tabOps";
 import { openPathHistory } from "../../utils/openHistory";
 
 export default function TabBar() {
-  const { tabs, activeTabId, previewTabId, dirtyContent, setActiveTab, closeTab, closeTabs, promoteTab, moveTab } = useEditorStore();
+  const { tabs, activeTabId, previewTabId, dirtyTabs, dirtyContent, setActiveTab, closeTab, closeTabs, promoteTab, moveTab } = useEditorStore();
   const isGitRepo = useGitStore((state) => state.status?.isGitRepo ?? false);
   const revealInProject = useWorkspaceStore((state) => state.revealInProject);
   const listRef = useRef<HTMLDivElement>(null);
@@ -85,7 +85,7 @@ export default function TabBar() {
           >
             {tab.type === "source" ? <FileIcon name={tab.title} /> : <Icon size={14} strokeWidth={1.7} className={iconClass} />}
             <span className={`truncate ${previewTabId === tab.id ? "italic" : ""}`} title={tab.path}>{tab.title}</span>
-            {dirtyContent[tab.id] !== undefined && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved changes" />}
+            {isTabDirty({ dirtyTabs, dirtyContent }, tab.id) && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved changes" />}
             <button aria-label={`Close ${tab.title}`} onClick={(event) => { event.stopPropagation(); void closeTab(tab.id); }} className={`ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted transition-[background-color,color,opacity] duration-150 hover:bg-active hover:text-primary focus-visible:opacity-100 ${active ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}><X size={12} /></button>
           </div>
         );

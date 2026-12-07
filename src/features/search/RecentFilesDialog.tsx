@@ -2,7 +2,7 @@ import { Clock, FileDiff, GitCompareArrows, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import FileIcon from "../../components/FileIcon";
 import { fieldClassName, IconButton } from "../../components/ui";
-import { useEditorStore } from "../../stores/editorStore";
+import { isTabDirty, useEditorStore } from "../../stores/editorStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { formatShortcut } from "../../utils/platform";
 import {
@@ -29,6 +29,7 @@ function RecentFilesBody({ repo, onClose }: { repo: string; onClose: () => void 
   const recentFiles = useEditorStore((state) => state.recentFiles);
   const tabs = useEditorStore((state) => state.tabs);
   const activeTabId = useEditorStore((state) => state.activeTabId);
+  const dirtyTabs = useEditorStore((state) => state.dirtyTabs);
   const dirtyContent = useEditorStore((state) => state.dirtyContent);
   const openRecentFile = useEditorStore((state) => state.openRecentFile);
   const removeRecentFile = useEditorStore((state) => state.removeRecentFile);
@@ -132,7 +133,7 @@ function RecentFilesBody({ repo, onClose }: { repo: string; onClose: () => void 
           {matches.map((entry, index) => {
             const selected = index === active;
             const isOpen = openTabIds.has(entry.id);
-            const isDirty = dirtyContent[entry.id] !== undefined;
+            const isDirty = isTabDirty({ dirtyTabs, dirtyContent }, entry.id);
             const { badge, location } = recentEntryMeta(entry);
             const DiffIcon = entry.type === "compare" ? GitCompareArrows : FileDiff;
             const diffIconClass = entry.type === "compare" ? "shrink-0 text-accent-text" : "shrink-0 text-vcs-modified";

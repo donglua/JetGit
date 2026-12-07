@@ -30,11 +30,12 @@ export interface WorkbenchTab {
   mtimeMs?: number;
   revealLine?: { line: number; token: number };
 }
-interface EditorState {
+export interface EditorState {
   tabs: WorkbenchTab[];
   activeTabId: string | null;
   previewTabId: string | null;
   recentFiles: RecentFileEntry[];
+  dirtyTabs: Record<string, true>;
   dirtyContent: Record<string, string>;
   externalConflictMtime: Record<string, number>;
   openTab: (tab: Omit<WorkbenchTab, "id" | "title" | "repoPath"> & { id?: string; title?: string; repoPath?: string }, preview?: boolean) => void;
@@ -53,6 +54,7 @@ interface EditorState {
   moveTab: (fromId: string, toId: string) => void;
   setActiveTab: (id: string) => void;
   promoteTab: (id: string) => void;
+  markTabDirty: (id: string, dirty: boolean) => void;
   setDirtyContent: (id: string, content?: string) => void;
   setExternalConflict: (id: string, mtime?: number) => void;
   saveActiveTab: () => Promise<boolean>;
@@ -75,6 +77,55 @@ const tabId = (tab: { type: WorkbenchTabType; repoPath: string; path: string; co
   return `${tab.type}:${tab.repoPath}:${tab.commitHash ?? tab.stashRef ?? ""}:${tab.path}`;
 };
 const saveQueues = new Map<string, Promise<unknown>>();
+const liveBuffers = new Map<string, () => string>();
+
+/**
+ * Registers a getter that returns the live editor text for `tabId` on demand,
+ * avoiding `doc.toString()` serialization on every keystroke.
+ */
+export function registerLiveBuffer(tabId: string, getter: () => string): () => void {
+  liveBuffers.set(tabId, getter);
+  return () => {
+    if (liveBuffers.get(tabId) === getter) liveBuffers.delete(tabId);
+  };
+}
+
+/**
+ * Returns whether `tabId` has unsaved changes in either the live flag map or
+ * the flushed `dirtyContent` fallback.
+ */
+export function isTabDirty(
+  state: Pick<EditorState, "dirtyTabs" | "dirtyContent">,
+  tabId: string,
+): boolean {
+  return Boolean(state.dirtyTabs[tabId]) || state.dirtyContent[tabId] !== undefined;
+}
+
+/**
+ * Reads the latest dirty content for `tabId`, preferring the live buffer
+ * getter when registered and falling back to `dirtyContent`.
+ */
+export function readDirtyBuffer(tabId: string): string | undefined {
+  const state = useEditorStore.getState();
+  if (!isTabDirty(state, tabId)) return undefined;
+  const live = liveBuffers.get(tabId);
+  return live ? live() : state.dirtyContent[tabId];
+}
+
+/**
+ * Materializes a live dirty buffer into `dirtyContent` before an editor view
+ * unmounts or switches tabs.
+ */
+export function flushLiveBuffer(tabId: string): void {
+  const state = useEditorStore.getState();
+  if (!state.dirtyTabs[tabId]) return;
+  const live = liveBuffers.get(tabId);
+  if (!live) return;
+  const content = live();
+  useEditorStore.setState((prev) => ({
+    dirtyContent: { ...prev.dirtyContent, [tabId]: content },
+  }));
+}
 
 function omitKeys<V>(record: Record<string, V>, removed: Set<string>): Record<string, V> {
   return Object.fromEntries(Object.entries(record).filter(([key]) => !removed.has(key)));
@@ -96,7 +147,7 @@ export function persistedTabsOf(tabs: WorkbenchTab[], repoPath: string): Persist
 }
 
 export const useEditorStore = create<EditorState>((set, get) => ({
-  tabs: [], activeTabId: null, previewTabId: null, recentFiles: [], dirtyContent: {}, externalConflictMtime: {},
+  tabs: [], activeTabId: null, previewTabId: null, recentFiles: [], dirtyTabs: {}, dirtyContent: {}, externalConflictMtime: {},
   openTab: (input, preview = false) => {
     const repoPath = input.repoPath ?? useWorkspaceStore.getState().activeRepo ?? "";
     const id = input.id ?? tabId({ ...input, repoPath });
@@ -115,13 +166,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (preview && state.previewTabId) {
         const previewId = state.previewTabId;
         // A dirty preview becomes a regular tab instead of losing its buffer.
-        if (state.dirtyContent[previewId] !== undefined) {
+        if (isTabDirty(state, previewId)) {
           return { tabs: [...state.tabs, tab], activeTabId: id, previewTabId: id, recentFiles };
         }
+        liveBuffers.delete(previewId);
+        const removedPreview = new Set([previewId]);
         return {
           tabs: state.tabs.map((item) => item.id === previewId ? tab : item), activeTabId: id, previewTabId: id,
           recentFiles,
-          dirtyContent: Object.fromEntries(Object.entries(state.dirtyContent).filter(([key]) => key !== previewId)),
+          dirtyTabs: omitKeys(state.dirtyTabs, removedPreview),
+          dirtyContent: omitKeys(state.dirtyContent, removedPreview),
         };
       }
       return { tabs: [...state.tabs, tab], activeTabId: id, previewTabId: preview ? id : state.previewTabId, recentFiles };
@@ -151,7 +205,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const state = get();
     const targets = state.tabs.filter((tab) => ids.includes(tab.id));
     if (!targets.length) return;
-    const dirty = targets.filter((tab) => state.dirtyContent[tab.id] !== undefined);
+    const dirty = targets.filter((tab) => isTabDirty(state, tab.id));
     if (dirty.length) {
       const ok = await confirmAction({
         title: "Discard unsaved changes?",
@@ -161,6 +215,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (!ok) return;
     }
     const removed = new Set(targets.map((tab) => tab.id));
+    for (const id of removed) liveBuffers.delete(id);
     set((current) => {
       const activeIndex = current.tabs.findIndex((tab) => tab.id === current.activeTabId);
       const tabs = current.tabs.filter((tab) => !removed.has(tab.id));
@@ -178,6 +233,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         // neighbor that becomes active is promoted to the front.
         recentFiles: nextActiveTab ? recordRecentFile(current.recentFiles, nextActiveTab) : current.recentFiles,
         previewTabId: current.previewTabId && removed.has(current.previewTabId) ? null : current.previewTabId,
+        dirtyTabs: omitKeys(current.dirtyTabs, removed),
         dirtyContent: omitKeys(current.dirtyContent, removed),
         externalConflictMtime: omitKeys(current.externalConflictMtime, removed),
       };
@@ -219,34 +275,63 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((state) => ({ previewTabId: state.previewTabId === id ? null : state.previewTabId }));
     useWorkspaceStore.getState().scheduleSaveSession();
   },
-  setDirtyContent: (id, content) => set((state) => ({
-    dirtyContent: content === undefined
-      ? Object.fromEntries(Object.entries(state.dirtyContent).filter(([key]) => key !== id))
-      : { ...state.dirtyContent, [id]: content },
-  })),
+  markTabDirty: (id, dirty) => set((state) => {
+    const currentlyDirty = Boolean(state.dirtyTabs[id]);
+    if (dirty) {
+      return currentlyDirty ? state : { dirtyTabs: { ...state.dirtyTabs, [id]: true } };
+    }
+    if (!currentlyDirty && state.dirtyContent[id] === undefined) return state;
+    const nextFlags = { ...state.dirtyTabs };
+    delete nextFlags[id];
+    const nextContent = { ...state.dirtyContent };
+    delete nextContent[id];
+    return { dirtyTabs: nextFlags, dirtyContent: nextContent };
+  }),
+  setDirtyContent: (id, content) => set((state) => {
+    if (content === undefined) {
+      if (state.dirtyContent[id] === undefined && !state.dirtyTabs[id]) return state;
+      const nextContent = { ...state.dirtyContent };
+      delete nextContent[id];
+      const nextFlags = { ...state.dirtyTabs };
+      delete nextFlags[id];
+      return { dirtyContent: nextContent, dirtyTabs: nextFlags };
+    }
+    return { dirtyContent: { ...state.dirtyContent, [id]: content } };
+  }),
   setExternalConflict: (id, mtime) => set((state) => ({
     externalConflictMtime: mtime === undefined
       ? Object.fromEntries(Object.entries(state.externalConflictMtime).filter(([key]) => key !== id))
       : { ...state.externalConflictMtime, [id]: mtime },
   })),
   saveActiveTab: async () => {
-    const { activeTabId, dirtyContent } = get();
-    const tab = get().tabs.find((item) => item.id === activeTabId);
-    if (!tab || !(tab.id in dirtyContent) || tab.type === "commit-diff" || tab.type === "stash-diff" || tab.type === "merge" || tab.type === "compare" || tab.type === "range-diff") return true;
+    const state = get();
+    const tab = state.tabs.find((item) => item.id === state.activeTabId);
+    if (!tab || !isTabDirty(state, tab.id) || tab.type === "commit-diff" || tab.type === "stash-diff" || tab.type === "merge" || tab.type === "compare" || tab.type === "range-diff") return true;
 
     const previous = saveQueues.get(tab.id);
     const runSave = async (): Promise<boolean> => {
-      const content = get().dirtyContent[tab.id];
+      const content = readDirtyBuffer(tab.id);
       if (content === undefined) return true;
       try {
         const mtimeMs = await api.writeTextFile(tab.repoPath, tab.path, content);
-        set((state) => ({
-          tabs: state.tabs.map((item) => item.id === tab.id ? { ...item, mtimeMs } : item),
-          dirtyContent: state.dirtyContent[tab.id] === content
-            ? Object.fromEntries(Object.entries(state.dirtyContent).filter(([key]) => key !== tab.id))
-            : state.dirtyContent,
-          externalConflictMtime: Object.fromEntries(Object.entries(state.externalConflictMtime).filter(([key]) => key !== tab.id)),
-        }));
+        const unchanged = readDirtyBuffer(tab.id) === content;
+        set((current) => {
+          const nextTabs = current.tabs.map((item) => item.id === tab.id ? { ...item, mtimeMs } : item);
+          const nextConflict = Object.fromEntries(Object.entries(current.externalConflictMtime).filter(([key]) => key !== tab.id));
+          if (!unchanged) {
+            return { tabs: nextTabs, externalConflictMtime: nextConflict };
+          }
+          const nextFlags = { ...current.dirtyTabs };
+          delete nextFlags[tab.id];
+          const nextContent = { ...current.dirtyContent };
+          delete nextContent[tab.id];
+          return {
+            tabs: nextTabs,
+            dirtyTabs: nextFlags,
+            dirtyContent: nextContent,
+            externalConflictMtime: nextConflict,
+          };
+        });
         void useGitStore.getState().refreshStatus(tab.repoPath);
         return true;
       } catch (error) {
@@ -316,14 +401,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       recentFiles = recordRecentFile(recentFiles, activeTab, MAX_RECENT_FILES);
     }
 
+    liveBuffers.clear();
     set({
       tabs,
       activeTabId: restoredActive,
       previewTabId: previewTabId && seen.has(previewTabId) ? previewTabId : null,
       recentFiles,
+      dirtyTabs: {},
       dirtyContent: {},
       externalConflictMtime: {},
     });
   },
-  clearAllTabs: () => set({ tabs: [], activeTabId: null, previewTabId: null, recentFiles: [], dirtyContent: {}, externalConflictMtime: {} }),
+  clearAllTabs: () => {
+    liveBuffers.clear();
+    set({ tabs: [], activeTabId: null, previewTabId: null, recentFiles: [], dirtyTabs: {}, dirtyContent: {}, externalConflictMtime: {} });
+  },
 }));

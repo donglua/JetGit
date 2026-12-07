@@ -8,7 +8,7 @@ import {
   type PersistedTab, type RepoSessionSnapshot,
 } from "../utils/repoSessionStore";
 import { confirmAction } from "./dialogStore";
-import { useEditorStore, type WorkbenchTab } from "./editorStore";
+import { isTabDirty, useEditorStore, type WorkbenchTab } from "./editorStore";
 import { useGitStore } from "./gitStore";
 import { activateRepo, currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
 
@@ -138,8 +138,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (previous === path) return true;
 
     if (previous && !options.force) {
-      const { tabs, dirtyContent } = useEditorStore.getState();
-      const dirty = tabs.filter((tab) => tab.repoPath === previous && dirtyContent[tab.id] !== undefined);
+      const editorState = useEditorStore.getState();
+      const dirty = editorState.tabs.filter((tab) => tab.repoPath === previous && isTabDirty(editorState, tab.id));
       if (dirty.length) {
         const ok = await confirmAction({
           title: "Discard unsaved changes?",

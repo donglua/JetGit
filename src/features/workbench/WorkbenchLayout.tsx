@@ -10,7 +10,7 @@ import NotificationHost from "../../components/NotificationHost";
 import SplitPane from "../../components/SplitPane";
 import { IconButton } from "../../components/ui";
 import { confirmAction } from "../../stores/dialogStore";
-import { useEditorStore } from "../../stores/editorStore";
+import { isTabDirty, useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
@@ -62,8 +62,8 @@ export default function WorkbenchLayout() {
   // whether the window closes or an application quit continues.
   const answerWindowClose = async (reason: "window" | "quit") => {
     if (exitPromptOpenRef.current) return;
-    const { tabs, dirtyContent } = useEditorStore.getState();
-    const dirtyPaths = tabs.filter((tab) => dirtyContent[tab.id] !== undefined).map((tab) => tab.path);
+    const editorState = useEditorStore.getState();
+    const dirtyPaths = editorState.tabs.filter((tab) => isTabDirty(editorState, tab.id)).map((tab) => tab.path);
     const { busyAction } = useGitStore.getState();
     const confirmation = resolveExitConfirmation({ dirtyPaths, busyAction, scope: reason === "quit" ? "quit" : "window" });
     if (!confirmation) {
@@ -130,15 +130,15 @@ export default function WorkbenchLayout() {
         }
       }
       if (event.fsChanged) void Promise.all(["", ...useWorkspaceStore.getState().expandedDirs].map((dir) => loadDirectory(dir)));
-      const { tabs, dirtyContent } = useEditorStore.getState();
+      const editorState = useEditorStore.getState();
       const changedSet = new Set(event.paths);
-      for (const tab of tabs) {
+      for (const tab of editorState.tabs) {
         if (tab.repoPath !== activeRepo) continue;
         if (tab.type !== "source" && tab.type !== "working-diff") continue;
         const matchesPath = changedSet.size === 0 || changedSet.has(tab.path) || (tab.oldPath != null && changedSet.has(tab.oldPath));
         const relevant = tab.type === "source" ? (event.fsChanged && matchesPath) : (event.gitChanged || (event.fsChanged && matchesPath));
         if (!relevant) continue;
-        if (dirtyContent[tab.id] !== undefined) {
+        if (isTabDirty(editorState, tab.id)) {
           if (tab.type === "source") void api.readTextFile(tab.repoPath, tab.path).then((file) => useEditorStore.getState().setExternalConflict(tab.id, file.mtimeMs)).catch(() => undefined);
         } else {
           useEditorStore.setState((state) => ({ tabs: state.tabs.map((item) => item.id === tab.id ? { ...item, mtimeMs: Date.now() } : item) }));
