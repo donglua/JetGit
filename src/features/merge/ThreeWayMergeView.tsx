@@ -1,36 +1,45 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching } from "@codemirror/language";
 import { searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState } from "@codemirror/state";
-import { Decoration, EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
+import { Compartment, EditorState, StateField } from "@codemirror/state";
+import { Decoration, EditorView, highlightActiveLine, keymap, lineNumbers, type DecorationSet } from "@codemirror/view";
 import { Check, Columns3, GitMerge, LoaderCircle } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
 import { Badge, Button } from "../../components/ui";
 import { asAppError, type MergeConflictData } from "../../types/ipc";
-import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
+import { flushLiveBuffer, readDirtyBuffer, registerLiveBuffer, useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
 import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { acceptAllNonConflictingText, assembleResolvedText, countRemainingConflicts, createMergeState, resolveConflict, type ConflictChoice, type MergeState } from "../../utils/mergeState";
 import { createEditorTheme, useResolvedTheme } from "../editor/darculaTheme";
 import { loadLanguageExtension } from "../editor/languages";
 
-function conflictDecorations(ranges: [number, number][]) {
-  return EditorView.decorations.of((view) => {
-    const decorations = [];
-    for (const [start, end] of ranges) {
-      if (end < start) continue;
-      for (let line = Math.max(1, start); line <= end && line <= view.state.doc.lines; line += 1) {
-        decorations.push(Decoration.line({ class: "cm-merge-conflict-line" }).range(view.state.doc.line(line).from));
-      }
+function buildConflictDecorations(doc: EditorState["doc"], ranges: [number, number][]): DecorationSet {
+  const decorations = [];
+  for (const [start, end] of ranges) {
+    if (end < start) continue;
+    for (let line = Math.max(1, start); line <= end && line <= doc.lines; line += 1) {
+      decorations.push(Decoration.line({ class: "cm-merge-conflict-line" }).range(doc.line(line).from));
     }
-    return Decoration.set(decorations, true);
+  }
+  return Decoration.set(decorations, true);
+}
+
+function conflictDecorations(ranges: [number, number][]) {
+  return StateField.define<DecorationSet>({
+    create(state) {
+      return buildConflictDecorations(state.doc, ranges);
+    },
+    update(value, tr) {
+      return tr.docChanged ? value.map(tr.changes) : value;
+    },
+    provide: (field) => EditorView.decorations.from(field),
   });
 }
 
 export default function ThreeWayMergeView({ tab }: { tab: WorkbenchTab }) {
   const repo = tab.repoPath;
-  const { closeTab, setDirtyContent } = useEditorStore();
   const [data, setData] = useState<MergeConflictData | null>(null);
   const [mergeState, setMergeState] = useState<MergeState | null>(null);
   const [result, setResult] = useState("");
@@ -55,40 +64,89 @@ export default function ThreeWayMergeView({ tab }: { tab: WorkbenchTab }) {
     const request = ++loadRequest.current;
     void api.getMergeConflict(repo, tab.path).then((conflict) => {
       if (request !== loadRequest.current) return;
-      const existingDraft = useEditorStore.getState().dirtyContent[tab.id];
+      const existingDraft = readDirtyBuffer(tab.id);
       const initialResult = existingDraft ?? acceptAllNonConflictingText(conflict);
       setData(conflict); setMergeState(createMergeState(conflict)); setResult(initialResult); setManualEdited(existingDraft !== undefined); setError(null); setApplyError(null);
     }).catch((reason) => {
       if (request === loadRequest.current) setError(asAppError(reason).message);
     });
-    return () => { loadRequest.current += 1; left.current?.destroy(); center.current?.destroy(); right.current?.destroy(); };
-  }, [repo, tab.path]);
+    return () => { loadRequest.current += 1; };
+  }, [repo, tab.path, tab.id]);
 
   useEffect(() => {
     if (!data || !mergeState || !leftHost.current || !centerHost.current || !rightHost.current) return;
     let disposed = false;
+    let scrollRaf: number | null = null;
     const scrollCleanups: (() => void)[] = [];
+    let unregisterLiveBuffer: (() => void) | undefined;
     void loadLanguageExtension(tab.path).then((language) => {
-      if (disposed) return;
+      if (disposed || !leftHost.current || !centerHost.current || !rightHost.current) return;
       const conflicts = data.regions.flatMap((region) => "conflict" in region ? [region.conflict] : []);
       const common = [lineNumbers(), highlightActiveLine(), history(), bracketMatching(), themeCompartment.current.of(createEditorTheme(resolvedThemeRef.current === "dark")), language, EditorView.lineWrapping, keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap])];
-      left.current = new EditorView({ parent: leftHost.current!, state: EditorState.create({ doc: data.ours, extensions: [common, EditorState.readOnly.of(true), conflictDecorations(conflicts.map((item) => [item.oursStartLine + 1, item.oursEndLine]))] }) });
-      right.current = new EditorView({ parent: rightHost.current!, state: EditorState.create({ doc: data.theirs, extensions: [common, EditorState.readOnly.of(true), conflictDecorations(conflicts.map((item) => [item.theirsStartLine + 1, item.theirsEndLine]))] }) });
-      center.current = new EditorView({ parent: centerHost.current!, state: EditorState.create({ doc: result, extensions: [common, EditorView.updateListener.of((update) => { if (update.docChanged) { const nextText = update.state.doc.toString(); setResult(nextText); if (!programmatic.current) { setManualEdited(true); setDirtyContent(tab.id, nextText); } } })] }) });
-      const views = [left.current, center.current, right.current];
-      let syncing = false;
+      const leftView = new EditorView({ parent: leftHost.current, state: EditorState.create({ doc: data.ours, extensions: [common, EditorState.readOnly.of(true), conflictDecorations(conflicts.map((item) => [item.oursStartLine + 1, item.oursEndLine]))] }) });
+      const rightView = new EditorView({ parent: rightHost.current, state: EditorState.create({ doc: data.theirs, extensions: [common, EditorState.readOnly.of(true), conflictDecorations(conflicts.map((item) => [item.theirsStartLine + 1, item.theirsEndLine]))] }) });
+      const centerView = new EditorView({
+        parent: centerHost.current,
+        state: EditorState.create({
+          doc: result,
+          extensions: [
+            common,
+            EditorView.updateListener.of((update) => {
+              if (update.docChanged && !programmatic.current) {
+                setManualEdited((prev) => (prev ? prev : true));
+                useEditorStore.getState().markTabDirty(tab.id, true);
+              }
+            }),
+          ],
+        }),
+      });
+      left.current = leftView;
+      right.current = rightView;
+      center.current = centerView;
+      unregisterLiveBuffer = registerLiveBuffer(tab.id, () => centerView.state.doc.toString());
+
+      const views = [leftView, centerView, rightView];
+      let pendingSource: EditorView | null = null;
+      const ignoredTargets = new WeakSet<EditorView>();
       views.forEach((source) => {
         const handler = () => {
-          if (syncing) return; syncing = true;
-          const ratio = source.scrollDOM.scrollTop / Math.max(1, source.scrollDOM.scrollHeight - source.scrollDOM.clientHeight);
-          views.filter((target) => target !== source).forEach((target) => { target.scrollDOM.scrollTop = ratio * (target.scrollDOM.scrollHeight - target.scrollDOM.clientHeight); });
-          syncing = false;
+          if (ignoredTargets.delete(source)) return;
+          pendingSource = source;
+          if (scrollRaf !== null) return;
+          scrollRaf = requestAnimationFrame(() => {
+            scrollRaf = null;
+            const active = pendingSource;
+            pendingSource = null;
+            if (!active || disposed) return;
+            const ratio = active.scrollDOM.scrollTop / Math.max(1, active.scrollDOM.scrollHeight - active.scrollDOM.clientHeight);
+            for (const target of views) {
+              if (target === active) continue;
+              const prevTop = target.scrollDOM.scrollTop;
+              const nextTop = ratio * (target.scrollDOM.scrollHeight - target.scrollDOM.clientHeight);
+              if (Math.abs(prevTop - nextTop) < 0.5) continue;
+              target.scrollDOM.scrollTop = nextTop;
+              if (target.scrollDOM.scrollTop !== prevTop) {
+                ignoredTargets.add(target);
+              }
+            }
+          });
         };
-        source.scrollDOM.addEventListener("scroll", handler);
+        source.scrollDOM.addEventListener("scroll", handler, { passive: true });
         scrollCleanups.push(() => source.scrollDOM.removeEventListener("scroll", handler));
       });
     });
-    return () => { disposed = true; scrollCleanups.forEach((cleanup) => cleanup()); left.current?.destroy(); center.current?.destroy(); right.current?.destroy(); left.current = null; center.current = null; right.current = null; };
+    return () => {
+      disposed = true;
+      if (scrollRaf !== null) {
+        cancelAnimationFrame(scrollRaf);
+        scrollRaf = null;
+      }
+      scrollCleanups.forEach((cleanup) => cleanup());
+      flushLiveBuffer(tab.id);
+      unregisterLiveBuffer?.();
+      left.current?.destroy(); center.current?.destroy(); right.current?.destroy();
+      left.current = null; center.current = null; right.current = null;
+    };
   }, [data, mergeState === null]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -103,7 +161,13 @@ export default function ThreeWayMergeView({ tab }: { tab: WorkbenchTab }) {
     center.current?.dispatch({ changes: { from: 0, to: center.current.state.doc.length, insert: text } });
     programmatic.current = false;
     setResult(text); setManualEdited(false);
-    setDirtyContent(tab.id, markDirty ? text : undefined);
+    const store = useEditorStore.getState();
+    if (markDirty) {
+      store.markTabDirty(tab.id, true);
+      store.setDirtyContent(tab.id, text);
+    } else {
+      store.markTabDirty(tab.id, false);
+    }
   };
   const choose = (id: number, choice: ConflictChoice) => {
     if (!mergeState) return;
@@ -122,7 +186,12 @@ export default function ThreeWayMergeView({ tab }: { tab: WorkbenchTab }) {
     if (remaining > 0 && !(await confirmAction({ title: "Conflict markers remain", message: "Apply your manual edits and mark the file as resolved?", confirmLabel: "Apply Anyway" }))) return;
     setSaving(true);
     setApplyError(null);
-    try { await api.applyMergeResolution(repo, tab.path, center.current?.state.doc.toString() ?? result); setDirtyContent(tab.id); await useGitStore.getState().refreshStatus(repo); void closeTab(tab.id); }
+    try {
+      await api.applyMergeResolution(repo, tab.path, center.current?.state.doc.toString() ?? readDirtyBuffer(tab.id) ?? result);
+      useEditorStore.getState().markTabDirty(tab.id, false);
+      await useGitStore.getState().refreshStatus(repo);
+      void useEditorStore.getState().closeTab(tab.id);
+    }
     catch (reason) { setApplyError(asAppError(reason).message); }
     finally { setSaving(false); }
   };
