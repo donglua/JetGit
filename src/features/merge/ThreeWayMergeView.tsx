@@ -38,7 +38,7 @@ function conflictDecorations(ranges: [number, number][]) {
   });
 }
 
-export default function ThreeWayMergeView({ tab }: { tab: WorkbenchTab }) {
+export default function ThreeWayMergeView({ tab, isActive = true }: { tab: WorkbenchTab; isActive?: boolean }) {
   const repo = tab.repoPath;
   const [data, setData] = useState<MergeConflictData | null>(null);
   const [mergeState, setMergeState] = useState<MergeState | null>(null);
@@ -155,6 +155,13 @@ export default function ThreeWayMergeView({ tab }: { tab: WorkbenchTab }) {
     center.current?.dispatch({ effects: effect });
     right.current?.dispatch({ effects: effect });
   }, [resolvedTheme]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    left.current?.requestMeasure();
+    center.current?.requestMeasure();
+    right.current?.requestMeasure();
+  }, [isActive]);
 
   const replaceCenter = (text: string, markDirty = true) => {
     programmatic.current = true;

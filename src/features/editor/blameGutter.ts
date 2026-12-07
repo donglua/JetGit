@@ -15,6 +15,7 @@ export class BlameMarker extends GutterMarker {
     return (
       other instanceof BlameMarker &&
       this.meta.line.hash === other.meta.line.hash &&
+      this.meta.line.isUncommitted === other.meta.line.isUncommitted &&
       this.meta.ageBucket === other.meta.ageBucket &&
       this.meta.isGroupStart === other.meta.isGroupStart &&
       this.meta.label === other.meta.label &&

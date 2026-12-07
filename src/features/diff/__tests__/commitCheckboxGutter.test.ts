@@ -155,7 +155,7 @@ describe("BlameMarker.eq", () => {
     tooltip: "abc1234 · Alice",
   };
 
-  it("returns true when hash, ageBucket, isGroupStart, label, and tooltip match", () => {
+  it("returns true when hash, isUncommitted, ageBucket, isGroupStart, label, and tooltip match", () => {
     const a = new BlameMarker(baseMeta, () => {});
     const b = new BlameMarker({ ...baseMeta, line: { ...baseMeta.line, lineNumber: 2 } }, () => {});
     expect(a.eq(b)).toBe(true);
@@ -165,6 +165,9 @@ describe("BlameMarker.eq", () => {
     const a = new BlameMarker(baseMeta, () => {});
     expect(
       a.eq(new BlameMarker({ ...baseMeta, line: { ...baseMeta.line, hash: "def5678" } }, () => {})),
+    ).toBe(false);
+    expect(
+      a.eq(new BlameMarker({ ...baseMeta, line: { ...baseMeta.line, isUncommitted: true } }, () => {})),
     ).toBe(false);
     expect(a.eq(new BlameMarker({ ...baseMeta, ageBucket: 4 }, () => {}))).toBe(false);
     expect(a.eq(new BlameMarker({ ...baseMeta, isGroupStart: false }, () => {}))).toBe(false);

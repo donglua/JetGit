@@ -76,6 +76,7 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
   const mountedThemeRef = useRef<"light" | "dark" | null>(null);
   const policyRef = useRef<LargeFilePolicy>({ lightweight: false, disableSyntax: false, reason: null });
   const languageRef = useRef<{ path: string; ext: Extension } | null>(null);
+  const languageAttachedRef = useRef(false);
   const suppressDirtyRef = useRef(false);
   const liveBufferCleanupRef = useRef<(() => void) | null>(null);
   const isActiveRef = useRef(isActive);
@@ -128,6 +129,7 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
     merge.current = null;
     mountedViewRef.current = null;
     mountedThemeRef.current = null;
+    languageAttachedRef.current = false;
   }, []);
 
   useEffect(() => {
@@ -214,11 +216,15 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
       if (lightweightChanged) {
         sharedPolicyEffects.push(largeFileCompartment.current.reconfigure(largeFileDiffExtensions(nextPolicy.lightweight)));
       }
-      if (disableSyntaxChanged) {
-        if (nextPolicy.disableSyntax) {
+      if (nextPolicy.disableSyntax) {
+        if (languageAttachedRef.current) {
           sharedPolicyEffects.push(languageCompartment.current.reconfigure([]));
-        } else if (languageRef.current?.path === tab.path) {
+          languageAttachedRef.current = false;
+        }
+      } else if (!languageAttachedRef.current) {
+        if (languageRef.current?.path === tab.path) {
           sharedPolicyEffects.push(languageCompartment.current.reconfigure(languageRef.current.ext));
+          languageAttachedRef.current = true;
         } else {
           void loadLanguageExtension(tab.path).then((language) => {
             if (cancelled) return;
@@ -228,8 +234,10 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
             if (merge.current) {
               merge.current.a.dispatch({ effects: effect });
               merge.current.b.dispatch({ effects: effect });
-            } else {
-              editor.current?.dispatch({ effects: effect });
+              languageAttachedRef.current = true;
+            } else if (editor.current) {
+              editor.current.dispatch({ effects: effect });
+              languageAttachedRef.current = true;
             }
           });
         }
@@ -365,6 +373,7 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
       }
       mountedViewRef.current = signature;
       mountedThemeRef.current = initialTheme;
+      languageAttachedRef.current = !initialPolicy.disableSyntax;
       if (!readOnly) {
         const unregister = registerLiveBuffer(tab.id, () => editor.current?.state.doc.toString() ?? "");
         liveBufferCleanupRef.current = () => {

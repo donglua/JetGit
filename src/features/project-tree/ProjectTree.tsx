@@ -14,12 +14,15 @@ import { buildVcsIndex, vcsTextClass, type VcsIndex } from "../../utils/vcsStatu
 import { openPathHistory } from "../../utils/openHistory";
 
 function TreeEntry({ entry, depth, vcs, onContext }: { entry: DirEntry; depth: number; vcs: VcsIndex; onContext: (event: MouseEvent, entry: DirEntry | null) => void }) {
-  const { activeRepo, directoryChildren, expandedDirs, toggleDirectory } = useWorkspaceStore();
-  const { openSource, promoteTab, activeTabId } = useEditorStore();
-  const expanded = expandedDirs.includes(entry.relPath);
+  const activeRepo = useWorkspaceStore((state) => state.activeRepo);
+  const expanded = useWorkspaceStore((state) => entry.isDir && state.expandedDirs.includes(entry.relPath));
+  const children = useWorkspaceStore((state) => (entry.isDir && expanded ? state.directoryChildren[entry.relPath] : undefined));
   const sourceId = `source:${activeRepo ?? ""}::${entry.relPath}`;
-  const selected = !entry.isDir && activeTabId === sourceId;
-  const open = () => entry.isDir ? void toggleDirectory(entry.relPath) : openSource(entry.relPath, true);
+  const selected = useEditorStore((state) => !entry.isDir && state.activeTabId === sourceId);
+  const open = () =>
+    entry.isDir
+      ? void useWorkspaceStore.getState().toggleDirectory(entry.relPath)
+      : useEditorStore.getState().openSource(entry.relPath, true);
   return <>
     <div
       role="treeitem"
@@ -28,7 +31,7 @@ function TreeEntry({ entry, depth, vcs, onContext }: { entry: DirEntry; depth: n
       tabIndex={0}
       onClick={open}
       onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } }}
-      onDoubleClick={() => !entry.isDir && promoteTab(sourceId)}
+      onDoubleClick={() => !entry.isDir && useEditorStore.getState().promoteTab(sourceId)}
       onContextMenu={(event) => onContext(event, entry)}
       className={`group flex h-7 cursor-pointer items-center gap-1.5 pr-2 text-ui transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected text-primary shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : entry.isIgnored ? "text-disabled" : "text-primary"}`}
       style={{ paddingLeft: 10 + depth * 14 }}
@@ -40,12 +43,14 @@ function TreeEntry({ entry, depth, vcs, onContext }: { entry: DirEntry; depth: n
       <span className={`truncate ${entry.isIgnored ? "text-disabled" : vcsTextClass(entry.isDir ? vcs.dirs.get(entry.relPath) : vcs.files.get(entry.relPath))}`}>{entry.name}</span>
       <button aria-label={`Actions for ${entry.name}`} onClick={(event) => { event.stopPropagation(); onContext(event, entry); }} className="ml-auto hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-active hover:text-primary group-hover:flex focus-visible:flex"><MoreHorizontal size={13} /></button>
     </div>
-    {entry.isDir && expanded && <div role="group">{(directoryChildren[entry.relPath] ?? []).map((child) => <TreeEntry key={child.relPath} entry={child} depth={depth + 1} vcs={vcs} onContext={onContext} />)}</div>}
+    {entry.isDir && expanded && <div role="group">{(children ?? []).map((child) => <TreeEntry key={child.relPath} entry={child} depth={depth + 1} vcs={vcs} onContext={onContext} />)}</div>}
   </>;
 }
 
 export default function ProjectTree() {
-  const { activeRepo, directoryChildren, expandedDirs, loadDirectory, showIgnored, setShowIgnored } = useWorkspaceStore();
+  const activeRepo = useWorkspaceStore((state) => state.activeRepo);
+  const rootEntries = useWorkspaceStore((state) => state.directoryChildren[""]);
+  const showIgnored = useWorkspaceStore((state) => state.showIgnored);
   const status = useGitStore((state) => state.status);
   const vcs = useMemo(() => buildVcsIndex(status), [status]);
   const { menu, openAt, close } = useContextMenu<DirEntry | null>();
@@ -53,7 +58,10 @@ export default function ProjectTree() {
   const [creating, setCreating] = useState<"file" | "folder" | null>(null);
   const [name, setName] = useState("");
   const [renaming, setRenaming] = useState(false);
-  const refresh = async () => { await Promise.all(["", ...expandedDirs].map((dir) => loadDirectory(dir))); };
+  const refresh = async () => {
+    const { expandedDirs, loadDirectory } = useWorkspaceStore.getState();
+    await Promise.all(["", ...expandedDirs].map((dir) => loadDirectory(dir)));
+  };
   const create = async () => {
     if (!activeRepo || !name.trim() || !creating) return;
     const parent = target?.isDir ? target.relPath : target ? target.relPath.split("/").slice(0, -1).join("/") : "";
@@ -82,11 +90,11 @@ export default function ProjectTree() {
     <PanelHeader title="Project" actions={<>
       <IconButton label="New file" size="sm" onClick={() => { setTarget(null); setCreating("file"); }}><FilePlus size={14} /></IconButton>
       <IconButton label="New folder" size="sm" onClick={() => { setTarget(null); setCreating("folder"); }}><FolderPlus size={14} /></IconButton>
-      <IconButton label={showIgnored ? "Hide ignored files" : "Show ignored files"} selected={showIgnored} size="sm" onClick={() => setShowIgnored(!showIgnored)}>{showIgnored ? <Eye size={14} /> : <EyeOff size={14} />}</IconButton>
+      <IconButton label={showIgnored ? "Hide ignored files" : "Show ignored files"} selected={showIgnored} size="sm" onClick={() => useWorkspaceStore.getState().setShowIgnored(!showIgnored)}>{showIgnored ? <Eye size={14} /> : <EyeOff size={14} />}</IconButton>
     </>} />
     <div role="tree" aria-label="Project files" className="min-h-0 flex-1 overflow-auto py-1.5" onContextMenu={(event) => openAt(event, null)}>
-      {(directoryChildren[""] ?? []).map((entry) => <TreeEntry key={entry.relPath} entry={entry} depth={0} vcs={vcs} onContext={openAt} />)}
-      {activeRepo && !directoryChildren[""]?.length && <EmptyState compact icon={FolderOpen} title="Empty directory" description="Create a file or folder to start building your project." />}
+      {(rootEntries ?? []).map((entry) => <TreeEntry key={entry.relPath} entry={entry} depth={0} vcs={vcs} onContext={openAt} />)}
+      {activeRepo && !rootEntries?.length && <EmptyState compact icon={FolderOpen} title="Empty directory" description="Create a file or folder to start building your project." />}
     </div>
     {menu && <ContextMenu x={menu.x} y={menu.y} onClose={close} label="Project actions" items={[
       { id: "new-file", label: "New File…", icon: FilePlus, onSelect: () => { setTarget(menu.payload); setCreating("file"); } },

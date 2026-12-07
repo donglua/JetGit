@@ -51,8 +51,10 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
   const pendingReloadRef = useRef(false);
   const fileRef = useRef<TextFileContent | null>(null);
   const languageRef = useRef<{ path: string; ext: Extension } | null>(null);
+  const languageAttachedRef = useRef(false);
   const lastRevealTokenRef = useRef<number | undefined>(undefined);
   const blameAppliedRef = useRef(false);
+  const blameKeyRef = useRef<{ repo: string; path: string; mtimeMs: number | undefined; viewVersion: number } | null>(null);
   const resolvedTheme = useResolvedTheme();
   const resolvedThemeRef = useRef(resolvedTheme);
   resolvedThemeRef.current = resolvedTheme;
@@ -109,16 +111,22 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
         if (nextPolicy.lightweight !== prevPolicy.lightweight) {
           effects.push(largeFileCompartment.current.reconfigure(largeFileExtensions(nextPolicy.lightweight)));
         }
-        if (nextPolicy.disableSyntax !== prevPolicy.disableSyntax) {
-          if (nextPolicy.disableSyntax) {
+        if (nextPolicy.disableSyntax) {
+          if (languageAttachedRef.current) {
             effects.push(languageCompartment.current.reconfigure([]));
-          } else if (languageRef.current?.path === tab.path) {
+            languageAttachedRef.current = false;
+          }
+        } else if (!languageAttachedRef.current) {
+          if (languageRef.current?.path === tab.path) {
             effects.push(languageCompartment.current.reconfigure(languageRef.current.ext));
+            languageAttachedRef.current = true;
           } else {
             void loadLanguageExtension(tab.path).then((language) => {
+              if (request !== loadRequest.current) return;
               languageRef.current = { path: tab.path, ext: language };
               if (view.current && !policyRef.current.disableSyntax) {
                 view.current.dispatch({ effects: languageCompartment.current.reconfigure(language) });
+                languageAttachedRef.current = true;
               }
             });
           }
@@ -226,6 +234,7 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
         }),
       });
       mountedThemeRef.current = initialTheme;
+      languageAttachedRef.current = !initialPolicy.disableSyntax;
       unregisterLiveBuffer = registerLiveBuffer(tab.id, () => view.current?.state.doc.toString() ?? "");
       if (isActiveRef.current) syncStatus();
       setViewVersion((version) => version + 1);
@@ -237,6 +246,9 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
       view.current?.destroy();
       view.current = null;
       mountedThemeRef.current = null;
+      languageAttachedRef.current = false;
+      blameAppliedRef.current = false;
+      blameKeyRef.current = null;
       if (isActiveRef.current) {
         useStatusStore.getState().setCursor(null);
         useStatusStore.getState().setLineEnding(null);
@@ -258,6 +270,9 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
   useEffect(() => {
     const current = view.current;
     if (!blameOn || !current || !hasFile) {
+      blameRequest.current += 1;
+      setBlameLoading(false);
+      blameKeyRef.current = null;
       if (blameAppliedRef.current && current) {
         current.dispatch({ effects: blameCompartment.current.reconfigure([]) });
         blameAppliedRef.current = false;
@@ -265,6 +280,17 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
       return;
     }
     if (!isActive) return;
+    const lastKey = blameKeyRef.current;
+    if (
+      blameAppliedRef.current &&
+      lastKey &&
+      lastKey.repo === repo &&
+      lastKey.path === tab.path &&
+      lastKey.mtimeMs === tab.mtimeMs &&
+      lastKey.viewVersion === viewVersion
+    ) {
+      return;
+    }
     const request = ++blameRequest.current;
     setBlameLoading(true);
     const jumpToCommit = (hash: string) => {
@@ -275,9 +301,12 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
       if (request !== blameRequest.current) return;
       const meta = buildBlameMeta(lines);
       blameAppliedRef.current = true;
+      blameKeyRef.current = { repo, path: tab.path, mtimeMs: tab.mtimeMs, viewVersion };
       view.current?.dispatch({ effects: blameCompartment.current.reconfigure(blameGutter(meta, jumpToCommit)) });
     }).catch((reason) => {
       if (request !== blameRequest.current) return;
+      blameAppliedRef.current = false;
+      blameKeyRef.current = null;
       useGitStore.setState({ errorToast: asAppError(reason) });
       setBlameOn(false);
     }).finally(() => {

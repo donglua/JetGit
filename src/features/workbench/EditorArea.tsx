@@ -3,6 +3,7 @@ import { Code2, FolderOpen } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Button, EmptyState } from "../../components/ui";
 import { flushLiveBuffer, useEditorStore } from "../../stores/editorStore";
+import { useStatusStore } from "../../stores/statusStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { MAX_KEPT_ALIVE_TABS, reconcileKeptAliveTabs } from "../../utils/tabKeepAlive";
 import DiffViewer from "../diff/DiffViewer";
@@ -38,7 +39,15 @@ export default function EditorArea() {
   const keptSet = useMemo(() => new Set(kept), [kept]);
   // Render in `tabs` order so promoting an already-kept tab never reorders DOM nodes.
   const keptTabs = useMemo(() => tabs.filter((item) => keptSet.has(item.id)), [tabs, keptSet]);
+  const activeTab = useMemo(() => tabs.find((item) => item.id === activeTabId), [tabs, activeTabId]);
   const hasActiveTab = Boolean(activeTabId && keptSet.has(activeTabId));
+
+  useEffect(() => {
+    if (!activeTab || activeTab.type !== "source") {
+      useStatusStore.getState().setCursor(null);
+      useStatusStore.getState().setLineEnding(null);
+    }
+  }, [activeTab?.id, activeTab?.type]);
 
   const choose = async () => {
     const path = await open({ directory: true });
@@ -63,7 +72,7 @@ export default function EditorArea() {
             )}
             {tab.type === "merge" && (
               <Suspense fallback={null}>
-                <ThreeWayMergeView tab={tab} />
+                <ThreeWayMergeView tab={tab} isActive={isActive} />
               </Suspense>
             )}
           </div>

@@ -16,29 +16,43 @@ export default defineConfig({
           groups: [
             {
               name: "react-vendor",
-              test: (id) =>
-                id.includes("node_modules") &&
-                (id.includes("/react/") || id.includes("/react-dom/") || id.includes("/scheduler/")),
+              test: (id) => {
+                const normalized = id.replace(/\\/g, "/");
+                return (
+                  normalized.includes("node_modules") &&
+                  (normalized.includes("/react/") || normalized.includes("/react-dom/") || normalized.includes("/scheduler/"))
+                );
+              },
               priority: 20,
             },
             {
               name: "codemirror-merge",
-              test: (id) => id.includes("node_modules") && id.includes("/@codemirror/merge/"),
+              test: (id) => {
+                const normalized = id.replace(/\\/g, "/");
+                return normalized.includes("node_modules") && normalized.includes("/@codemirror/merge/");
+              },
               priority: 20,
               includeDependenciesRecursively: false,
             },
             {
               name: "codemirror-core",
               tags: ["$initial"],
-              test: (id) =>
-                id.includes("node_modules") &&
-                !id.includes("/@codemirror/merge/") &&
-                (id.includes("/@codemirror/") || id.includes("/@lezer/")),
+              test: (id) => {
+                const normalized = id.replace(/\\/g, "/");
+                return (
+                  normalized.includes("node_modules") &&
+                  !normalized.includes("/@codemirror/merge/") &&
+                  (normalized.includes("/@codemirror/") || normalized.includes("/@lezer/"))
+                );
+              },
               priority: 10,
             },
             {
               name: "icons",
-              test: (id) => id.includes("node_modules") && id.includes("/lucide-react/"),
+              test: (id) => {
+                const normalized = id.replace(/\\/g, "/");
+                return normalized.includes("node_modules") && normalized.includes("/lucide-react/");
+              },
               priority: 10,
             },
           ],
