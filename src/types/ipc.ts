@@ -188,6 +188,8 @@ export interface CommitDetail {
   timestamp: number;
   fullMessage: string;
   files: CommitFileChange[];
+  totalFiles?: number;
+  filesTruncated?: boolean;
 }
 
 export type MergeRegion =

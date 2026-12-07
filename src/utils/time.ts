@@ -1,13 +1,14 @@
 const pad = (value: number) => String(value).padStart(2, "0");
+const formatDateParts = (date: Date) =>
+  `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 
 export function formatDate(timestampSec: number): string {
-  const date = new Date(timestampSec * 1000);
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return formatDateParts(new Date(timestampSec * 1000));
 }
 
 export function formatDateTime(timestampSec: number): string {
   const date = new Date(timestampSec * 1000);
-  return `${formatDate(timestampSec)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return `${formatDateParts(date)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 export function formatRelativeTime(timestampSec: number, nowMs: number = Date.now()): string {

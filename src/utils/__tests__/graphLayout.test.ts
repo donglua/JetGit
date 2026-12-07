@@ -1,4 +1,4 @@
-import { computeGraphLayout, getRowLaneCount } from "../graphLayout";
+import { appendGraphLayout, computeGraphLayout, createEmptyGraphLayout, getRowLaneCount } from "../graphLayout";
 import type { CommitLogItem } from "../../types/ipc";
 
 const commit = (hash: string, parents: string[]): CommitLogItem => ({
@@ -39,5 +39,37 @@ describe("graphLayout", () => {
     expect(rows[3].lane).toBe(0);
     expect(rows[3].passingLanes).toEqual([]);
     expect(rows.map(getRowLaneCount)).toEqual([2, 2, 2, 1, 1]);
+  });
+
+  it("appendGraphLayout matches full computeGraphLayout and preserves prior row object identity", () => {
+    const sampleCommits: CommitLogItem[] = [
+      commit("tip", ["a", "b"]),
+      commit("a", ["c", "d"]),
+      commit("b", ["c"]),
+      commit("c", ["r"]),
+      commit("d", ["r"]),
+      commit("r", ["base"]),
+      commit("base", []),
+    ];
+
+    const full = computeGraphLayout(sampleCommits);
+    const empty = createEmptyGraphLayout();
+    expect(empty).toEqual({ lanes: [], rows: [], maxLaneCount: 1, lastHash: null });
+
+    const page1 = appendGraphLayout(empty, sampleCommits.slice(0, 2));
+    const page2 = appendGraphLayout(page1, sampleCommits.slice(2, 5));
+    const page3 = appendGraphLayout(page2, sampleCommits.slice(5));
+
+    expect(page3.rows).toEqual(full);
+    expect(page3.rows[0]).toBe(page1.rows[0]);
+    expect(page3.rows[1]).toBe(page1.rows[1]);
+    expect(page3.rows[2]).toBe(page2.rows[2]);
+    expect(page3.rows[3]).toBe(page2.rows[3]);
+    expect(page3.rows[4]).toBe(page2.rows[4]);
+    expect(page3.lastHash).toBe("base");
+    expect(page3.maxLaneCount).toBe(Math.max(...full.map(getRowLaneCount)));
+
+    const unchanged = appendGraphLayout(page3, []);
+    expect(unchanged).toBe(page3);
   });
 });

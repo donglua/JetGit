@@ -14,7 +14,7 @@ const CommitGraphSvg = memo(function CommitGraphSvg({
   laneCount?: number;
   laneStep?: number;
 }) {
-  const activeLanes = laneCount ?? getRowLaneCount(row);
+  const activeLanes = laneCount ?? row.laneCount ?? getRowLaneCount(row);
   const compact = laneStep <= 9;
   const padX = compact ? 8 : 10;
   const radius = compact ? 3 : 3.5;

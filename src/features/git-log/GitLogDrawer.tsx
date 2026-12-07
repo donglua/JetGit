@@ -11,7 +11,7 @@ import { notify } from "../../stores/notificationStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import type { CommitLogItem, ResetMode } from "../../types/ipc";
 import { validateBranchName } from "../../utils/branchGroups";
-import { computeGraphLayout, getRowLaneCount, type GraphRow } from "../../utils/graphLayout";
+import { appendGraphLayout, createEmptyGraphLayout, type GraphLayoutState, type GraphRow } from "../../utils/graphLayout";
 import { formatDateTime, formatRelativeTime } from "../../utils/time";
 import { computeChunkedRange, scrollTopToReveal, shouldLoadMore, type ChunkRange } from "../../utils/virtualList";
 import CommitDetailPane from "./CommitDetailPane";
@@ -69,7 +69,7 @@ const CommitLogChunk = memo(function CommitLogChunk({
             onContextMenu={(event) => onOpenMenu(event, commit, index)}
             className={`flex cursor-pointer items-center border-b border-line/50 pr-3 text-ui leading-snug hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
           >
-            <CommitGraphSvg row={rows[index]} laneStep={laneStep} />
+            <CommitGraphSvg row={rows[index]} laneCount={rows[index].laneCount} laneStep={laneStep} />
             <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 pr-2">
               <span className="min-w-0 truncate text-primary" title={commit.subject}>{commit.subject}</span>
               {commit.refs.length > 0 && (
@@ -322,16 +322,26 @@ export default function GitLogDrawer() {
   const [search, setSearch] = useState(logSearch);
   const [branch, setBranch] = useState(logBranch ?? "");
   const { menu, openAt, close } = useContextMenu<CommitLogItem>();
-  const rows = useMemo(() => computeGraphLayout(logItems), [logItems]);
-  const maxLaneCount = useMemo(() => {
-    let max = 1;
-    for (const row of rows) {
-      const count = getRowLaneCount(row);
-      if (count > max) max = count;
-    }
-    return max;
-  }, [rows]);
-  const laneStep = maxLaneCount > 12 ? 9 : 11;
+  const graphCacheRef = useRef<{ items: CommitLogItem[]; state: GraphLayoutState }>({
+    items: [],
+    state: createEmptyGraphLayout(),
+  });
+  const graphState = useMemo(() => {
+    const prev = graphCacheRef.current;
+    if (logItems === prev.items) return prev.state;
+    const prevLen = prev.items.length;
+    const nextState =
+      prevLen > 0 &&
+      logItems.length >= prevLen &&
+      logItems[0] === prev.items[0] &&
+      logItems[prevLen - 1] === prev.items[prevLen - 1]
+        ? appendGraphLayout(prev.state, logItems.slice(prevLen))
+        : appendGraphLayout(createEmptyGraphLayout(), logItems);
+    graphCacheRef.current = { items: logItems, state: nextState };
+    return nextState;
+  }, [logItems]);
+  const rows = graphState.rows;
+  const laneStep = graphState.maxLaneCount > 12 ? 9 : 11;
   const expectedQueryKey = repo ? buildLogQueryKey(repo, logBranch, logSearch, logPath) : null;
 
   useEffect(() => {

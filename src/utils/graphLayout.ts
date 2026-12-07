@@ -9,34 +9,69 @@ export interface GraphRow {
   convergingLanes: number[];
   passingLanes: number[];
   edges: GraphEdge[];
+  laneCount: number;
+}
+
+export interface GraphLayoutState {
+  lanes: (string | null)[];
+  rows: GraphRow[];
+  maxLaneCount: number;
+  lastHash: string | null;
 }
 
 /** Returns the minimum number of lanes needed to render a single graph row. */
 export function getRowLaneCount(row: GraphRow): number {
-  return Math.max(
-    1,
-    row.lane + 1,
-    ...row.passingLanes.map((lane) => lane + 1),
-    ...row.convergingLanes.map((lane) => lane + 1),
-    ...row.edges.flatMap((edge) => [edge.fromLane + 1, edge.toLane + 1]),
-  );
+  let max = Math.max(1, row.lane + 1);
+  for (let i = 0; i < row.passingLanes.length; i += 1) {
+    const count = row.passingLanes[i]! + 1;
+    if (count > max) max = count;
+  }
+  for (let i = 0; i < row.convergingLanes.length; i += 1) {
+    const count = row.convergingLanes[i]! + 1;
+    if (count > max) max = count;
+  }
+  for (let i = 0; i < row.edges.length; i += 1) {
+    const edge = row.edges[i]!;
+    if (edge.fromLane + 1 > max) max = edge.fromLane + 1;
+    if (edge.toLane + 1 > max) max = edge.toLane + 1;
+  }
+  return max;
 }
 
-export function computeGraphLayout(commits: CommitLogItem[]): GraphRow[] {
-  const lanes: (string | null)[] = [];
-  const rows: GraphRow[] = [];
-  for (const commit of commits) {
-    const matching = lanes.reduce<number[]>((indices, hash, index) => {
-      if (hash === commit.hash) indices.push(index);
-      return indices;
-    }, []);
+/** Creates an empty incremental graph layout state. */
+export function createEmptyGraphLayout(): GraphLayoutState {
+  return { lanes: [], rows: [], maxLaneCount: 1, lastHash: null };
+}
+
+/** Appends new commits to an existing graph layout without mutating or recreating prior rows. */
+export function appendGraphLayout(
+  prev: GraphLayoutState,
+  newCommits: CommitLogItem[],
+): GraphLayoutState {
+  if (newCommits.length === 0) return prev;
+
+  const lanes = prev.lanes.slice();
+  const rows = prev.rows.slice();
+  let maxLaneCount = prev.maxLaneCount;
+  let lastHash = prev.lastHash;
+
+  for (const commit of newCommits) {
+    const matching: number[] = [];
+    for (let i = 0; i < lanes.length; i += 1) {
+      if (lanes[i] === commit.hash) matching.push(i);
+    }
     const hasIncoming = matching.length > 0;
     const convergingLanes = matching.slice(1);
     let lane = matching[0] ?? lanes.indexOf(null);
     if (lane < 0) lane = lanes.length;
     if (!hasIncoming && lane === lanes.length) lanes.push(null);
     for (const duplicate of convergingLanes) lanes[duplicate] = null;
-    const passingLanes = lanes.flatMap((hash, index) => hash && index !== lane ? [index] : []);
+
+    const passingLanes: number[] = [];
+    for (let i = 0; i < lanes.length; i += 1) {
+      if (lanes[i] && i !== lane) passingLanes.push(i);
+    }
+
     const edges: GraphEdge[] = [];
     commit.parents.forEach((parent, parentIndex) => {
       let target = lanes.indexOf(parent);
@@ -58,7 +93,26 @@ export function computeGraphLayout(commits: CommitLogItem[]): GraphRow[] {
       }
     });
     if (commit.parents.length === 0) lanes[lane] = null;
-    rows.push({ hash: commit.hash, lane, colorIndex: lane, hasIncoming, convergingLanes, passingLanes, edges });
+
+    const row: GraphRow = {
+      hash: commit.hash,
+      lane,
+      colorIndex: lane,
+      hasIncoming,
+      convergingLanes,
+      passingLanes,
+      edges,
+      laneCount: 1,
+    };
+    row.laneCount = getRowLaneCount(row);
+    if (row.laneCount > maxLaneCount) maxLaneCount = row.laneCount;
+    rows.push(row);
+    lastHash = commit.hash;
   }
-  return rows;
+
+  return { lanes, rows, maxLaneCount, lastHash };
+}
+
+export function computeGraphLayout(commits: CommitLogItem[]): GraphRow[] {
+  return appendGraphLayout(createEmptyGraphLayout(), commits).rows;
 }
