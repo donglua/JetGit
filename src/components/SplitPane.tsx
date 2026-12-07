@@ -7,12 +7,25 @@ interface SplitPaneProps {
   minSize?: number;
   maxSize?: number;
   storageKey?: string;
+  collapseFirst?: boolean;
+  collapseSecond?: boolean;
   first: ReactNode;
   second: ReactNode;
   className?: string;
 }
 
-export default function SplitPane({ direction = "horizontal", initialSize = 300, minSize = 180, maxSize = 600, storageKey, first, second, className = "" }: SplitPaneProps) {
+export default function SplitPane({
+  direction = "horizontal",
+  initialSize = 300,
+  minSize = 180,
+  maxSize = 600,
+  storageKey,
+  collapseFirst = false,
+  collapseSecond = false,
+  first,
+  second,
+  className = "",
+}: SplitPaneProps) {
   const storageId = storageKey ? `jetgit.split.${storageKey}` : null;
   const clamp = (value: number) => Math.max(minSize, Math.min(maxSize, value));
   const [size, setSize] = useState(() => clamp(storageId ? readJson(storageId, initialSize, isNumber) : initialSize));
@@ -27,15 +40,34 @@ export default function SplitPane({ direction = "horizontal", initialSize = 300,
     event.preventDefault();
     dragCleanup.current?.();
     const start = horizontal ? event.clientX : event.clientY;
-    const original = size;
+    const original = sizeRef.current;
     const target = event.currentTarget;
     target.setPointerCapture(event.pointerId);
+    let rafId: number | null = null;
+    let pendingSize: number | null = null;
     const move = (moveEvent: PointerEvent) => {
       const current = horizontal ? moveEvent.clientX : moveEvent.clientY;
       const available = horizontal ? container.current?.clientWidth ?? 1000 : container.current?.clientHeight ?? 800;
-      setSize(Math.max(minSize, Math.min(maxSize, available - 80, original + current - start)));
+      pendingSize = Math.max(minSize, Math.min(maxSize, available - 80, original + current - start));
+      if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          if (pendingSize !== null) {
+            setSize(pendingSize);
+          }
+        });
+      }
     };
     const stop = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (pendingSize !== null) {
+        sizeRef.current = pendingSize;
+        setSize(pendingSize);
+        pendingSize = null;
+      }
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
@@ -48,11 +80,14 @@ export default function SplitPane({ direction = "horizontal", initialSize = 300,
     window.addEventListener("pointerup", stop, { once: true });
     window.addEventListener("pointercancel", stop, { once: true });
   };
+  const separatorHidden = collapseFirst || collapseSecond;
   return (
     <div ref={container} className={`flex min-h-0 min-w-0 ${horizontal ? "flex-row" : "flex-col"} ${className}`}>
       <div
-        className={`min-h-0 min-w-0 overflow-hidden ${horizontal ? "h-full" : "w-full"}`}
-        style={{
+        className={collapseFirst
+          ? "hidden"
+          : `min-h-0 min-w-0 overflow-hidden ${horizontal ? "h-full" : "w-full"} ${collapseSecond ? "flex-1" : ""}`}
+        style={collapseFirst || collapseSecond ? undefined : {
           [horizontal ? "width" : "height"]: size,
           [horizontal ? "maxWidth" : "maxHeight"]: "calc(100% - 80px)",
           flexShrink: 0,
@@ -60,12 +95,13 @@ export default function SplitPane({ direction = "horizontal", initialSize = 300,
       >{first}</div>
       <div
         role="separator"
+        aria-hidden={separatorHidden || undefined}
         aria-label={horizontal ? "Resize sidebar" : "Resize Git Log"}
         aria-orientation={horizontal ? "vertical" : "horizontal"}
         aria-valuemin={minSize}
         aria-valuemax={maxSize}
         aria-valuenow={Math.round(size)}
-        tabIndex={0}
+        tabIndex={separatorHidden ? -1 : 0}
         title="Drag to resize, double-click to reset"
         onPointerDown={startDrag}
         onDoubleClick={() => { setSize(clamp(initialSize)); requestAnimationFrame(persist); }}
@@ -79,9 +115,11 @@ export default function SplitPane({ direction = "horizontal", initialSize = 300,
           setSize((current) => event.key === "Home" ? minSize : event.key === "End" ? upper : Math.max(minSize, Math.min(upper, current + (increasing ? 1 : -1) * (event.shiftKey ? 32 : 8))));
           requestAnimationFrame(persist);
         }}
-        className={`${horizontal ? "w-px cursor-col-resize after:inset-y-0 after:-inset-x-1" : "h-px cursor-row-resize after:inset-x-0 after:-inset-y-1"} relative z-20 shrink-0 bg-line transition-colors duration-150 after:absolute after:content-[''] hover:bg-accent focus-visible:bg-accent`}
+        className={separatorHidden
+          ? "hidden"
+          : `${horizontal ? "w-px cursor-col-resize after:inset-y-0 after:-inset-x-1" : "h-px cursor-row-resize after:inset-x-0 after:-inset-y-1"} relative z-20 shrink-0 bg-line transition-colors duration-150 after:absolute after:content-[''] hover:bg-accent focus-visible:bg-accent`}
       />
-      <div className={`min-h-0 min-w-0 flex-1 overflow-hidden ${horizontal ? "h-full" : "w-full"}`}>{second}</div>
+      <div className={collapseSecond ? "hidden" : `min-h-0 min-w-0 flex-1 overflow-hidden ${horizontal ? "h-full" : "w-full"}`}>{second}</div>
     </div>
   );
 }

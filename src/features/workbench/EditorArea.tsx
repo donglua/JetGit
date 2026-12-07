@@ -1,29 +1,75 @@
-import { Code2, FolderOpen } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { Code2, FolderOpen } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Button, EmptyState } from "../../components/ui";
-import { useEditorStore } from "../../stores/editorStore";
+import { flushLiveBuffer, useEditorStore } from "../../stores/editorStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-import BranchCompareView from "../compare/BranchCompareView";
+import { MAX_KEPT_ALIVE_TABS, reconcileKeptAliveTabs } from "../../utils/tabKeepAlive";
 import DiffViewer from "../diff/DiffViewer";
 import SourceEditor from "../editor/SourceEditor";
-import ThreeWayMergeView from "../merge/ThreeWayMergeView";
 import TabBar from "./TabBar";
+
+const BranchCompareView = lazy(() => import("../compare/BranchCompareView"));
+const ThreeWayMergeView = lazy(() => import("../merge/ThreeWayMergeView"));
 
 export default function EditorArea() {
   const tabs = useEditorStore((state) => state.tabs);
   const activeTabId = useEditorStore((state) => state.activeTabId);
   const activeRepo = useWorkspaceStore((state) => state.activeRepo);
-  const openRepo = useWorkspaceStore((state) => state.openRepo);
-  const tab = tabs.find((item) => item.id === activeTabId);
-  const choose = async () => { const path = await open({ directory: true }); if (typeof path === "string") await openRepo(path); };
+  const [keptIds, setKeptIds] = useState<string[]>(() =>
+    activeTabId && tabs.some((item) => item.id === activeTabId) ? [activeTabId] : [],
+  );
+
+  const openIds = useMemo(() => tabs.map((item) => item.id), [tabs]);
+  const { kept, evicted } = useMemo(
+    () => reconcileKeptAliveTabs(keptIds, openIds, activeTabId, MAX_KEPT_ALIVE_TABS),
+    [keptIds, openIds, activeTabId],
+  );
+
+  useEffect(() => {
+    for (const id of evicted) {
+      flushLiveBuffer(id);
+    }
+    if (kept.length !== keptIds.length || kept.some((id, index) => id !== keptIds[index])) {
+      setKeptIds(kept);
+    }
+  }, [kept, evicted, keptIds]);
+
+  const keptSet = useMemo(() => new Set(kept), [kept]);
+  // Render in `tabs` order so promoting an already-kept tab never reorders DOM nodes.
+  const keptTabs = useMemo(() => tabs.filter((item) => keptSet.has(item.id)), [tabs, keptSet]);
+  const hasActiveTab = Boolean(activeTabId && keptSet.has(activeTabId));
+
+  const choose = async () => {
+    const path = await open({ directory: true });
+    if (typeof path === "string") await useWorkspaceStore.getState().openRepo(path);
+  };
+
   return <div className="flex h-full min-h-0 flex-col bg-editor">
     <TabBar />
     <div id="workbench-tabpanel" role="tabpanel" className="min-h-0 flex-1 outline-none">
-      {tab?.type === "source" && <SourceEditor key={tab.id} tab={tab} />}
-      {(tab?.type === "working-diff" || tab?.type === "commit-diff" || tab?.type === "stash-diff" || tab?.type === "range-diff") && <DiffViewer key={tab.id} tab={tab} />}
-      {tab?.type === "compare" && <BranchCompareView key={tab.id} tab={tab} />}
-      {tab?.type === "merge" && <ThreeWayMergeView key={tab.id} tab={tab} />}
-      {!tab && <div className="relative h-full overflow-hidden">
+      {keptTabs.map((tab) => {
+        const isActive = tab.id === activeTabId;
+        return (
+          <div key={tab.id} className={isActive ? "h-full" : "hidden h-full"} aria-hidden={!isActive}>
+            {tab.type === "source" && <SourceEditor tab={tab} isActive={isActive} />}
+            {(tab.type === "working-diff" || tab.type === "commit-diff" || tab.type === "stash-diff" || tab.type === "range-diff") && (
+              <DiffViewer tab={tab} isActive={isActive} />
+            )}
+            {tab.type === "compare" && (
+              <Suspense fallback={null}>
+                <BranchCompareView tab={tab} />
+              </Suspense>
+            )}
+            {tab.type === "merge" && (
+              <Suspense fallback={null}>
+                <ThreeWayMergeView tab={tab} />
+              </Suspense>
+            )}
+          </div>
+        );
+      })}
+      {!hasActiveTab && <div className="relative h-full overflow-hidden">
         <div className="pointer-events-none absolute inset-x-0 top-0 mx-auto h-px max-w-2xl bg-gradient-to-r from-transparent via-line to-transparent" />
         <EmptyState
           icon={Code2}

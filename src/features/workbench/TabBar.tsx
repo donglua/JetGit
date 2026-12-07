@@ -11,9 +11,12 @@ import { idsToClose, type CloseMode } from "../../utils/tabOps";
 import { openPathHistory } from "../../utils/openHistory";
 
 export default function TabBar() {
-  const { tabs, activeTabId, previewTabId, dirtyTabs, dirtyContent, setActiveTab, closeTab, closeTabs, promoteTab, moveTab } = useEditorStore();
+  const tabs = useEditorStore((state) => state.tabs);
+  const activeTabId = useEditorStore((state) => state.activeTabId);
+  const previewTabId = useEditorStore((state) => state.previewTabId);
+  const dirtyTabs = useEditorStore((state) => state.dirtyTabs);
+  const dirtyContent = useEditorStore((state) => state.dirtyContent);
   const isGitRepo = useGitStore((state) => state.status?.isGitRepo ?? false);
-  const revealInProject = useWorkspaceStore((state) => state.revealInProject);
   const listRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: string; x: number; active: boolean } | null>(null);
   const { menu, openAt, close } = useContextMenu<WorkbenchTab>();
@@ -22,9 +25,10 @@ export default function TabBar() {
     listRef.current?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(activeTabId)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTabId]);
   if (!tabs.length) return null;
-  const closeMode = (tab: WorkbenchTab, mode: CloseMode) => void closeTabs(idsToClose(tabs.map((item) => item.id), tab.id, mode));
+  const closeMode = (tab: WorkbenchTab, mode: CloseMode) => void useEditorStore.getState().closeTabs(idsToClose(tabs.map((item) => item.id), tab.id, mode));
   const menuItems = (tab: WorkbenchTab): MenuItem[] => {
     const index = tabs.findIndex((item) => item.id === tab.id);
+    const { closeTab } = useEditorStore.getState();
     return [
       { id: "close", label: "Close", onSelect: () => void closeTab(tab.id) },
       { id: "close-others", label: "Close Other Tabs", disabled: tabs.length < 2, onSelect: () => closeMode(tab, "others") },
@@ -33,7 +37,7 @@ export default function TabBar() {
       { type: "separator", id: "sep" },
       { id: "copy-path", label: "Copy Path", disabled: tab.type === "compare", onSelect: () => void navigator.clipboard.writeText(tab.path).then(() => notify({ tone: "success", title: "Copied path", message: tab.path })) },
       { id: "history", label: "Show File History", icon: History, disabled: !isGitRepo || !tab.repoPath || tab.type === "merge" || tab.type === "compare", onSelect: () => openPathHistory(tab.repoPath, tab.path) },
-      { id: "reveal", label: "Select in Project View", disabled: tab.type === "commit-diff" || tab.type === "stash-diff" || tab.type === "compare" || tab.type === "range-diff", onSelect: () => void revealInProject(tab.path) },
+      { id: "reveal", label: "Select in Project View", disabled: tab.type === "commit-diff" || tab.type === "stash-diff" || tab.type === "compare" || tab.type === "range-diff", onSelect: () => void useWorkspaceStore.getState().revealInProject(tab.path) },
     ];
   };
   return (
@@ -51,9 +55,9 @@ export default function TabBar() {
             aria-controls="workbench-tabpanel"
             tabIndex={active ? 0 : -1}
             data-tab-id={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            onDoubleClick={() => promoteTab(tab.id)}
-            onAuxClick={(event) => { if (event.button === 1) void closeTab(tab.id); }}
+            onClick={() => useEditorStore.getState().setActiveTab(tab.id)}
+            onDoubleClick={() => useEditorStore.getState().promoteTab(tab.id)}
+            onAuxClick={(event) => { if (event.button === 1) void useEditorStore.getState().closeTab(tab.id); }}
             onContextMenu={(event) => openAt(event, tab)}
             onPointerDown={(event) => {
               if (event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
@@ -66,17 +70,17 @@ export default function TabBar() {
               if (!current.active && Math.abs(event.clientX - current.x) < 5) return;
               current.active = true;
               const over = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-tab-id]")?.dataset.tabId;
-              if (over && over !== current.id) moveTab(current.id, over);
+              if (over && over !== current.id) useEditorStore.getState().moveTab(current.id, over);
             }}
             onPointerUp={() => { drag.current = null; }}
             onPointerCancel={() => { drag.current = null; }}
             onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setActiveTab(tab.id); }
+              if (event.key === "Enter" || event.key === " ") { event.preventDefault(); useEditorStore.getState().setActiveTab(tab.id); }
               if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
                 event.preventDefault();
                 const offset = event.key === "ArrowRight" ? 1 : -1;
                 const next = tabs[(index + offset + tabs.length) % tabs.length];
-                setActiveTab(next.id);
+                useEditorStore.getState().setActiveTab(next.id);
                 const tabElements = event.currentTarget.parentElement?.querySelectorAll<HTMLElement>("[role='tab']");
                 tabElements?.[(index + offset + tabs.length) % tabs.length]?.focus();
               }
@@ -86,7 +90,7 @@ export default function TabBar() {
             {tab.type === "source" ? <FileIcon name={tab.title} /> : <Icon size={14} strokeWidth={1.7} className={iconClass} />}
             <span className={`truncate ${previewTabId === tab.id ? "italic" : ""}`} title={tab.path}>{tab.title}</span>
             {isTabDirty({ dirtyTabs, dirtyContent }, tab.id) && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved changes" />}
-            <button aria-label={`Close ${tab.title}`} onClick={(event) => { event.stopPropagation(); void closeTab(tab.id); }} className={`ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted transition-[background-color,color,opacity] duration-150 hover:bg-active hover:text-primary focus-visible:opacity-100 ${active ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}><X size={12} /></button>
+            <button aria-label={`Close ${tab.title}`} onClick={(event) => { event.stopPropagation(); void useEditorStore.getState().closeTab(tab.id); }} className={`ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted transition-[background-color,color,opacity] duration-150 hover:bg-active hover:text-primary focus-visible:opacity-100 ${active ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}><X size={12} /></button>
           </div>
         );
       })}

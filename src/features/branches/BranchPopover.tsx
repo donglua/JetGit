@@ -16,9 +16,11 @@ type FlatEntry = { kind: "branch"; branch: BranchInfo } | { kind: "tag"; tag: Ta
 
 export default function BranchPopover({ onClose, anchorRef }: { onClose: () => void; anchorRef: RefObject<HTMLElement | null> }) {
   const repo = useWorkspaceStore((state) => state.activeRepo);
-  const openTagDialog = useWorkspaceStore((state) => state.openTagDialog);
-  const openCompare = useEditorStore((state) => state.openCompare);
-  const { branches, tags, status, checkoutBranch, createBranch, deleteBranch, mergeBranch, rebaseBranch, deleteTag, pushTag } = useGitStore();
+  const branches = useGitStore((state) => state.branches);
+  const tags = useGitStore((state) => state.tags);
+  const current = useGitStore((state) => state.status?.branch ?? "HEAD");
+  const gitState = useGitStore((state) => state.status?.state);
+  const isUnbornHead = useGitStore((state) => state.status?.isUnbornHead ?? false);
   const [filter, setFilter] = useState("");
   const [active, setActive] = useState(0);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -33,7 +35,6 @@ export default function BranchPopover({ onClose, anchorRef }: { onClose: () => v
     ...groups.remote.map((branch) => ({ kind: "branch" as const, branch })),
     ...filteredTags.map((tag) => ({ kind: "tag" as const, tag })),
   ], [groups, filteredTags]);
-  const current = status?.branch ?? "HEAD";
 
   useEffect(() => { setActive(0); }, [filter]);
   useEffect(() => {
@@ -51,18 +52,19 @@ export default function BranchPopover({ onClose, anchorRef }: { onClose: () => v
   }, [active]);
   if (!repo) return null;
 
-  const checkout = async (branch: BranchInfo) => { if (branch.isCurrent) return; onClose(); await checkoutBranch(repo, branch.name); };
+  const checkout = async (branch: BranchInfo) => { if (branch.isCurrent) return; onClose(); await useGitStore.getState().checkoutBranch(repo, branch.name); };
   const newBranch = async (startPoint: string | null, suggested = "") => {
     onClose();
     const name = await promptAction({
       title: startPoint ? `New branch from ${startPoint}` : "New branch",
       placeholder: "Branch name", initialValue: suggested, confirmLabel: "Create", validate: validateBranchName,
     });
-    if (name) await createBranch(repo, name, startPoint);
+    if (name) await useGitStore.getState().createBranch(repo, name, startPoint);
   };
   const remove = async (branch: BranchInfo) => {
     onClose();
     if (!(await confirmAction({ title: `Delete branch ${branch.name}?`, confirmLabel: "Delete", danger: true }))) return;
+    const { deleteBranch } = useGitStore.getState();
     const result = await deleteBranch(repo, branch.name);
     if (result === "not-merged" && await confirmAction({
       title: `${branch.name} is not fully merged`,
@@ -70,26 +72,26 @@ export default function BranchPopover({ onClose, anchorRef }: { onClose: () => v
       confirmLabel: "Force Delete", danger: true,
     })) await deleteBranch(repo, branch.name, true);
   };
-  const merge = async (branch: BranchInfo) => { onClose(); await mergeBranch(repo, branch.name); };
+  const merge = async (branch: BranchInfo) => { onClose(); await useGitStore.getState().mergeBranch(repo, branch.name); };
   const removeTag = async (tag: TagInfo) => {
     onClose();
     if (!(await confirmAction({ title: `Delete tag ${tag.name}?`, confirmLabel: "Delete", danger: true }))) return;
-    await deleteTag(repo, tag.name);
+    await useGitStore.getState().deleteTag(repo, tag.name);
   };
   const itemsFor = (branch: BranchInfo): MenuItem[] => [
     { id: "checkout", label: "Checkout", icon: GitBranch, disabled: branch.isCurrent, onSelect: () => void checkout(branch) },
     { id: "new-from", label: `New Branch from '${branch.name}'…`, icon: GitBranchPlus, onSelect: () => void newBranch(branch.name, branch.isRemote ? localNameForRemote(branch.name) : "") },
     { id: "merge", label: `Merge '${branch.name}' into '${current}'`, icon: GitMerge, disabled: branch.isCurrent, onSelect: () => void merge(branch) },
-    { id: "rebase", label: `Rebase '${current}' onto '${branch.name}'`, icon: GitPullRequest, disabled: branch.isCurrent || (!!status && status.state !== "normal"), onSelect: () => { onClose(); void rebaseBranch(repo, branch.name); } },
-    { id: "compare", label: `Compare with '${current}'`, icon: GitCompareArrows, disabled: branch.isCurrent || !!status?.isUnbornHead, onSelect: () => { onClose(); openCompare(current, branch.name); } },
+    { id: "rebase", label: `Rebase '${current}' onto '${branch.name}'`, icon: GitPullRequest, disabled: branch.isCurrent || (gitState !== undefined && gitState !== "normal"), onSelect: () => { onClose(); void useGitStore.getState().rebaseBranch(repo, branch.name); } },
+    { id: "compare", label: `Compare with '${current}'`, icon: GitCompareArrows, disabled: branch.isCurrent || isUnbornHead, onSelect: () => { onClose(); useEditorStore.getState().openCompare(current, branch.name); } },
     ...(!branch.isRemote && !branch.isCurrent ? [
       { type: "separator", id: "sep" },
       { id: "delete", label: "Delete…", icon: Trash2, danger: true, onSelect: () => void remove(branch) },
     ] as MenuItem[] : []),
   ];
   const tagItemsFor = (tag: TagInfo): MenuItem[] => [
-    { id: "tag-checkout", label: "Checkout Tag", icon: GitBranch, onSelect: () => { onClose(); void checkoutBranch(repo, tag.name); } },
-    { id: "tag-push", label: "Push Tag to Remote", icon: Upload, onSelect: () => { onClose(); void pushTag(repo, tag.name); } },
+    { id: "tag-checkout", label: "Checkout Tag", icon: GitBranch, onSelect: () => { onClose(); void useGitStore.getState().checkoutBranch(repo, tag.name); } },
+    { id: "tag-push", label: "Push Tag to Remote", icon: Upload, onSelect: () => { onClose(); void useGitStore.getState().pushTag(repo, tag.name); } },
     { id: "tag-copy", label: "Copy Tag Name", icon: Copy, onSelect: () => { void navigator.clipboard.writeText(tag.name).then(() => notify({ tone: "success", title: "Copied tag name", message: tag.name })); onClose(); } },
     { type: "separator", id: "tag-sep" },
     { id: "tag-delete", label: "Delete Tag…", icon: Trash2, danger: true, onSelect: () => void removeTag(tag) },
@@ -102,7 +104,7 @@ export default function BranchPopover({ onClose, anchorRef }: { onClose: () => v
       event.preventDefault();
       const item = flat[active];
       if (item.kind === "branch") void checkout(item.branch);
-      else { onClose(); void checkoutBranch(repo, item.tag.name); }
+      else { onClose(); void useGitStore.getState().checkoutBranch(repo, item.tag.name); }
     }
   };
   const row = (branch: BranchInfo, index: number) => <div
@@ -128,7 +130,7 @@ export default function BranchPopover({ onClose, anchorRef }: { onClose: () => v
     key={`tag:${tag.name}`} data-index={index}
     role="option" aria-selected={index === active}
     onMouseEnter={() => setActive(index)}
-    onClick={() => { onClose(); void checkoutBranch(repo, tag.name); }}
+    onClick={() => { onClose(); void useGitStore.getState().checkoutBranch(repo, tag.name); }}
     onContextMenu={(event) => openAt(event, { kind: "tag", tag })}
     className={`group flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-ui transition-colors duration-150 ${index === active ? "bg-hover" : ""}`}
   >
@@ -152,7 +154,7 @@ export default function BranchPopover({ onClose, anchorRef }: { onClose: () => v
       <button type="button" onClick={() => void newBranch(null)} className="flex h-9 items-center gap-2 px-3 text-left text-ui text-primary transition-colors duration-150 hover:bg-hover">
         <GitBranchPlus size={14} className="text-accent-text" />New Branch…
       </button>
-      <button type="button" onClick={() => { onClose(); openTagDialog(null); }} className="flex h-9 items-center gap-2 px-3 text-left text-ui text-primary transition-colors duration-150 hover:bg-hover">
+      <button type="button" onClick={() => { onClose(); useWorkspaceStore.getState().openTagDialog(null); }} className="flex h-9 items-center gap-2 px-3 text-left text-ui text-primary transition-colors duration-150 hover:bg-hover">
         <Tag size={14} className="text-warning" />New Tag…
       </button>
     </div>

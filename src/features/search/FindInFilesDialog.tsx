@@ -9,9 +9,10 @@ import type { SearchFilesResponse, SearchMatchItem } from "../../types/ipc";
 import { baseName } from "../../utils/paths";
 
 export default function FindInFilesDialog() {
-  const { activeRepo, findInFilesVisible, setFindInFilesVisible } = useWorkspaceStore();
+  const activeRepo = useWorkspaceStore((state) => state.activeRepo);
+  const findInFilesVisible = useWorkspaceStore((state) => state.findInFilesVisible);
   if (!findInFilesVisible || !activeRepo) return null;
-  return <FindInFilesBody repo={activeRepo} onClose={() => setFindInFilesVisible(false)} />;
+  return <FindInFilesBody repo={activeRepo} onClose={() => useWorkspaceStore.getState().setFindInFilesVisible(false)} />;
 }
 
 function HighlightLine({ text, column, length }: { text: string; column: number; length: number }) {

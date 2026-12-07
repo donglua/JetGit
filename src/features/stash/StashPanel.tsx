@@ -18,7 +18,6 @@ function StashRow({ reference, selected, onSelect, onContext }: {
   reference: string; selected: boolean; onSelect: () => void; onContext: (event: MouseEvent) => void;
 }) {
   const busyAction = useGitStore((state) => state.busyAction);
-  const applyStash = useGitStore((state) => state.applyStash);
   const repo = useWorkspaceStore((state) => state.activeRepo);
   const entry = useGitStore((state) => state.stashes.find((item) => item.reference === reference));
   if (!entry) return null;
@@ -41,7 +40,7 @@ function StashRow({ reference, selected, onSelect, onContext }: {
     <div className="flex items-center gap-1">
       <span className={`min-w-0 flex-1 truncate text-xs ${selected ? "text-primary" : "text-secondary"}`}>{entry.message || "(no message)"}</span>
       <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex focus-within:flex">
-        <IconButton label={`Apply ${reference}`} size="sm" disabled={disabled} onClick={(event) => { event.stopPropagation(); if (repo) void applyStash(repo, reference, false); }} className="h-5 w-5"><Archive size={12} /></IconButton>
+        <IconButton label={`Apply ${reference}`} size="sm" disabled={disabled} onClick={(event) => { event.stopPropagation(); if (repo) void useGitStore.getState().applyStash(repo, reference, false); }} className="h-5 w-5"><Archive size={12} /></IconButton>
         <IconButton label={`Actions for ${reference}`} size="sm" onClick={(event) => { event.stopPropagation(); onContext(event); }} className="h-5 w-5"><MoreHorizontal size={12} /></IconButton>
       </div>
     </div>
@@ -51,15 +50,15 @@ function StashRow({ reference, selected, onSelect, onContext }: {
 function StashFileRow({ node, depth, collapsed, toggleCollapsed }: {
   node: ChangeTreeNode; depth: number; collapsed: Set<string>; toggleCollapsed: (path: string) => void;
 }) {
-  const openStashDiff = useEditorStore((state) => state.openStashDiff);
   const reference = useGitStore((state) => state.selectedStash?.reference);
-  const promoted = useEditorStore((state) => state.activeTabId);
   const repo = useWorkspaceStore((state) => state.activeRepo);
+  const selected = useEditorStore((state) =>
+    !node.isDirectory && !!reference && state.activeTabId === `stash-diff:${repo ?? ""}:${reference}:${node.path}`,
+  );
   const isCollapsed = collapsed.has(node.path);
-  const selected = !node.isDirectory && !!reference && promoted === `stash-diff:${repo ?? ""}:${reference}:${node.path}`;
   const open = () => {
     if (node.isDirectory) { toggleCollapsed(node.path); return; }
-    if (reference) openStashDiff(reference, node.path, node.file?.oldPath ?? null);
+    if (reference) useEditorStore.getState().openStashDiff(reference, node.path, node.file?.oldPath ?? null);
   };
   return <>
     <div
@@ -84,7 +83,9 @@ function StashFileRow({ node, depth, collapsed, toggleCollapsed }: {
 
 export default function StashPanel() {
   const repo = useWorkspaceStore((state) => state.activeRepo);
-  const { stashes, selectedStash, busyAction, refreshStashes, selectStash, applyStash, dropStash } = useGitStore();
+  const stashes = useGitStore((state) => state.stashes);
+  const selectedStash = useGitStore((state) => state.selectedStash);
+  const busyAction = useGitStore((state) => state.busyAction);
   const [creating, setCreating] = useState(false);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const { menu, openAt, close } = useContextMenu<string>();
@@ -102,26 +103,26 @@ export default function StashPanel() {
       message: entry?.message ?? "This stash will be permanently deleted.",
       confirmLabel: "Drop", danger: true,
     });
-    if (ok && repo) await dropStash(repo, reference);
+    if (ok && repo) await useGitStore.getState().dropStash(repo, reference);
   };
   const menuItems = (reference: string): MenuItem[] => [
-    { id: "apply", label: "Apply", icon: Archive, disabled: !!busyAction, onSelect: () => { if (repo) void applyStash(repo, reference, false); } },
-    { id: "pop", label: "Pop", disabled: !!busyAction, onSelect: () => { if (repo) void applyStash(repo, reference, true); } },
+    { id: "apply", label: "Apply", icon: Archive, disabled: !!busyAction, onSelect: () => { if (repo) void useGitStore.getState().applyStash(repo, reference, false); } },
+    { id: "pop", label: "Pop", disabled: !!busyAction, onSelect: () => { if (repo) void useGitStore.getState().applyStash(repo, reference, true); } },
     { type: "separator", id: "sep" },
     { id: "drop", label: "Drop…", icon: Trash2, danger: true, disabled: !!busyAction, onSelect: () => void drop(reference) },
   ];
   return <section aria-label="Stash panel" className="flex h-full min-h-0 flex-col bg-panel">
     <PanelHeader title="Stashes" count={stashes.length} actions={<>
       <IconButton label="Stash Changes…" size="sm" disabled={!repo || !!busyAction} onClick={() => setCreating(true)}><Plus size={14} /></IconButton>
-      <IconButton label="Refresh stashes" size="sm" disabled={!repo} onClick={() => repo && void refreshStashes(repo)}><RefreshCw size={14} /></IconButton>
+      <IconButton label="Refresh stashes" size="sm" disabled={!repo} onClick={() => repo && void useGitStore.getState().refreshStashes(repo)}><RefreshCw size={14} /></IconButton>
     </>} />
     <SplitPane direction="vertical" storageKey="stash-detail" initialSize={260} minSize={140} maxSize={560} className="min-h-0 flex-1" first={
       <div role="listbox" aria-label="Stashes" className="h-full overflow-auto">
         {stashes.map((entry) => <StashRow
           key={entry.reference} reference={entry.reference}
           selected={selectedStash?.reference === entry.reference}
-          onSelect={() => { if (repo) void selectStash(repo, entry.reference); }}
-          onContext={(event) => { openAt(event, entry.reference); if (repo) void selectStash(repo, entry.reference); }}
+          onSelect={() => { if (repo) void useGitStore.getState().selectStash(repo, entry.reference); }}
+          onContext={(event) => { openAt(event, entry.reference); if (repo) void useGitStore.getState().selectStash(repo, entry.reference); }}
         />)}
         {!stashes.length && <EmptyState compact icon={Archive} title="No stashes" description="Save work in progress without committing, then reapply it later." />}
       </div>

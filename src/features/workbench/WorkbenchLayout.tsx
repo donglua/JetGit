@@ -1,6 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { Archive, Folder, GitCommitHorizontal, History, Settings } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   api, onCloseActiveRequested, onRepoChanged,
   onWindowCloseRequested, onWindowDragHover, onWindowOpenFile, onWindowOpenRepo,
@@ -20,23 +20,35 @@ import {
   resolveCloseAction, resolveExitConfirmation, resolveKShortcut,
 } from "../../utils/shortcuts";
 import CommitPanel from "../commit-panel/CommitPanel";
-import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
-import PushDialog from "../push/PushDialog";
-import FindInFilesDialog from "../search/FindInFilesDialog";
-import QuickOpenDialog from "../search/QuickOpenDialog";
-import RecentFilesDialog from "../search/RecentFilesDialog";
-import CreateTagDialog from "../branches/CreateTagDialog";
-import SettingsDialog from "../settings/SettingsDialog";
 import StashPanel from "../stash/StashPanel";
 import StatusBar from "../status-bar/StatusBar";
 import TopToolbar from "../toolbar/TopToolbar";
 import EditorArea from "./EditorArea";
 
+const GitLogDrawer = lazy(() => import("../git-log/GitLogDrawer"));
+const SettingsDialog = lazy(() => import("../settings/SettingsDialog"));
+const CreateTagDialog = lazy(() => import("../branches/CreateTagDialog"));
+const PushDialog = lazy(() => import("../push/PushDialog"));
+const QuickOpenDialog = lazy(() => import("../search/QuickOpenDialog"));
+const RecentFilesDialog = lazy(() => import("../search/RecentFilesDialog"));
+const FindInFilesDialog = lazy(() => import("../search/FindInFilesDialog"));
+
 export default function WorkbenchLayout() {
-  const { activeRepo, sidebarMode, sidebarVisible, logVisible, toggleSidebar, toggleLog, openRepo, expandedDirs, loadDirectory, setQuickOpenVisible, setRecentFilesVisible, setFindInFilesVisible } = useWorkspaceStore();
-  const { status, refreshStatus, refreshBranches, refreshTags, loadLog, refreshStashes, stashes, commit } = useGitStore();
-  const saveActiveTab = useEditorStore((state) => state.saveActiveTab);
+  const activeRepo = useWorkspaceStore((state) => state.activeRepo);
+  const sidebarMode = useWorkspaceStore((state) => state.sidebarMode);
+  const sidebarVisible = useWorkspaceStore((state) => state.sidebarVisible);
+  const logVisible = useWorkspaceStore((state) => state.logVisible);
+  const quickOpenVisible = useWorkspaceStore((state) => state.quickOpenVisible);
+  const recentFilesVisible = useWorkspaceStore((state) => state.recentFilesVisible);
+  const findInFilesVisible = useWorkspaceStore((state) => state.findInFilesVisible);
+  const tagDialogOpen = useWorkspaceStore((state) => state.tagDialogOpen);
+  const pushDialogOpen = useWorkspaceStore((state) => state.pushDialogOpen);
+  const settingsOpen = useSettingsStore((state) => state.settingsOpen);
+  const changesCount = useGitStore(
+    (state) => (state.status?.changes.length ?? 0) + (state.status?.untracked.length ?? 0),
+  );
+  const stashCount = useGitStore((state) => state.stashes.length);
   const lastCloseRef = useRef<{ source: "menu" | "keydown"; at: number } | null>(null);
   const exitPromptOpenRef = useRef(false);
   const [dragActive, setDragActive] = useState(false);
@@ -118,18 +130,22 @@ export default function WorkbenchLayout() {
     let unlisten: (() => void) | undefined;
     void onRepoChanged((event) => {
       if (disposed) return;
-      void refreshStatus(activeRepo);
+      const git = useGitStore.getState();
+      const workspace = useWorkspaceStore.getState();
+      void git.refreshStatus(activeRepo);
       if (event.gitChanged && shouldRefreshHistory(event.paths)) {
-        void refreshBranches(activeRepo);
-        void refreshTags(activeRepo);
-        void refreshStashes(activeRepo);
-        if (useWorkspaceStore.getState().logVisible) {
-          void loadLog(activeRepo, true);
+        void git.refreshBranches(activeRepo);
+        void git.refreshTags(activeRepo);
+        void git.refreshStashes(activeRepo);
+        if (workspace.logVisible) {
+          void git.loadLog(activeRepo, true);
         } else {
-          useGitStore.getState().markLogStale();
+          git.markLogStale();
         }
       }
-      if (event.fsChanged) void Promise.all(["", ...useWorkspaceStore.getState().expandedDirs].map((dir) => loadDirectory(dir)));
+      if (event.fsChanged) {
+        void Promise.all(["", ...workspace.expandedDirs].map((dir) => workspace.loadDirectory(dir)));
+      }
       const editorState = useEditorStore.getState();
       const changedSet = new Set(event.paths);
       for (const tab of editorState.tabs) {
@@ -146,16 +162,17 @@ export default function WorkbenchLayout() {
       }
     }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; }).catch(() => undefined);
     return () => { disposed = true; unlisten?.(); };
-  }, [activeRepo, refreshStatus, refreshBranches, refreshTags, loadLog, refreshStashes, loadDirectory]);
+  }, [activeRepo]);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey)) return;
       const key = event.key.toLowerCase();
+      const workspace = useWorkspaceStore.getState();
       if (isNewWindowShortcut(event)) {
         event.preventDefault();
         if (!("__TAURI_INTERNALS__" in window)) {
-          void useWorkspaceStore.getState().openRepoInNewWindow(null);
+          void workspace.openRepoInNewWindow(null);
         }
         return;
       }
@@ -166,22 +183,22 @@ export default function WorkbenchLayout() {
         if (event.defaultPrevented) return;
         if (activeRepo) {
           event.preventDefault();
-          setRecentFilesVisible(true);
+          workspace.setRecentFilesVisible(true);
         }
         return;
       }
-      if (key === "1") { event.preventDefault(); toggleSidebar("project"); }
-      if (key === "2") { event.preventDefault(); toggleSidebar("stash"); }
-      if (key === "0") { event.preventDefault(); toggleSidebar("commit"); }
-      if (key === "9") { event.preventDefault(); toggleLog(); }
+      if (key === "1") { event.preventDefault(); workspace.toggleSidebar("project"); }
+      if (key === "2") { event.preventDefault(); workspace.toggleSidebar("stash"); }
+      if (key === "0") { event.preventDefault(); workspace.toggleSidebar("commit"); }
+      if (key === "9") { event.preventDefault(); workspace.toggleLog(); }
       if (key === "p" || (key === "o" && event.shiftKey)) {
-        if (activeRepo) { event.preventDefault(); setQuickOpenVisible(true); }
+        if (activeRepo) { event.preventDefault(); workspace.setQuickOpenVisible(true); }
       } else if (key === "o") {
         event.preventDefault();
-        void open({ directory: true, multiple: false }).then((path) => { if (typeof path === "string") void openRepo(path); });
+        void open({ directory: true, multiple: false }).then((path) => { if (typeof path === "string") void workspace.openRepo(path); });
       }
-      if (key === "f" && event.shiftKey && activeRepo) { event.preventDefault(); setFindInFilesVisible(true); }
-      if (key === "s") { if (event.defaultPrevented) return; event.preventDefault(); void saveActiveTab(); }
+      if (key === "f" && event.shiftKey && activeRepo) { event.preventDefault(); workspace.setFindInFilesVisible(true); }
+      if (key === "s") { if (event.defaultPrevented) return; event.preventDefault(); void useEditorStore.getState().saveActiveTab(); }
       if (key === ",") { event.preventDefault(); useSettingsStore.getState().setSettingsOpen(true); }
       const kAction = resolveKShortcut(event);
       if (kAction && activeRepo) {
@@ -189,54 +206,74 @@ export default function WorkbenchLayout() {
         if (kAction === "push") {
           const { status: currentStatus, busyAction } = useGitStore.getState();
           if (canOpenPushDialog(currentStatus, busyAction)) {
-            useWorkspaceStore.getState().setPushDialogOpen(true);
+            workspace.setPushDialogOpen(true);
           }
         } else {
-          useWorkspaceStore.getState().setSidebarMode("commit");
-          void commit(activeRepo, kAction === "commit-push");
+          workspace.setSidebarMode("commit");
+          void useGitStore.getState().commit(activeRepo, kAction === "commit-push");
         }
       }
     };
     window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler);
-  }, [activeRepo, commit, openRepo, saveActiveTab, setFindInFilesVisible, setQuickOpenVisible, setRecentFilesVisible, toggleLog, toggleSidebar]);
+  }, [activeRepo]);
 
-  const changes = (status?.changes.length ?? 0) + (status?.untracked.length ?? 0);
-  const workbench = logVisible
-    ? <SplitPane direction="vertical" storageKey="log-drawer" initialSize={Math.max(360, window.innerHeight - 390)} minSize={280} maxSize={1600} className="h-full" first={<EditorArea />} second={<GitLogDrawer key={activeRepo ?? "none"} />} />
-    : <EditorArea />;
   const railButton = (mode: "project" | "commit" | "stash", label: string, Icon: typeof Folder, badge?: number) => {
     const selected = sidebarVisible && sidebarMode === mode;
-    return <IconButton label={label} selected={selected} onClick={() => toggleSidebar(mode)} className={`relative h-10 w-10 rounded-lg ${selected ? "shadow-[inset_2px_0_0_var(--accent)]" : ""}`}>
+    return <IconButton label={label} selected={selected} onClick={() => useWorkspaceStore.getState().toggleSidebar(mode)} className={`relative h-10 w-10 rounded-lg ${selected ? "shadow-[inset_2px_0_0_var(--accent)]" : ""}`}>
       <Icon size={18} strokeWidth={1.7} />
       {!!badge && <span className="absolute right-0 top-0 min-w-4 rounded-full bg-accent px-1 text-[10px] font-medium leading-4 text-white ring-2 ring-chrome">{badge}</span>}
     </IconButton>;
   };
+
   return <div className="relative flex h-full w-full flex-col overflow-hidden bg-editor text-primary">
     <h1 className="sr-only">JetGit Workbench</h1>
     <TopToolbar />
     <div className="flex min-h-0 flex-1">
       <nav aria-label="Workbench views" className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-line bg-chrome py-2">
         {railButton("project", "Project (⌘1)", Folder)}
-        {railButton("commit", "Commit (⌘0)", GitCommitHorizontal, changes)}
-        {railButton("stash", "Stashes (⌘2)", Archive, stashes.length)}
+        {railButton("commit", "Commit (⌘0)", GitCommitHorizontal, changesCount)}
+        {railButton("stash", "Stashes (⌘2)", Archive, stashCount)}
         <div className="mt-auto flex flex-col items-center gap-1">
-          <IconButton label="Git Log (⌘9)" selected={logVisible} onClick={toggleLog} className={`h-10 w-10 rounded-lg ${logVisible ? "shadow-[inset_2px_0_0_var(--accent)]" : ""}`}><History size={18} strokeWidth={1.7} /></IconButton>
+          <IconButton label="Git Log (⌘9)" selected={logVisible} onClick={() => useWorkspaceStore.getState().toggleLog()} className={`h-10 w-10 rounded-lg ${logVisible ? "shadow-[inset_2px_0_0_var(--accent)]" : ""}`}><History size={18} strokeWidth={1.7} /></IconButton>
           <IconButton label="Settings (⌘,)" onClick={() => useSettingsStore.getState().setSettingsOpen(true)} className="h-10 w-10 rounded-lg"><Settings size={18} strokeWidth={1.7} /></IconButton>
         </div>
       </nav>
       <main className="min-w-0 flex-1">
-        {activeRepo ? (sidebarVisible
-          ? <SplitPane storageKey="sidebar" initialSize={288} minSize={232} maxSize={480} className="h-full" first={sidebarMode === "project" ? <ProjectTree /> : sidebarMode === "commit" ? <CommitPanel /> : <StashPanel />} second={workbench} />
-          : workbench) : <EditorArea />}
+        <SplitPane
+          storageKey="sidebar"
+          initialSize={288}
+          minSize={232}
+          maxSize={480}
+          collapseFirst={!activeRepo || !sidebarVisible}
+          className="h-full"
+          first={activeRepo ? (sidebarMode === "project" ? <ProjectTree /> : sidebarMode === "commit" ? <CommitPanel /> : <StashPanel />) : null}
+          second={
+            <SplitPane
+              direction="vertical"
+              storageKey="log-drawer"
+              initialSize={Math.max(360, window.innerHeight - 390)}
+              minSize={280}
+              maxSize={1600}
+              collapseSecond={!activeRepo || !logVisible}
+              className="h-full"
+              first={<EditorArea />}
+              second={activeRepo && logVisible ? (
+                <Suspense fallback={null}>
+                  <GitLogDrawer key={activeRepo} />
+                </Suspense>
+              ) : null}
+            />
+          }
+        />
       </main>
     </div>
     <StatusBar />
-    <SettingsDialog />
-    <CreateTagDialog />
-    <PushDialog />
-    <QuickOpenDialog />
-    <RecentFilesDialog />
-    <FindInFilesDialog />
+    {settingsOpen && <Suspense fallback={null}><SettingsDialog /></Suspense>}
+    {tagDialogOpen && activeRepo && <Suspense fallback={null}><CreateTagDialog /></Suspense>}
+    {pushDialogOpen && activeRepo && <Suspense fallback={null}><PushDialog /></Suspense>}
+    {quickOpenVisible && activeRepo && <Suspense fallback={null}><QuickOpenDialog /></Suspense>}
+    {recentFilesVisible && activeRepo && <Suspense fallback={null}><RecentFilesDialog /></Suspense>}
+    {findInFilesVisible && activeRepo && <Suspense fallback={null}><FindInFilesDialog /></Suspense>}
     <DialogHost />
     <NotificationHost />
     {dragActive && <div

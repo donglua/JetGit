@@ -13,9 +13,11 @@ import { canOpenPushDialog } from "../../utils/shortcuts";
 import BranchPopover from "../branches/BranchPopover";
 
 export default function TopToolbar() {
-  const { activeRepo, recentRepos, openRepo, openRepoInNewWindow, clearRecentRepos, setQuickOpenVisible, setFindInFilesVisible, setPushDialogOpen } = useWorkspaceStore();
-  const { status, busyAction, sync, abortOperation, continueRebase } = useGitStore();
-  const { pullMode, setPullMode, setSettingsOpen } = useSettingsStore();
+  const activeRepo = useWorkspaceStore((state) => state.activeRepo);
+  const recentRepos = useWorkspaceStore((state) => state.recentRepos);
+  const status = useGitStore((state) => state.status);
+  const busyAction = useGitStore((state) => state.busyAction);
+  const pullMode = useSettingsStore((state) => state.pullMode);
   const [branchesOpen, setBranchesOpen] = useState(false);
   const branchButtonRef = useRef<HTMLButtonElement>(null);
   const repoButtonRef = useRef<HTMLButtonElement>(null);
@@ -24,7 +26,7 @@ export default function TopToolbar() {
   const pullMenu = useContextMenu<null>();
   const chooseRepo = async () => {
     const selected = await open({ directory: true, multiple: false });
-    if (typeof selected === "string") await openRepo(selected);
+    if (typeof selected === "string") await useWorkspaceStore.getState().openRepo(selected);
   };
   const repoName = activeRepo ? baseName(activeRepo) : "Open Repository";
   // The overlay title bar only exists on macOS; elsewhere the traffic-light
@@ -34,20 +36,20 @@ export default function TopToolbar() {
   const otherRecentRepos = recentRepos.filter((repo) => repo !== activeRepo);
   const repoItems: MenuItem[] = [
     { id: "open", label: "Open…", icon: FolderOpen, shortcut: formatShortcut("Mod+O"), onSelect: () => void chooseRepo() },
-    { id: "new-window", label: "New Window", icon: SquarePlus, shortcut: newWindowShortcut, onSelect: () => void openRepoInNewWindow(null) },
+    { id: "new-window", label: "New Window", icon: SquarePlus, shortcut: newWindowShortcut, onSelect: () => void useWorkspaceStore.getState().openRepoInNewWindow(null) },
     ...(recentRepos.length ? [{ type: "separator", id: "sep-1" }, { type: "header", id: "recent", label: "Recent Projects" }] as MenuItem[] : []),
-    ...recentRepos.map((repo): MenuItem => ({ id: repo, label: baseName(repo), hint: parentHint(repo), checked: repo === activeRepo, onSelect: () => void openRepo(repo) })),
+    ...recentRepos.map((repo): MenuItem => ({ id: repo, label: baseName(repo), hint: parentHint(repo), checked: repo === activeRepo, onSelect: () => void useWorkspaceStore.getState().openRepo(repo) })),
     ...(otherRecentRepos.length ? [{ type: "separator", id: "sep-new" }, { type: "header", id: "recent-new-window", label: "Open in New Window" }, ...otherRecentRepos.map((repo): MenuItem => ({
       id: `new-window-${repo}`,
       label: baseName(repo),
       hint: parentHint(repo),
       icon: SquarePlus,
-      onSelect: () => void openRepoInNewWindow(repo),
+      onSelect: () => void useWorkspaceStore.getState().openRepoInNewWindow(repo),
     }))] as MenuItem[] : []),
-    ...(recentRepos.length > 1 ? [{ type: "separator", id: "sep-2" }, { id: "clear", label: "Clear Recent Projects", onSelect: clearRecentRepos }] as MenuItem[] : []),
+    ...(recentRepos.length > 1 ? [{ type: "separator", id: "sep-2" }, { id: "clear", label: "Clear Recent Projects", onSelect: () => useWorkspaceStore.getState().clearRecentRepos() }] as MenuItem[] : []),
   ];
   const SyncButton = ({ action, icon: Icon, label }: { action: "fetch" | "push"; icon: typeof Download; label: string }) => (
-    <Button variant="ghost" title={label} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void sync(activeRepo, action)} className="px-2.5 font-normal">
+    <Button variant="ghost" title={label} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void useGitStore.getState().sync(activeRepo, action)} className="px-2.5 font-normal">
       {busyAction === action ? <LoaderCircle size={14} className="animate-spin" /> : <Icon size={14} strokeWidth={1.7} />}<span className="max-[760px]:hidden">{label}</span>
     </Button>
   );
@@ -75,23 +77,23 @@ export default function TopToolbar() {
           variant="primary"
           size="sm"
           disabled={!!busyAction || status.conflicts.length > 0}
-          onClick={() => activeRepo && void continueRebase(activeRepo)}
+          onClick={() => activeRepo && void useGitStore.getState().continueRebase(activeRepo)}
           title={status.conflicts.length > 0 ? "Resolve all conflicts before continuing rebase" : "Continue rebase"}
         >
           <Play size={13} strokeWidth={1.8} />
           Continue Rebase
         </Button>
       )}
-      {status && status.state !== "normal" && <Button variant="danger" size="sm" onClick={() => activeRepo && void abortOperation(activeRepo)} title="Abort current operation">{status.state.toUpperCase()} · Abort</Button>}
+      {status && status.state !== "normal" && <Button variant="danger" size="sm" onClick={() => activeRepo && void useGitStore.getState().abortOperation(activeRepo)} title="Abort current operation">{status.state.toUpperCase()} · Abort</Button>}
       <div className="ml-auto flex items-center gap-1">
         {status?.isGitRepo && (status.ahead > 0 || status.behind > 0) && <span className="mr-1 flex items-center gap-2 font-mono text-[11px] text-muted" title={`${status.ahead} ahead, ${status.behind} behind`}><span className="text-vcs-added">↑ {status.ahead}</span><span className="text-vcs-untracked">↓ {status.behind}</span></span>}
-        <IconButton label="Go to File (⌘P)" disabled={!activeRepo} onClick={() => setQuickOpenVisible(true)}><FileSearch size={14} strokeWidth={1.7} /></IconButton>
-        <IconButton label="Find in Files (⇧⌘F)" disabled={!activeRepo} onClick={() => setFindInFilesVisible(true)}><Search size={14} strokeWidth={1.7} /></IconButton>
-        <IconButton label="Settings (⌘,)" onClick={() => setSettingsOpen(true)}><Settings size={14} strokeWidth={1.7} /></IconButton>
+        <IconButton label="Go to File (⌘P)" disabled={!activeRepo} onClick={() => useWorkspaceStore.getState().setQuickOpenVisible(true)}><FileSearch size={14} strokeWidth={1.7} /></IconButton>
+        <IconButton label="Find in Files (⇧⌘F)" disabled={!activeRepo} onClick={() => useWorkspaceStore.getState().setFindInFilesVisible(true)}><Search size={14} strokeWidth={1.7} /></IconButton>
+        <IconButton label="Settings (⌘,)" onClick={() => useSettingsStore.getState().setSettingsOpen(true)}><Settings size={14} strokeWidth={1.7} /></IconButton>
         <div className="mx-1 h-4 w-px bg-line" aria-hidden="true" />
         <SyncButton action="fetch" icon={Download} label="Fetch" />
         <div className="flex items-center">
-          <Button variant="ghost" title={`Pull (${pullMode})`} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void sync(activeRepo, "pull", { rebase: pullMode === "rebase" })} className="rounded-r-none px-2.5 font-normal">
+          <Button variant="ghost" title={`Pull (${pullMode})`} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void useGitStore.getState().sync(activeRepo, "pull", { rebase: pullMode === "rebase" })} className="rounded-r-none px-2.5 font-normal">
             {busyAction === "pull" ? <LoaderCircle size={14} className="animate-spin" /> : <GitPullRequest size={14} strokeWidth={1.7} />}<span className="max-[760px]:hidden">Pull</span>
           </Button>
           <span ref={pullTriggerRef} className="inline-flex">
@@ -104,7 +106,7 @@ export default function TopToolbar() {
           variant="ghost"
           title="Push commits… (⇧⌘K)"
           disabled={!canOpenPushDialog(status, busyAction)}
-          onClick={() => setPushDialogOpen(true)}
+          onClick={() => useWorkspaceStore.getState().setPushDialogOpen(true)}
           className="px-2.5 font-normal"
         >
           {busyAction === "push" ? <LoaderCircle size={14} className="animate-spin" /> : <Upload size={14} strokeWidth={1.7} />}
@@ -113,8 +115,8 @@ export default function TopToolbar() {
       </div>
       {repoMenu.menu && <ContextMenu x={repoMenu.menu.x} y={repoMenu.menu.y} items={repoItems} onClose={repoMenu.close} triggerRef={repoButtonRef} label="Projects" minWidth={260} />}
       {pullMenu.menu && <ContextMenu x={pullMenu.menu.x} y={pullMenu.menu.y} onClose={pullMenu.close} triggerRef={pullTriggerRef} label="Pull options" items={[
-        { id: "merge", label: "Pull (Merge)", checked: pullMode === "merge", onSelect: () => { setPullMode("merge"); if (activeRepo) void sync(activeRepo, "pull", { rebase: false }); } },
-        { id: "rebase", label: "Pull (Rebase)", checked: pullMode === "rebase", onSelect: () => { setPullMode("rebase"); if (activeRepo) void sync(activeRepo, "pull", { rebase: true }); } },
+        { id: "merge", label: "Pull (Merge)", checked: pullMode === "merge", onSelect: () => { useSettingsStore.getState().setPullMode("merge"); if (activeRepo) void useGitStore.getState().sync(activeRepo, "pull", { rebase: false }); } },
+        { id: "rebase", label: "Pull (Rebase)", checked: pullMode === "rebase", onSelect: () => { useSettingsStore.getState().setPullMode("rebase"); if (activeRepo) void useGitStore.getState().sync(activeRepo, "pull", { rebase: true }); } },
       ]} />}
     </header>
   );

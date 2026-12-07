@@ -20,9 +20,10 @@ import { isRecentFilesShortcut } from "../../utils/shortcuts";
  * so every opening rebuilds the MRU snapshot and re-runs the default selection.
  */
 export default function RecentFilesDialog() {
-  const { activeRepo, recentFilesVisible, setRecentFilesVisible } = useWorkspaceStore();
+  const activeRepo = useWorkspaceStore((state) => state.activeRepo);
+  const recentFilesVisible = useWorkspaceStore((state) => state.recentFilesVisible);
   if (!recentFilesVisible || !activeRepo) return null;
-  return <RecentFilesBody repo={activeRepo} onClose={() => setRecentFilesVisible(false)} />;
+  return <RecentFilesBody repo={activeRepo} onClose={() => useWorkspaceStore.getState().setRecentFilesVisible(false)} />;
 }
 
 function RecentFilesBody({ repo, onClose }: { repo: string; onClose: () => void }) {

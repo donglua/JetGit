@@ -9,13 +9,13 @@ import { fuzzyFilterFiles } from "../../utils/fuzzyMatch";
 import { baseName, parentHint } from "../../utils/paths";
 
 export default function QuickOpenDialog() {
-  const { activeRepo, quickOpenVisible, setQuickOpenVisible } = useWorkspaceStore();
+  const activeRepo = useWorkspaceStore((state) => state.activeRepo);
+  const quickOpenVisible = useWorkspaceStore((state) => state.quickOpenVisible);
   if (!quickOpenVisible || !activeRepo) return null;
-  return <QuickOpenBody repo={activeRepo} onClose={() => setQuickOpenVisible(false)} />;
+  return <QuickOpenBody repo={activeRepo} onClose={() => useWorkspaceStore.getState().setQuickOpenVisible(false)} />;
 }
 
 function QuickOpenBody({ repo, onClose }: { repo: string; onClose: () => void }) {
-  const openSource = useEditorStore((state) => state.openSource);
   const ref = useRef<HTMLDialogElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [files, setFiles] = useState<string[]>([]);
@@ -47,7 +47,7 @@ function QuickOpenBody({ repo, onClose }: { repo: string; onClose: () => void })
 
   const choose = (path: string) => {
     onClose();
-    openSource(path, false);
+    useEditorStore.getState().openSource(path, false);
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
