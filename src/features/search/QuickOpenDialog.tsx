@@ -1,11 +1,11 @@
 import { FileSearch, LoaderCircle, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "../../api/tauri";
 import FileIcon from "../../components/FileIcon";
 import { fieldClassName, IconButton } from "../../components/ui";
 import { useEditorStore } from "../../stores/editorStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { fuzzyFilterFiles } from "../../utils/fuzzyMatch";
+import { fuzzyFilterPrepared, prepareFuzzyFiles } from "../../utils/fuzzyMatch";
 import { baseName, parentHint } from "../../utils/paths";
 
 export default function QuickOpenDialog() {
@@ -39,11 +39,14 @@ function QuickOpenBody({ repo, onClose }: { repo: string; onClose: () => void })
     return () => { cancelled = true; };
   }, [repo]);
 
-  const matches = useMemo(() => fuzzyFilterFiles(files, query, 60), [files, query]);
-  useEffect(() => { setActive(0); }, [query]);
+  const deferredQuery = useDeferredValue(query);
+  const prepared = useMemo(() => prepareFuzzyFiles(files), [files]);
+  const matches = useMemo(() => fuzzyFilterPrepared(prepared, deferredQuery, 60), [prepared, deferredQuery]);
+  const activeIndex = matches.length ? Math.min(active, matches.length - 1) : 0;
+  useEffect(() => { setActive(0); }, [matches]);
   useEffect(() => {
-    listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+    listRef.current?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex]);
 
   const choose = (path: string) => {
     onClose();
@@ -57,9 +60,9 @@ function QuickOpenBody({ repo, onClose }: { repo: string; onClose: () => void })
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       if (matches.length) setActive((i) => Math.max(0, i - 1));
-    } else if (event.key === "Enter" && matches[active]) {
+    } else if (event.key === "Enter" && matches[activeIndex]) {
       event.preventDefault();
-      choose(matches[active]);
+      choose(matches[activeIndex]);
     }
   };
 
@@ -91,11 +94,11 @@ function QuickOpenBody({ repo, onClose }: { repo: string; onClose: () => void })
               key={path}
               type="button"
               role="option"
-              aria-selected={index === active}
+              aria-selected={index === activeIndex}
               data-index={index}
               onMouseEnter={() => setActive(index)}
               onClick={() => choose(path)}
-              className={`flex min-h-9 w-full items-center gap-2 rounded-md px-2.5 py-1 text-left text-ui leading-snug transition-colors duration-100 ${index === active ? "bg-selected text-primary" : "text-secondary hover:bg-hover"}`}
+              className={`flex min-h-9 w-full items-center gap-2 rounded-md px-2.5 py-1 text-left text-ui leading-snug transition-colors duration-100 ${index === activeIndex ? "bg-selected text-primary" : "text-secondary hover:bg-hover"}`}
             >
               <FileIcon name={baseName(path)} />
               <span className="truncate font-medium text-primary">{baseName(path)}</span>
@@ -104,7 +107,7 @@ function QuickOpenBody({ repo, onClose }: { repo: string; onClose: () => void })
           ))}
           {!loading && !matches.length && (
             <div className="p-6 text-center text-ui text-muted">
-              {query.trim() ? `No files match “${query}”` : "No files in repository"}
+              {deferredQuery.trim() ? `No files match “${deferredQuery}”` : "No files in repository"}
             </div>
           )}
         </div>

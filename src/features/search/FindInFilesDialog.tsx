@@ -1,12 +1,19 @@
 import { CaseSensitive, LoaderCircle, Search, X } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "../../api/tauri";
 import FileIcon from "../../components/FileIcon";
+import VirtualList, { type VirtualScrollRequest } from "../../components/VirtualList";
 import { fieldClassName, IconButton } from "../../components/ui";
 import { useEditorStore } from "../../stores/editorStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import type { SearchFilesResponse, SearchMatchItem } from "../../types/ipc";
 import { baseName } from "../../utils/paths";
+
+const SEARCH_ROW_HEIGHT = 48;
+
+function getMatchKey(item: SearchMatchItem, index: number): string {
+  return `${item.path}:${item.lineNumber}:${item.column}:${index}`;
+}
 
 export default function FindInFilesDialog() {
   const activeRepo = useWorkspaceStore((state) => state.activeRepo);
@@ -22,7 +29,7 @@ function HighlightLine({ text, column, length }: { text: string; column: number;
   const hit = text.slice(start, end);
   const after = text.slice(end);
   return (
-    <span className="truncate font-mono text-xs text-secondary">
+    <span className="w-full truncate font-mono text-xs text-secondary">
       {before}
       <mark className="rounded bg-accent/30 px-0.5 text-primary">{hit}</mark>
       {after}
@@ -33,14 +40,15 @@ function HighlightLine({ text, column, length }: { text: string; column: number;
 function FindInFilesBody({ repo, onClose }: { repo: string; onClose: () => void }) {
   const openSourceAtLine = useEditorStore((state) => state.openSourceAtLine);
   const ref = useRef<HTMLDialogElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
   const searchId = useRef(0);
+  const scrollTokenRef = useRef(0);
   const [query, setQuery] = useState("");
   const [filePattern, setFilePattern] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [loading, setLoading] = useState(false);
   const [response, setResponse] = useState<SearchFilesResponse | null>(null);
   const [active, setActive] = useState(0);
+  const [scrollRequest, setScrollRequest] = useState<VirtualScrollRequest | null>(null);
 
   useEffect(() => {
     const dialog = ref.current;
@@ -63,6 +71,8 @@ function FindInFilesBody({ repo, onClose }: { repo: string; onClose: () => void 
           if (currentId !== searchId.current) return;
           setResponse(res);
           setActive(0);
+          scrollTokenRef.current += 1;
+          setScrollRequest({ index: 0, token: scrollTokenRef.current });
         })
         .catch(() => {
           if (currentId === searchId.current) setResponse(null);
@@ -75,22 +85,50 @@ function FindInFilesBody({ repo, onClose }: { repo: string; onClose: () => void 
   }, [repo, query, caseSensitive, filePattern]);
 
   const matches = response?.matches ?? [];
-  useEffect(() => {
-    listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [active]);
 
-  const jump = (item: SearchMatchItem) => {
+  const jump = useCallback((item: SearchMatchItem) => {
     onClose();
     openSourceAtLine(item.path, item.lineNumber, false);
-  };
+  }, [onClose, openSourceAtLine]);
+
+  const renderRow = useCallback((item: SearchMatchItem, index: number) => (
+    <button
+      type="button"
+      role="option"
+      aria-selected={index === active}
+      data-index={index}
+      onClick={() => jump(item)}
+      style={{ height: SEARCH_ROW_HEIGHT }}
+      className={`flex w-full flex-col justify-center gap-0.5 rounded-md px-2.5 text-left transition-colors duration-100 ${index === active ? "bg-selected" : "hover:bg-hover"}`}
+    >
+      <div className="flex w-full items-center gap-2">
+        <FileIcon name={baseName(item.path)} size={13} />
+        <span className="truncate font-mono text-xs text-primary">{item.path}</span>
+        <span className="ml-auto shrink-0 font-mono text-[11px] text-muted">Ln {item.lineNumber}</span>
+      </div>
+      <HighlightLine
+        text={item.lineText.trimStart()}
+        column={Math.max(1, item.column - (item.lineText.length - item.lineText.trimStart().length))}
+        length={item.matchLength}
+      />
+    </button>
+  ), [active, jump]);
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      if (matches.length) setActive((i) => Math.min(matches.length - 1, i + 1));
+      if (!matches.length) return;
+      const next = Math.min(matches.length - 1, active + 1);
+      setActive(next);
+      scrollTokenRef.current += 1;
+      setScrollRequest({ index: next, token: scrollTokenRef.current });
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      if (matches.length) setActive((i) => Math.max(0, i - 1));
+      if (!matches.length) return;
+      const next = Math.max(0, active - 1);
+      setActive(next);
+      scrollTokenRef.current += 1;
+      setScrollRequest({ index: next, token: scrollTokenRef.current });
     } else if (event.key === "Enter" && matches[active]) {
       event.preventDefault();
       jump(matches[active]);
@@ -150,30 +188,21 @@ function FindInFilesBody({ repo, onClose }: { repo: string; onClose: () => void 
           )}
         </div>
 
-        <div ref={listRef} role="listbox" aria-label="Search results" className="max-h-[26rem] overflow-auto p-1.5">
-          {matches.map((item, index) => (
-            <button
-              key={`${item.path}:${item.lineNumber}:${item.column}:${index}`}
-              type="button"
-              role="option"
-              aria-selected={index === active}
-              data-index={index}
-              onMouseEnter={() => setActive(index)}
-              onClick={() => jump(item)}
-              className={`flex w-full flex-col gap-0.5 rounded-md px-2.5 py-1.5 text-left transition-colors duration-100 ${index === active ? "bg-selected" : "hover:bg-hover"}`}
-            >
-              <div className="flex items-center gap-2">
-                <FileIcon name={baseName(item.path)} size={13} />
-                <span className="truncate font-mono text-xs text-primary">{item.path}</span>
-                <span className="ml-auto shrink-0 font-mono text-[11px] text-muted">Ln {item.lineNumber}</span>
-              </div>
-              <HighlightLine text={item.lineText.trimStart()} column={Math.max(1, item.column - (item.lineText.length - item.lineText.trimStart().length))} length={item.matchLength} />
-            </button>
-          ))}
-          {!loading && response && !matches.length && (
-            <div className="p-8 text-center text-ui text-muted">No matches found for “{query}”</div>
-          )}
-        </div>
+        <VirtualList
+          items={matches}
+          rowHeight={SEARCH_ROW_HEIGHT}
+          renderRow={renderRow}
+          getKey={getMatchKey}
+          scrollToIndex={scrollRequest}
+          role="listbox"
+          ariaLabel="Search results"
+          className="max-h-[56vh] p-1.5"
+          emptyState={
+            !loading && response ? (
+              <div className="p-8 text-center text-ui text-muted">No matches found for “{query}”</div>
+            ) : undefined
+          }
+        />
       </div>
     </dialog>
   );

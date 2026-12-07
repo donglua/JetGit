@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fuzzyFilterFiles, scorePathMatch } from "../fuzzyMatch";
+import { fuzzyFilterFiles, fuzzyFilterPrepared, prepareFuzzyFiles, scorePathMatch } from "../fuzzyMatch";
 
 describe("fuzzyMatch", () => {
   const sample = [
@@ -28,5 +28,30 @@ describe("fuzzyMatch", () => {
   it("filters out non-matching paths and respects limit", () => {
     expect(fuzzyFilterFiles(sample, "zzzzzz")).toEqual([]);
     expect(fuzzyFilterFiles(sample, "", 2)).toEqual(sample.slice(0, 2));
+  });
+
+  it("fuzzyFilterPrepared matches fuzzyFilterFiles results without repeated lowercasing", () => {
+    const files = ["src/App.tsx", "src/features/editor/SourceEditor.tsx", "README.md"];
+    const prepared = prepareFuzzyFiles(files);
+    expect(fuzzyFilterPrepared(prepared, "srced", 60)).toEqual(fuzzyFilterFiles(files, "srced", 60));
+  });
+
+  it("fuzzyFilterPrepared handles empty queries, whitespace, limits, and tie-breaks", () => {
+    const files = [
+      "src/b/File.ts",
+      "src/a/file.ts",
+      "src/A/file.ts",
+      "docs/guide.md",
+      "root.txt",
+    ];
+    const prepared = prepareFuzzyFiles(files);
+    expect(prepared[0]).toEqual({ path: "src/b/File.ts", lower: "src/b/file.ts", nameStart: 6 });
+    expect(prepared[4]).toEqual({ path: "root.txt", lower: "root.txt", nameStart: 0 });
+    expect(fuzzyFilterPrepared(prepared, "   ", 3)).toEqual(files.slice(0, 3));
+    expect(fuzzyFilterPrepared(prepared, "  FILE.TS ", 60)).toEqual([
+      "src/A/file.ts",
+      "src/a/file.ts",
+      "src/b/File.ts",
+    ]);
   });
 });

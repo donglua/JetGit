@@ -3,12 +3,22 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../../api/tauri";
 import FileIcon from "../../components/FileIcon";
 import SplitPane from "../../components/SplitPane";
+import VirtualList from "../../components/VirtualList";
 import { Badge, Button, IconButton } from "../../components/ui";
 import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { asAppError, type BranchCompareResult } from "../../types/ipc";
+import { asAppError, type BranchCompareResult, type CommitFileChange, type CommitLogItem } from "../../types/ipc";
 import { formatRelativeTime } from "../../utils/time";
+
+function getCommitKey(commit: CommitLogItem): string {
+  return commit.hash;
+}
+
+function getFileKey(file: CommitFileChange): string {
+  return `${file.status}:${file.path}`;
+}
 
 export default function BranchCompareView({ tab }: { tab: WorkbenchTab }) {
   const repo = tab.repoPath;
@@ -17,6 +27,8 @@ export default function BranchCompareView({ tab }: { tab: WorkbenchTab }) {
   const openCompare = useEditorStore((state) => state.openCompare);
   const openRangeDiff = useEditorStore((state) => state.openRangeDiff);
   const selectCommit = useGitStore((state) => state.selectCommit);
+  const uiFontSize = useSettingsStore((state) => state.uiFontSize);
+  const rowHeight = Math.max(36, Math.ceil(uiFontSize * 1.5) + 16);
   const [result, setResult] = useState<BranchCompareResult | null>(null);
   const [direction, setDirection] = useState<"ahead" | "behind">("ahead");
   const [loading, setLoading] = useState(true);
@@ -40,6 +52,43 @@ export default function BranchCompareView({ tab }: { tab: WorkbenchTab }) {
   }, [load]);
 
   const commits = result ? (direction === "ahead" ? result.commitsAhead : result.commitsBehind) : [];
+
+  const renderCommitRow = useCallback((commit: CommitLogItem) => (
+    <button
+      type="button"
+      onClick={() => {
+        const workspace = useWorkspaceStore.getState();
+        if (!workspace.logVisible) workspace.toggleLog();
+        void selectCommit(repo, commit.hash);
+      }}
+      style={{ height: rowHeight }}
+      className="flex w-full items-center gap-2.5 border-b border-line px-3 text-left text-ui transition-colors duration-150 hover:bg-hover"
+    >
+      <GitCommitHorizontal size={13} className="shrink-0 text-accent-text" />
+      <span className="shrink-0 font-mono text-[11px] text-accent-text">{commit.shortHash}</span>
+      <span className="min-w-0 flex-1 truncate text-primary" title={commit.subject}>{commit.subject}</span>
+      <span className="shrink-0 font-mono text-[11px] text-muted">{formatRelativeTime(commit.timestamp)}</span>
+    </button>
+  ), [repo, rowHeight, selectCommit]);
+
+  const renderFileRow = useCallback((file: CommitFileChange) => {
+    if (!result) return null;
+    return (
+      <button
+        type="button"
+        onClick={() => openRangeDiff(result.mergeBase, result.targetRef, file.path, file.oldPath, true)}
+        onDoubleClick={() => openRangeDiff(result.mergeBase, result.targetRef, file.path, file.oldPath, false)}
+        style={{ height: rowHeight }}
+        className="flex w-full items-center gap-2 border-b border-line px-3 text-left text-ui transition-colors duration-150 hover:bg-hover"
+        title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+      >
+        <span className="w-4 shrink-0 text-center font-mono text-[11px] text-muted">{file.status}</span>
+        <FileIcon name={file.path} size={14} />
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-primary">{file.path}</span>
+        {file.oldPath && <span className="shrink-0 font-mono text-[11px] text-muted">← {file.oldPath}</span>}
+      </button>
+    );
+  }, [openRangeDiff, result, rowHeight]);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-editor">
@@ -107,29 +156,20 @@ export default function BranchCompareView({ tab }: { tab: WorkbenchTab }) {
                   Commits Behind ({result.behind})
                 </Button>
               </div>
-              <div className="min-h-0 flex-1 overflow-auto divide-y divide-line">
-                {commits.length ? commits.map((commit) => (
-                  <button
-                    key={commit.hash}
-                    type="button"
-                    onClick={() => {
-                      const workspace = useWorkspaceStore.getState();
-                      if (!workspace.logVisible) workspace.toggleLog();
-                      void selectCommit(repo, commit.hash);
-                    }}
-                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-ui transition-colors duration-150 hover:bg-hover"
-                  >
-                    <GitCommitHorizontal size={13} className="shrink-0 text-accent-text" />
-                    <span className="shrink-0 font-mono text-[11px] text-accent-text">{commit.shortHash}</span>
-                    <span className="min-w-0 flex-1 truncate text-primary" title={commit.subject}>{commit.subject}</span>
-                    <span className="shrink-0 font-mono text-[11px] text-muted">{formatRelativeTime(commit.timestamp)}</span>
-                  </button>
-                )) : (
+              <VirtualList
+                key={direction}
+                items={commits}
+                rowHeight={rowHeight}
+                renderRow={renderCommitRow}
+                getKey={getCommitKey}
+                ariaLabel={`Commits ${direction}`}
+                className="min-h-0 flex-1"
+                emptyState={
                   <div className="p-6 text-center text-ui text-muted">
                     No commits {direction}
                   </div>
-                )}
-              </div>
+                }
+              />
             </div>
           }
           second={
@@ -141,27 +181,19 @@ export default function BranchCompareView({ tab }: { tab: WorkbenchTab }) {
                   {result.mergeBase.slice(0, 7)}..{targetRef}
                 </span>
               </div>
-              <div className="min-h-0 flex-1 overflow-auto divide-y divide-line">
-                {result.files.length ? result.files.map((file) => (
-                  <button
-                    key={`${file.status}:${file.path}`}
-                    type="button"
-                    onClick={() => openRangeDiff(result.mergeBase, result.targetRef, file.path, file.oldPath, true)}
-                    onDoubleClick={() => openRangeDiff(result.mergeBase, result.targetRef, file.path, file.oldPath, false)}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-ui transition-colors duration-150 hover:bg-hover"
-                    title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-                  >
-                    <span className="w-4 shrink-0 text-center font-mono text-[11px] text-muted">{file.status}</span>
-                    <FileIcon name={file.path} size={14} />
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-primary">{file.path}</span>
-                    {file.oldPath && <span className="shrink-0 font-mono text-[11px] text-muted">← {file.oldPath}</span>}
-                  </button>
-                )) : (
+              <VirtualList
+                items={result.files}
+                rowHeight={rowHeight}
+                renderRow={renderFileRow}
+                getKey={getFileKey}
+                ariaLabel="Changed files"
+                className="min-h-0 flex-1"
+                emptyState={
                   <div className="p-6 text-center text-ui text-muted">
                     No file differences between merge base and {targetRef}
                   </div>
-                )}
-              </div>
+                }
+              />
             </div>
           }
         />
