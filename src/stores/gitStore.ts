@@ -252,7 +252,7 @@ export const useGitStore = create<GitState>((set, get) => ({
       refreshCoordinator.markSelfMutation(repoPath, ["status"]);
       await get().refreshStatus(repoPath);
     }
-    catch (error) { fail(error); }
+    catch (error) { fail(error); refreshCoordinator.markSelfMutation(repoPath, ["status"]); await get().refreshStatus(repoPath); }
     finally { set({ busyAction: null }); }
   },
   checkoutBranch: async (repoPath, name) => {
@@ -272,7 +272,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ busyAction: `delete:${name}` });
     try {
       await api.deleteBranch(repoPath, name, force);
-      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
+      refreshCoordinator.markSelfMutation(repoPath, ["branches"]);
       await get().refreshBranches(repoPath);
       notify({ tone: "success", title: `Deleted branch ${name}` });
       return "deleted";
@@ -320,7 +320,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ busyAction: `delete-tag:${name}` });
     try {
       await api.deleteTag(repoPath, name);
-      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
+      refreshCoordinator.markSelfMutation(repoPath, ["tags", "log"]);
       await Promise.all([get().refreshTags(repoPath), get().loadLog(repoPath, true)]);
       notify({ tone: "success", title: `Deleted tag ${name}` });
     } catch (error) { fail(error); }
@@ -576,7 +576,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     try {
       await api.dropStash(repoPath, reference);
       if (get().selectedStash?.reference === reference) set({ selectedStash: null });
-      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
+      refreshCoordinator.markSelfMutation(repoPath, ["stashes"]);
       await get().refreshStashes(repoPath);
       notify({ tone: "success", title: `Dropped ${reference}` });
     } catch (error) { fail(error); }

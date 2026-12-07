@@ -308,13 +308,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   batchBumpTabMtime: (tabIds, mtimeMs) => {
     if (tabIds.length === 0) return;
     const targetIds = new Set(tabIds);
-    const nextMtime = mtimeMs ?? Date.now();
+    const now = Date.now();
     set((state) => {
       let changed = false;
       const tabs = state.tabs.map((item) => {
         if (!targetIds.has(item.id) || isTabDirty(state, item.id)) return item;
         changed = true;
-        return { ...item, mtimeMs: nextMtime };
+        return { ...item, mtimeMs: mtimeMs ?? Math.max(now, (item.mtimeMs ?? 0) + 1) };
       });
       return changed ? { tabs } : state;
     });

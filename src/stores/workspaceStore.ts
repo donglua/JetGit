@@ -288,15 +288,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await Promise.all(requests.map(async ({ relDir, key, request }) => {
       try {
         const children = await api.listDirectory(repo, relDir, showIgnored);
-        if (!isCurrentRepoRequest(repo, generation) || directoryRequests.get(key) !== request) return;
+        if (!isCurrentRepoRequest(repo, generation) || get().showIgnored !== showIgnored || directoryRequests.get(key) !== request) return;
         updates[relDir] = children;
       } catch (error) {
-        if (isCurrentRepoRequest(repo, generation) && directoryRequests.get(key) === request && firstError === null) {
+        if (isCurrentRepoRequest(repo, generation) && get().showIgnored === showIgnored && directoryRequests.get(key) === request && firstError === null) {
           firstError = error;
         }
       }
     }));
-    if (!isCurrentRepoRequest(repo, generation)) return;
+    if (!isCurrentRepoRequest(repo, generation) || get().showIgnored !== showIgnored) return;
     if (Object.keys(updates).length > 0) {
       set((state) => ({ directoryChildren: { ...state.directoryChildren, ...updates } }));
     }

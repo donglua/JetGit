@@ -15,6 +15,9 @@ vi.mock("../../api/tauri", () => ({
     listStashes: vi.fn(),
     getRecentCommitMessages: vi.fn(),
     rollbackFile: vi.fn(),
+    deleteBranch: vi.fn(),
+    dropStash: vi.fn(),
+    deleteTag: vi.fn(),
   },
 }));
 
@@ -25,6 +28,9 @@ const mockedListTags = vi.mocked(api.listTags);
 const mockedListStashes = vi.mocked(api.listStashes);
 const mockedGetRecentCommitMessages = vi.mocked(api.getRecentCommitMessages);
 const mockedRollbackFile = vi.mocked(api.rollbackFile);
+const mockedDeleteBranch = vi.mocked(api.deleteBranch);
+const mockedDropStash = vi.mocked(api.dropStash);
+const mockedDeleteTag = vi.mocked(api.deleteTag);
 
 const defaultStatus: RepoStatus = {
   isGitRepo: true,
@@ -74,6 +80,9 @@ describe("gitStore loadLog behavior", () => {
     mockedListStashes.mockReset().mockResolvedValue([]);
     mockedGetRecentCommitMessages.mockReset().mockResolvedValue([]);
     mockedRollbackFile.mockReset().mockResolvedValue(undefined);
+    mockedDeleteBranch.mockReset().mockResolvedValue(undefined);
+    mockedDropStash.mockReset().mockResolvedValue(undefined);
+    mockedDeleteTag.mockReset().mockResolvedValue(undefined);
     useWorkspaceStore.setState({ logVisible: false });
     useGitStore.setState({
       status: defaultStatus,
@@ -199,5 +208,44 @@ describe("gitStore loadLog behavior", () => {
     expect(mockedGetStatus).toHaveBeenCalledTimes(1);
     expect(useGitStore.getState().busyAction).toBeNull();
     expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "status", ["src/a.ts"])).toBe(true);
+  });
+
+  it("rollbackFiles still refreshes status when a file rollback fails mid-batch", async () => {
+    mockedRollbackFile
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("permission denied"));
+
+    await useGitStore.getState().rollbackFiles("/repo-a", [
+      { path: "src/a.ts", isUntracked: false },
+      { path: "src/b.ts", isUntracked: false },
+    ]);
+
+    expect(mockedGetStatus).toHaveBeenCalledTimes(1);
+    expect(useGitStore.getState().busyAction).toBeNull();
+    expect(useGitStore.getState().errorToast?.message).toContain("permission denied");
+  });
+
+  it("deleteBranch, dropStash, and deleteTag narrow self-mutation suppression to refreshed scopes", async () => {
+    await useGitStore.getState().deleteBranch("/repo-a", "feature/old");
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "branches", [".git/refs/heads/feature/old"])).toBe(true);
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "log", [".git/refs/heads/feature/old"])).toBe(false);
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "status", [".git/refs/heads/feature/old"])).toBe(false);
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "tags", [".git/refs/heads/feature/old"])).toBe(false);
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "stashes", [".git/refs/heads/feature/old"])).toBe(false);
+
+    refreshCoordinator.reset();
+    await useGitStore.getState().dropStash("/repo-a", "stash@{0}");
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "stashes", [".git/refs/stash"])).toBe(true);
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "log", [".git/refs/stash"])).toBe(false);
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "status", [".git/refs/stash"])).toBe(false);
+
+    refreshCoordinator.reset();
+    mockedGetLogPage.mockResolvedValueOnce([]);
+    await useGitStore.getState().deleteTag("/repo-a", "v1.0.0");
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "tags", [".git/refs/tags/v1.0.0"])).toBe(true);
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "log", [".git/refs/tags/v1.0.0"])).toBe(true);
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "status", [".git/refs/tags/v1.0.0"])).toBe(false);
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "branches", [".git/refs/tags/v1.0.0"])).toBe(false);
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "stashes", [".git/refs/tags/v1.0.0"])).toBe(false);
   });
 });

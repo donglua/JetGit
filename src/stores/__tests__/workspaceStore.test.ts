@@ -175,4 +175,18 @@ describe("workspaceStore parallel loading and session restoration", () => {
     expect(useWorkspaceStore.getState().directoryChildren["src/a"]).toBeDefined();
     expect(useWorkspaceStore.getState().directoryChildren["src/a/b"]).toBeDefined();
   });
+
+  it("loadDirectories discards stale results when showIgnored changes mid-flight", async () => {
+    activateRepo("/repo-a");
+    useWorkspaceStore.setState({ activeRepo: "/repo-a", showIgnored: false });
+    let resolveDir!: (entries: DirEntry[]) => void;
+    mockedListDirectory.mockImplementationOnce(() => new Promise((resolve) => { resolveDir = resolve; }));
+
+    const pending = useWorkspaceStore.getState().loadDirectories(["src"]);
+    useWorkspaceStore.setState({ showIgnored: true });
+    resolveDir([makeEntry("src/ignored-stale.ts")]);
+    await pending;
+
+    expect(useWorkspaceStore.getState().directoryChildren["src"]).toBeUndefined();
+  });
 });

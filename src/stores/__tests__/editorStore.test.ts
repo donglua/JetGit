@@ -641,6 +641,21 @@ describe("editorStore batchBumpTabMtime and self-mutation tracking", () => {
     unsub();
   });
 
+  it("batchBumpTabMtime strictly advances mtimeMs even within the same millisecond", () => {
+    const spy = vi.spyOn(Date, "now").mockReturnValue(5000);
+    try {
+      useEditorStore.getState().openSource("a.ts");
+      const tabId = useEditorStore.getState().activeTabId!;
+      useEditorStore.getState().batchBumpTabMtime([tabId]);
+      expect(useEditorStore.getState().tabs[0].mtimeMs).toBe(5000);
+
+      useEditorStore.getState().batchBumpTabMtime([tabId]);
+      expect(useEditorStore.getState().tabs[0].mtimeMs).toBe(5001);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("saveActiveTab marks status self-mutation for the saved file path", async () => {
     mockedWrite.mockResolvedValueOnce(555);
     useEditorStore.getState().openSource("saved.ts");
