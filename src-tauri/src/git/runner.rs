@@ -24,14 +24,15 @@ struct CachedRepoMeta {
     expires_at: Instant,
 }
 
+fn read_semaphore_permits() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(4, 8)
+}
+
 fn read_semaphore() -> &'static Semaphore {
-    READ_SEMAPHORE.get_or_init(|| {
-        let permits = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .clamp(4, 8);
-        Semaphore::new(permits)
-    })
+    READ_SEMAPHORE.get_or_init(|| Semaphore::new(read_semaphore_permits()))
 }
 
 fn repo_meta_cache() -> &'static RwLock<HashMap<PathBuf, CachedRepoMeta>> {
@@ -277,8 +278,10 @@ impl GitRunner {
             (raw_git_dir, None)
         };
 
-        let git_dir_path = PathBuf::from(raw_git_dir);
-        let git_dir = if git_dir_path.is_absolute() {
+        let git_dir_path = PathBuf::from(&raw_git_dir);
+        let git_dir = if raw_git_dir == "." {
+            key.clone()
+        } else if git_dir_path.is_absolute() {
             git_dir_path
         } else {
             key.join(git_dir_path)
@@ -419,10 +422,9 @@ mod tests {
             .unwrap();
 
         let git_dir = GitRunner::resolve_git_dir(repo).await.unwrap();
-        assert_eq!(
-            git_dir,
-            tokio::fs::canonicalize(repo).await.unwrap()
-        );
+        let canonical_repo = tokio::fs::canonicalize(repo).await.unwrap();
+        assert_eq!(git_dir, canonical_repo);
+        assert_eq!(git_dir.to_string_lossy(), canonical_repo.to_string_lossy());
         assert!(matches!(
             GitRunner::resolve_repo_root(repo).await,
             Err(AppError::NotAGitRepo(_))
@@ -432,7 +434,7 @@ mod tests {
     #[test]
     fn default_options_and_read_semaphore_are_bounded() {
         assert_eq!(GitRunOptions::default().timeout, Some(Duration::from_secs(30)));
-        let permits = read_semaphore().available_permits();
+        let permits = read_semaphore_permits();
         assert!((4..=8).contains(&permits), "unexpected permits: {permits}");
     }
 }
