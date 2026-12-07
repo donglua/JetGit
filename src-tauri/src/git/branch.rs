@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -316,7 +317,15 @@ pub async fn abort_operation(repo: &Path) -> AppResult<()> {
 }
 
 pub async fn git_fetch(repo: &Path) -> AppResult<SyncResult> {
-    let output = GitRunner::run(repo, &["fetch", "--prune"], GitRunOptions::default()).await?;
+    let output = GitRunner::run(
+        repo,
+        &["fetch", "--prune"],
+        GitRunOptions {
+            timeout: Some(Duration::from_secs(180)),
+            ..Default::default()
+        },
+    )
+    .await?;
     Ok(SyncResult::from_output(&output))
 }
 
@@ -324,7 +333,10 @@ pub async fn git_pull(repo: &Path, rebase: bool) -> AppResult<SyncResult> {
     let output = GitRunner::run(
         repo,
         &["pull", if rebase { "--rebase" } else { "--no-rebase" }],
-        GitRunOptions::default(),
+        GitRunOptions {
+            timeout: Some(Duration::from_secs(180)),
+            ..Default::default()
+        },
     )
     .await?;
     Ok(SyncResult::from_output(&output))
@@ -533,7 +545,15 @@ pub async fn git_push(
         args.push(r);
         args.push(&current_branch);
     }
-    let output = GitRunner::run(repo, &args, GitRunOptions::default()).await?;
+    let output = GitRunner::run(
+        repo,
+        &args,
+        GitRunOptions {
+            timeout: Some(Duration::from_secs(180)),
+            ..Default::default()
+        },
+    )
+    .await?;
     Ok(SyncResult::from_output(&output))
 }
 
