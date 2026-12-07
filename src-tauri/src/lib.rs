@@ -42,9 +42,57 @@ fn get_window_bootstrap(
     window::registry(&app).get_bootstrap(window.label())
 }
 
+const STARTUP_RESTORE_FALLBACK_DELAY_MS: u64 = 600;
+const STARTUP_RESTORE_STAGGER_DELAY_MS: u64 = 150;
+
+fn flush_pending_restore_windows(app: &AppHandle) {
+    let repos = window::registry(app).take_pending_restore_repos();
+    if repos.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for repo in repos {
+            tokio::time::sleep(std::time::Duration::from_millis(
+                STARTUP_RESTORE_STAGGER_DELAY_MS,
+            ))
+            .await;
+            let registry = window::registry(&app);
+            if registry.is_quit_in_progress() {
+                break;
+            }
+            if registry.find_window_by_repo(&repo).is_some() {
+                continue;
+            }
+            if let Err(error) =
+                window::spawn_window_with_persist(&app, Some(repo.clone()), None, false)
+            {
+                eprintln!("JetGit: cannot restore window for {repo}: {error}");
+            }
+        }
+    });
+}
+
+fn emit_drag_hover_if_changed<R: Runtime>(window: &tauri::Window<R>, active: bool) {
+    let label = window.label();
+    if window
+        .state::<window::WindowRegistry>()
+        .set_drag_hover(label, active)
+    {
+        let _ = window.emit_to(
+            label,
+            "window:drag-hover",
+            window::DragHoverPayload { active },
+        );
+    }
+}
+
 #[tauri::command]
 fn mark_frontend_ready(app: AppHandle, window: tauri::WebviewWindow) {
     window::registry(&app).set_frontend_ready(window.label());
+    if window.label() == window::MAIN_WINDOW_LABEL {
+        flush_pending_restore_windows(&app);
+    }
 }
 
 #[tauri::command]
@@ -288,10 +336,17 @@ fn apply_startup_targets(app: &AppHandle) {
             None => registry.register_window(window::MAIN_WINDOW_LABEL, None, None),
         }
     }
-    for repo in repos.iter().skip(1) {
-        if let Err(error) = window::spawn_window(app, Some(repo.clone()), None) {
-            eprintln!("JetGit: cannot restore window for {repo}: {error}");
-        }
+    let remaining: Vec<String> = repos.into_iter().skip(1).collect();
+    if !remaining.is_empty() {
+        registry.set_pending_restore_repos(remaining);
+        let fallback_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(
+                STARTUP_RESTORE_FALLBACK_DELAY_MS,
+            ))
+            .await;
+            flush_pending_restore_windows(&fallback_app);
+        });
     }
 }
 
@@ -325,32 +380,24 @@ pub fn run() {
                     let app = app.clone();
                     tauri::async_runtime::spawn(async move {
                         app.state::<commands::fs::WatcherState>().unwatch(&label).await;
-                        let registry = app.state::<window::WindowRegistry>();
-                        registry.remove_window(&label);
-                        let _ = registry.save_persisted_repos_if_non_empty();
+                        app.state::<window::WindowRegistry>().remove_window(&label);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = app
+                                .state::<window::WindowRegistry>()
+                                .save_persisted_repos_if_non_empty();
+                        })
+                        .await;
                     });
                 }
                 WindowEvent::DragDrop(tauri::DragDropEvent::Enter { .. })
                 | WindowEvent::DragDrop(tauri::DragDropEvent::Over { .. }) => {
-                    let _ = window.emit_to(
-                        window.label(),
-                        "window:drag-hover",
-                        window::DragHoverPayload { active: true },
-                    );
+                    emit_drag_hover_if_changed(window, true);
                 }
                 WindowEvent::DragDrop(tauri::DragDropEvent::Leave) => {
-                    let _ = window.emit_to(
-                        window.label(),
-                        "window:drag-hover",
-                        window::DragHoverPayload { active: false },
-                    );
+                    emit_drag_hover_if_changed(window, false);
                 }
                 WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
-                    let _ = window.emit_to(
-                        window.label(),
-                        "window:drag-hover",
-                        window::DragHoverPayload { active: false },
-                    );
+                    emit_drag_hover_if_changed(window, false);
                     let webview = window.get_webview_window(window.label());
                     if let (Some(path), Some(webview)) = (paths.first(), webview) {
                         if let Err(error) = window::handle_dropped_path(app, &webview, path) {

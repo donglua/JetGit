@@ -73,6 +73,7 @@ struct WindowEntry {
     pending_open_file: Option<String>,
     frontend_ready: bool,
     allow_close: bool,
+    drag_hover: bool,
 }
 
 struct RegistryInner {
@@ -80,16 +81,28 @@ struct RegistryInner {
     window_order: Vec<String>,
     quit_in_progress: bool,
     pending_quit_windows: Vec<String>,
+    pending_restore_repos: Vec<String>,
     next_seq: u64,
     config_path: PathBuf,
 }
 
-pub struct WindowRegistry(Mutex<RegistryInner>);
+pub struct WindowRegistry {
+    inner: Mutex<RegistryInner>,
+    persist_lock: Mutex<()>,
+}
 
-fn lock_inner(registry: &Mutex<RegistryInner>) -> MutexGuard<'_, RegistryInner> {
-    registry
+fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn raw_open_repos(inner: &RegistryInner) -> Vec<String> {
+    inner
+        .window_order
+        .iter()
+        .filter_map(|label| inner.windows.get(label)?.repo_path.clone())
+        .collect()
 }
 
 fn entry_mut<'a>(inner: &'a mut RegistryInner, label: &str) -> &'a mut WindowEntry {
@@ -412,14 +425,18 @@ fn repo_relative_path(repo: &Path, file: &Path) -> Option<PathBuf> {
 
 impl WindowRegistry {
     pub fn new(config_path: PathBuf) -> Self {
-        Self(Mutex::new(RegistryInner {
-            windows: HashMap::new(),
-            window_order: Vec::new(),
-            quit_in_progress: false,
-            pending_quit_windows: Vec::new(),
-            next_seq: 0,
-            config_path,
-        }))
+        Self {
+            inner: Mutex::new(RegistryInner {
+                windows: HashMap::new(),
+                window_order: Vec::new(),
+                quit_in_progress: false,
+                pending_quit_windows: Vec::new(),
+                pending_restore_repos: Vec::new(),
+                next_seq: 0,
+                config_path,
+            }),
+            persist_lock: Mutex::new(()),
+        }
     }
 
     pub fn register_window(
@@ -428,27 +445,50 @@ impl WindowRegistry {
         repo_path: Option<String>,
         initial_file: Option<String>,
     ) {
-        let mut inner = lock_inner(&self.0);
+        let mut inner = lock_mutex(&self.inner);
         let entry = entry_mut(&mut inner, label);
         entry.repo_path = normalize_repo_string(repo_path);
         entry.pending_open_file = initial_file;
         entry.allow_close = false;
+        entry.drag_hover = false;
     }
 
     pub fn remove_window(&self, label: &str) {
-        let mut inner = lock_inner(&self.0);
+        let mut inner = lock_mutex(&self.inner);
         inner.windows.remove(label);
         inner.window_order.retain(|existing| existing != label);
         inner.pending_quit_windows.retain(|existing| existing != label);
     }
 
     pub fn set_frontend_ready(&self, label: &str) {
-        let mut inner = lock_inner(&self.0);
+        let mut inner = lock_mutex(&self.inner);
         entry_mut(&mut inner, label).frontend_ready = true;
     }
 
+    pub fn set_drag_hover(&self, label: &str, active: bool) -> bool {
+        let mut inner = lock_mutex(&self.inner);
+        let Some(entry) = inner.windows.get_mut(label) else {
+            return false;
+        };
+        if entry.drag_hover == active {
+            return false;
+        }
+        entry.drag_hover = active;
+        true
+    }
+
+    pub fn set_pending_restore_repos(&self, repos: Vec<String>) {
+        let mut inner = lock_mutex(&self.inner);
+        inner.pending_restore_repos = repos;
+    }
+
+    pub fn take_pending_restore_repos(&self) -> Vec<String> {
+        let mut inner = lock_mutex(&self.inner);
+        std::mem::take(&mut inner.pending_restore_repos)
+    }
+
     pub fn get_bootstrap(&self, label: &str) -> WindowBootstrap {
-        let inner = lock_inner(&self.0);
+        let inner = lock_mutex(&self.inner);
         match inner.windows.get(label) {
             Some(entry) => WindowBootstrap {
                 label: label.to_string(),
@@ -465,7 +505,7 @@ impl WindowRegistry {
 
     pub fn find_window_by_repo(&self, repo_path: &str) -> Option<String> {
         let target = normalize_repo_path(Path::new(repo_path.trim()));
-        let inner = lock_inner(&self.0);
+        let inner = lock_mutex(&self.inner);
         inner.window_order.iter().find_map(|label| {
             let entry = inner.windows.get(label)?;
             let candidate = normalize_repo_path(Path::new(entry.repo_path.as_deref()?));
@@ -480,7 +520,7 @@ impl WindowRegistry {
     /// Callers that need a file opened pass it through `set_pending_open_file`
     /// explicitly.
     pub fn set_window_repo(&self, label: &str, repo_path: Option<String>) {
-        let mut inner = lock_inner(&self.0);
+        let mut inner = lock_mutex(&self.inner);
         let entry = entry_mut(&mut inner, label);
         entry.repo_path = normalize_repo_string(repo_path);
         entry.pending_open_file = None;
@@ -488,18 +528,18 @@ impl WindowRegistry {
 
     /// Currently registered (normalized) repository of `label`.
     pub fn window_repo(&self, label: &str) -> Option<String> {
-        let inner = lock_inner(&self.0);
+        let inner = lock_mutex(&self.inner);
         inner.windows.get(label)?.repo_path.clone()
     }
 
     /// Records the repository-relative file the window must open once it boots.
     pub fn set_pending_open_file(&self, label: &str, file_path: Option<String>) {
-        let mut inner = lock_inner(&self.0);
+        let mut inner = lock_mutex(&self.inner);
         entry_mut(&mut inner, label).pending_open_file = file_path;
     }
 
     pub fn should_intercept_window_close(&self, label: &str) -> bool {
-        let inner = lock_inner(&self.0);
+        let inner = lock_mutex(&self.inner);
         inner
             .windows
             .get(label)
@@ -514,7 +554,7 @@ impl WindowRegistry {
         if self.should_intercept_window_close(label) {
             return CloseDecision::Wait;
         }
-        let mut inner = lock_inner(&self.0);
+        let mut inner = lock_mutex(&self.inner);
         if let Some(entry) = inner.windows.get_mut(label) {
             entry.allow_close = true;
         }
@@ -529,7 +569,7 @@ impl WindowRegistry {
     /// Re-entrant calls keep the existing handshake: a duplicate
     /// `ExitRequested` must not re-ask a window that already approved.
     pub fn begin_app_quit(&self) -> Option<String> {
-        let mut inner = lock_inner(&self.0);
+        let mut inner = lock_mutex(&self.inner);
         if inner.quit_in_progress {
             return inner.pending_quit_windows.first().cloned();
         }
@@ -566,7 +606,7 @@ impl WindowRegistry {
     /// window, or advances the quit handshake until it yields
     /// [`CloseDecision::ExitApp`].
     pub fn handle_close_response(&self, label: &str, allow: bool) -> CloseDecision {
-        let mut inner = lock_inner(&self.0);
+        let mut inner = lock_mutex(&self.inner);
         if !allow {
             inner.quit_in_progress = false;
             inner.pending_quit_windows.clear();
@@ -602,20 +642,20 @@ impl WindowRegistry {
     /// macOS keeps the process resident in the Dock after the last window is
     /// closed, unless a real quit was requested.
     pub fn should_prevent_exit_on_macos(&self) -> bool {
-        !lock_inner(&self.0).quit_in_progress
+        !lock_mutex(&self.inner).quit_in_progress
     }
 
     pub fn is_quit_in_progress(&self) -> bool {
-        lock_inner(&self.0).quit_in_progress
+        lock_mutex(&self.inner).quit_in_progress
     }
 
     pub fn current_pending_quit_window(&self) -> Option<String> {
-        lock_inner(&self.0).pending_quit_windows.first().cloned()
+        lock_mutex(&self.inner).pending_quit_windows.first().cloned()
     }
 
     /// Generates the next unique `repo-<n>` label, skipping labels in use.
     pub fn next_window_label(&self) -> String {
-        let mut inner = lock_inner(&self.0);
+        let mut inner = lock_mutex(&self.inner);
         loop {
             inner.next_seq += 1;
             let candidate = format!("repo-{}", inner.next_seq);
@@ -626,13 +666,11 @@ impl WindowRegistry {
     }
 
     pub fn persisted_open_repos(&self) -> Vec<String> {
-        let inner = lock_inner(&self.0);
-        let repos: Vec<String> = inner
-            .window_order
-            .iter()
-            .filter_map(|label| inner.windows.get(label)?.repo_path.clone())
-            .collect();
-        dedupe_persisted_repos(&repos)
+        let raw_repos = {
+            let inner = lock_mutex(&self.inner);
+            raw_open_repos(&inner)
+        };
+        dedupe_persisted_repos(&raw_repos)
     }
 
     /// Atomically persists the open repositories to `windows.json`.
@@ -648,19 +686,16 @@ impl WindowRegistry {
     }
 
     fn write_persisted_repos(&self, skip_when_empty: bool) -> AppResult<()> {
-        let (config_path, repos) = {
-            let inner = lock_inner(&self.0);
-            let repos: Vec<String> = inner
-                .window_order
-                .iter()
-                .filter_map(|label| inner.windows.get(label)?.repo_path.clone())
-                .collect();
-            (inner.config_path.clone(), dedupe_persisted_repos(&repos))
+        let (config_path, raw_repos) = {
+            let inner = lock_mutex(&self.inner);
+            (inner.config_path.clone(), raw_open_repos(&inner))
         };
+        let repos = dedupe_persisted_repos(&raw_repos);
         if skip_when_empty && repos.is_empty() {
             return Ok(());
         }
 
+        let _persist_guard = lock_mutex(&self.persist_lock);
         if let Some(parent) = config_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -770,6 +805,17 @@ mod imp {
         repo_path: Option<String>,
         initial_file: Option<String>,
     ) -> AppResult<String> {
+        spawn_window_with_persist(app, repo_path, initial_file, true)
+    }
+
+    /// Creates a window like [`spawn_window`], persisting `windows.json` only
+    /// when `persist` is `true` so startup restoration can skip redundant writes.
+    pub fn spawn_window_with_persist<R: Runtime>(
+        app: &AppHandle<R>,
+        repo_path: Option<String>,
+        initial_file: Option<String>,
+        persist: bool,
+    ) -> AppResult<String> {
         let label = {
             let registry = registry(app);
             let label = registry.next_window_label();
@@ -781,7 +827,7 @@ mod imp {
             registry(app).remove_window(&label);
             AppError::InvalidRequest(format!("Cannot open a new window: {error}"))
         })?;
-        if repo_path.is_some() {
+        if persist && repo_path.is_some() {
             let _ = registry(app).save_persisted_repos_if_non_empty();
         }
         Ok(label)
@@ -1576,5 +1622,59 @@ mod tests {
         assert_eq!(registry.handle_close_response("repo-1", false), CloseDecision::Wait);
         assert!(!registry.is_quit_in_progress());
         assert_eq!(registry.current_pending_quit_window(), None);
+    }
+
+    #[test]
+    fn drag_hover_deduplicates_repeated_same_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = WindowRegistry::new(dir.path().join("windows.json"));
+        registry.register_window("main", None, None);
+
+        assert!(registry.set_drag_hover("main", true));
+        assert!(!registry.set_drag_hover("main", true));
+        assert!(registry.set_drag_hover("main", false));
+        assert!(!registry.set_drag_hover("main", false));
+        assert!(!registry.set_drag_hover("unknown", true));
+    }
+
+    #[test]
+    fn pending_restore_repos_are_consumed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = WindowRegistry::new(dir.path().join("windows.json"));
+        registry.set_pending_restore_repos(vec!["/a".into(), "/b".into()]);
+        assert_eq!(registry.take_pending_restore_repos(), vec!["/a", "/b"]);
+        assert!(registry.take_pending_restore_repos().is_empty());
+    }
+
+    #[test]
+    fn concurrent_save_persisted_repos_serializes_tmp_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let alpha = dir.path().join("alpha");
+        let beta = dir.path().join("beta");
+        std::fs::create_dir_all(&alpha).unwrap();
+        std::fs::create_dir_all(&beta).unwrap();
+        let config = dir.path().join("windows.json");
+        let registry = std::sync::Arc::new(WindowRegistry::new(config.clone()));
+        registry.register_window("main", Some(repo_string(&alpha)), None);
+        registry.register_window("repo-1", Some(repo_string(&beta)), None);
+
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let reg = std::sync::Arc::clone(&registry);
+                scope.spawn(move || {
+                    for _ in 0..10 {
+                        reg.save_persisted_repos().unwrap();
+                    }
+                });
+            }
+        });
+
+        assert_eq!(
+            WindowRegistry::load_persisted_repos(&config),
+            vec![repo_string(&alpha), repo_string(&beta)]
+        );
+        let mut tmp_name = config.into_os_string();
+        tmp_name.push(".tmp");
+        assert!(!PathBuf::from(tmp_name).exists());
     }
 }
