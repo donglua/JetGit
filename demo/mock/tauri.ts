@@ -10,7 +10,8 @@ import {
 } from "./scenario";
 import type {
   AiConfigView, AiDiffStats, AiModelProfileView, AiPreferences, AiReviewResult, AiStreamEvent,
-  FileDiff, PushPreview, RepoStatus, UpsertAiProfileInput,
+  CliStatus, FileDiff, PushPreview, RegisterWindowRepoResult, RepoStatus, UpsertAiProfileInput,
+  WindowBootstrap,
 } from "../../src/types/ipc";
 
 type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -165,7 +166,24 @@ const demoChatAnswer =
   "The warning is about the last chunk of a stream: a reply that ends without a trailing newline " +
   "stays in the buffer and never reaches the UI. Flushing on stream end fixes it.";
 
+const demoCliStatus = (installed = false): CliStatus => ({
+  supported: true,
+  installed,
+  installPath: installed ? "~/.local/bin/jetgit" : null,
+  inPath: installed,
+  pathHint: null,
+});
+
 const handlers: Record<string, Handler> = {
+  get_window_bootstrap: (): WindowBootstrap => ({ label: "main", initialRepo: null, initialFile: null }),
+  mark_frontend_ready: () => undefined,
+  register_window_repo: (): RegisterWindowRepoResult => ({ redirected: false }),
+  open_new_window: () => forbidden("Opening new windows"),
+  respond_window_close: () => undefined,
+  get_cli_status: () => demoCliStatus(false),
+  install_cli: () => forbidden("Installing the CLI"),
+  uninstall_cli: () => forbidden("Uninstalling the CLI"),
+
   get_git_version: () => "git version 2.47.1 (Apple Git-142)",
   set_git_executable: () => "git version 2.47.1 (Apple Git-142)",
 
