@@ -286,63 +286,73 @@ export const useGitStore = create<GitState>((set, get) => ({
     const selections = get().buildCommitSelections();
     if (selections.length === 0) return get().commit(repoPath, andPush);
 
-    let review = ai.reviewResult;
-    let diffHash: string | null = null;
+    useAiStore.setState({ preCommitChecking: true });
+    let proceedAfterReview = false;
     try {
-      diffHash = await api.aiComputeDiffHash(repoPath, selections, state.amend);
-    } catch {
-      diffHash = null;
-    }
-    // A cached review is reusable only for the exact same selected diff.
-    const cacheHit = Boolean(review && diffHash !== null && review.diffStats.diffHash === diffHash && !ai.reviewError);
-    if (!cacheHit) {
-      useWorkspaceStore.getState().setAiReviewVisible(true);
-      // Pressing Commit while a review is already streaming must wait for that
-      // run rather than cancel it and pay for a second one — or silently abort
-      // and leave the Commit button looking dead.
-      const inFlight = useAiStore.getState().awaitRunningReview();
-      const ok = inFlight ? await inFlight : await useAiStore.getState().runReview(repoPath);
-      const after = useAiStore.getState();
-      if (!ok) {
-        if (after.reviewError && after.reviewError.code !== "AI_CANCELLED") {
-          // An AI outage must never trap an urgent commit.
-          const skip = await confirmAction({
-            title: "AI review failed",
-            message: `${after.reviewError.message}
+      let review = ai.reviewResult;
+      let diffHash: string | null = null;
+      try {
+        diffHash = await api.aiComputeDiffHash(repoPath, selections, state.amend);
+      } catch {
+        diffHash = null;
+      }
+      // A cached review is reusable only for the exact same selected diff.
+      const cacheHit = Boolean(review && diffHash !== null && review.diffStats.diffHash === diffHash && !ai.reviewError);
+      if (!cacheHit) {
+        useWorkspaceStore.getState().setAiReviewVisible(true);
+        // Pressing Commit while a review is already streaming must wait for that
+        // run rather than cancel it and pay for a second one — or silently abort
+        // and leave the Commit button looking dead.
+        const inFlight = useAiStore.getState().awaitRunningReview();
+        const ok = inFlight ? await inFlight : await useAiStore.getState().runReview(repoPath);
+        const after = useAiStore.getState();
+        if (!ok) {
+          if (after.reviewError && after.reviewError.code !== "AI_CANCELLED") {
+            // An AI outage must never trap an urgent commit.
+            const skip = await confirmAction({
+              title: "AI review failed",
+              message: `${after.reviewError.message}
 
 You can skip the review and commit anyway.`,
-            confirmLabel: "Skip Review & Commit",
-            cancelLabel: "Cancel",
-          });
-          if (!skip) return false;
-          return get().commit(repoPath, andPush);
+              confirmLabel: "Skip Review & Commit",
+              cancelLabel: "Cancel",
+            });
+            if (!skip) return false;
+            proceedAfterReview = true;
+          } else {
+            // Cancelled or no review came back: say so rather than doing nothing.
+            notify({
+              tone: "warning",
+              title: "Commit cancelled",
+              message: "The AI review did not finish. Run Commit again to skip the review.",
+            });
+            return false;
+          }
+        } else {
+          review = useAiStore.getState().reviewResult;
         }
-        // Cancelled or no review came back: say so rather than doing nothing.
-        notify({
-          tone: "warning",
-          title: "Commit cancelled",
-          message: "The AI review did not finish. Run Commit again to skip the review.",
-        });
-        return false;
       }
-      review = useAiStore.getState().reviewResult;
-    }
 
-    const dismissed = useAiStore.getState().dismissedFindingIds;
-    const errors = (review?.findings ?? []).filter((finding) => finding.severity === "error" && !dismissed[finding.id]);
-    if (errors.length > 0) {
-      useWorkspaceStore.getState().setAiReviewVisible(true);
-      const first = errors[0]!;
-      const proceed = await confirmAction({
-        title: `AI found ${errors.length} high-risk issue${errors.length === 1 ? "" : "s"}`,
-        message: `${first.title}${first.file ? ` (${first.file}${first.line ? `:${first.line}` : ""})` : ""}
+      if (!proceedAfterReview) {
+        const dismissed = useAiStore.getState().dismissedFindingIds;
+        const errors = (review?.findings ?? []).filter((finding) => finding.severity === "error" && !dismissed[finding.id]);
+        if (errors.length > 0) {
+          useWorkspaceStore.getState().setAiReviewVisible(true);
+          const first = errors[0]!;
+          const proceed = await confirmAction({
+            title: `AI found ${errors.length} high-risk issue${errors.length === 1 ? "" : "s"}`,
+            message: `${first.title}${first.file ? ` (${first.file}${first.line ? `:${first.line}` : ""})` : ""}
 
 Commit anyway and leave these unresolved?`,
-        confirmLabel: "Commit Anyway",
-        cancelLabel: "Review Issues",
-        danger: true,
-      });
-      if (!proceed) return false;
+            confirmLabel: "Commit Anyway",
+            cancelLabel: "Review Issues",
+            danger: true,
+          });
+          if (!proceed) return false;
+        }
+      }
+    } finally {
+      useAiStore.setState({ preCommitChecking: false });
     }
     return get().commit(repoPath, andPush);
   },

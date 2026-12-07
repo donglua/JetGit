@@ -256,7 +256,22 @@ pub async fn build_diff_context(
                 selected_line_indices,
             } => {
                 let selected: HashSet<usize> = selected_line_indices.iter().copied().collect();
-                synthesize_partial_content(&base_text, &working_text, &selected)
+                // Frontend `selected_line_indices` are always computed against HEAD;
+                // under `amend`, `base_text` is `HEAD~1`, so synthesize against
+                // HEAD first and then diff the result against `HEAD~1`.
+                let partial_base = if amend && !status.is_unborn_head && base_rev != Some("HEAD") {
+                    let head_bytes = blob_at(repo, "HEAD", base_path).await?;
+                    match text_content(head_bytes, Vec::new()) {
+                        Ok((head_text, _)) => head_text,
+                        Err(reason) => {
+                            record_skip(&mut fingerprint, &mut skipped, path, base_path, reason);
+                            continue;
+                        }
+                    }
+                } else {
+                    base_text.clone()
+                };
+                synthesize_partial_content(&partial_base, &working_text, &selected)
             }
         };
 
@@ -303,14 +318,21 @@ pub async fn build_diff_context(
             .cmp(&right_size)
             .then_with(|| entries[left].path.cmp(&entries[right].path))
     });
+    let mut non_empty_left = fill_order
+        .iter()
+        .filter(|&&index| !entries[index].diff.is_empty())
+        .count();
 
     // Smallest changes first: one huge generated file must not crowd out the
-    // small, review-relevant ones.
+    // small, review-relevant ones, while small commit sets can still use up to
+    // the full remaining budget instead of wasting 75% at a static quarter cap.
     for index in fill_order {
         let entry = &entries[index];
         if entry.diff.is_empty() {
             continue;
         }
+        let files_left = non_empty_left.max(1);
+        non_empty_left = non_empty_left.saturating_sub(1);
         if remaining < MIN_FILE_BUDGET {
             skipped.push(AiSkippedFile {
                 path: entry.path.clone(),
@@ -318,7 +340,7 @@ pub async fn build_diff_context(
             });
             continue;
         }
-        let allowed = per_file_cap.min(remaining);
+        let allowed = per_file_cap.max(remaining / files_left).min(remaining);
         let needed = entry.diff.chars().count();
         if needed <= allowed {
             diff_text.push_str(&entry.diff);
@@ -702,6 +724,70 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(changed.stats.diff_hash, first_hash);
+    }
+
+    #[tokio::test]
+    async fn amend_partial_selection_synthesizes_against_head() {
+        let temp = init().await;
+        let base: String = (1..=10).map(|index| format!("line{index:02}\n")).collect();
+        write(temp.path(), "app.txt", &base).await;
+        commit_all(temp.path(), "one").await;
+
+        let head = base.replace("line02\n", "head02\n");
+        write(temp.path(), "app.txt", &head).await;
+        commit_all(temp.path(), "two").await;
+
+        let working = head
+            .replace("line05\n", "work05\n")
+            .replace("line09\n", "work09\n");
+        write(temp.path(), "app.txt", &working).await;
+
+        let selected: Vec<usize> = TextDiff::from_lines(&head, &working)
+            .iter_all_changes()
+            .enumerate()
+            .filter_map(|(index, change)| {
+                (change.value() == "line05\n" || change.value() == "work05\n").then_some(index)
+            })
+            .collect();
+
+        let context = build_diff_context(
+            temp.path(),
+            &[FileCommitSelection {
+                path: "app.txt".into(),
+                old_path: None,
+                mode: FileSelectionMode::Partial {
+                    selected_line_indices: selected,
+                },
+            }],
+            true,
+            REVIEW_DIFF_CHAR_BUDGET,
+        )
+        .await
+        .unwrap();
+
+        assert!(context.diff_text.contains("+head02"));
+        assert!(context.diff_text.contains("+work05"));
+        assert!(!context.diff_text.contains("work09"));
+    }
+
+    #[tokio::test]
+    async fn single_large_file_uses_full_budget_beyond_quarter_cap() {
+        let temp = init().await;
+        write(temp.path(), "solo.txt", &bulk("base")).await;
+        commit_all(temp.path(), "base").await;
+        write(temp.path(), "solo.txt", &bulk("work")).await;
+
+        let context = build_diff_context(
+            temp.path(),
+            &[full("solo.txt")],
+            false,
+            COMMIT_DIFF_CHAR_BUDGET,
+        )
+        .await
+        .unwrap();
+
+        assert!(context.stats.truncated_files.is_empty());
+        assert!(context.stats.char_count > COMMIT_DIFF_CHAR_BUDGET / 4);
     }
 
     #[tokio::test]

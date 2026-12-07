@@ -39,10 +39,16 @@ function FindingCard({ finding, dismissed }: { finding: ReviewFinding; dismissed
     : undefined;
   const isChanged = Boolean(changedEntry);
   const revealAtLine = (sourceOnly: boolean) => {
-    if (!finding.line) return;
-    if (sourceOnly || !changedEntry) useEditorStore.getState().openSourceAtLine(finding.file, finding.line);
-    // A renamed file is diffed against its previous path, so pass it through.
-    else useEditorStore.getState().openWorkingDiffAtLine(finding.file, changedEntry.oldPath, finding.line);
+    if (!finding.file) return;
+    if (finding.line) {
+      if (sourceOnly || !changedEntry) useEditorStore.getState().openSourceAtLine(finding.file, finding.line);
+      // A renamed file is diffed against its previous path, so pass it through.
+      else useEditorStore.getState().openWorkingDiffAtLine(finding.file, changedEntry.oldPath, finding.line);
+    } else if (sourceOnly || !changedEntry) {
+      useEditorStore.getState().openSource(finding.file, false);
+    } else {
+      useEditorStore.getState().openWorkingDiff(finding.file, changedEntry.oldPath, false);
+    }
   };
 
   const copySnippet = async () => {
@@ -79,7 +85,7 @@ function FindingCard({ finding, dismissed }: { finding: ReviewFinding; dismissed
       <button
         type="button"
         onClick={() => revealAtLine(false)}
-        disabled={!finding.line}
+        disabled={!finding.file}
         className="min-w-0 truncate rounded font-mono text-[11px] text-accent-text transition-colors duration-150 hover:underline disabled:no-underline disabled:text-muted"
         title={isChanged ? "Open in diff" : "Open in source"}
       >

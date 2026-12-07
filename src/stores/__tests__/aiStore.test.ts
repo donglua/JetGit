@@ -8,6 +8,8 @@ import { useWorkspaceStore } from "../workspaceStore";
 
 vi.mock("../../api/tauri", () => ({
   api: {
+    aiTestProfile: vi.fn(),
+    aiListModels: vi.fn(),
     aiGenerateCommit: vi.fn(),
     aiReviewChanges: vi.fn(),
     aiReviewChat: vi.fn(),
@@ -98,6 +100,7 @@ const resetAi = () => useAiStore.setState({
   commitStreamingText: "",
   previousDraft: null,
   reviewStatus: "idle",
+  preCommitChecking: false,
   reviewRequestId: null,
   reviewStreamingChars: 0,
   reviewResult: null,
@@ -344,6 +347,66 @@ describe("aiStore", () => {
     useAiStore.getState().applyExternalConfig({ ...CONFIG, profiles: [] });
     expect(useAiStore.getState().config?.profiles).toEqual([]);
     expect(useAiStore.getState().configLoaded).toBe(true);
+  });
+
+  it("clears previous follow-up messages when starting a new review", async () => {
+    useAiStore.setState({
+      reviewResult: reviewWith(["warning"]),
+      chatMessages: [{ id: "m1", role: "user", content: "old question" }],
+    });
+    mockedReview.mockImplementation(async (_repo, request, onEvent) => {
+      onEvent({ event: "done", data: { requestId: request.requestId, text: "", review: reviewWith([]), latencyMs: 5 } });
+    });
+
+    await useAiStore.getState().runReview("/repo");
+
+    expect(useAiStore.getState().chatMessages).toEqual([]);
+  });
+
+  it("omits failed follow-up turns from subsequent chat history", async () => {
+    useAiStore.setState({ reviewResult: reviewWith(["warning"]) });
+    mockedChat.mockImplementationOnce(async (_repo, request, onEvent) => {
+      onEvent({ event: "error", data: { requestId: request.requestId, code: "AI_NETWORK_ERROR", message: "timeout" } });
+    });
+    await useAiStore.getState().sendFollowup("/repo", "first?");
+    expect(useAiStore.getState().chatMessages[1]!.error).toBe(true);
+
+    mockedChat.mockImplementationOnce(async (_repo, request, onEvent) => {
+      onEvent({ event: "done", data: { requestId: request.requestId, text: "answer", latencyMs: 5 } });
+    });
+    await useAiStore.getState().sendFollowup("/repo", "second?");
+
+    const sentHistory = mockedChat.mock.calls[1]![1].history;
+    expect(sentHistory).toEqual([{ role: "user", content: "first?" }]);
+  });
+
+  it("restores the previous draft when commit generation is cancelled before the first delta", async () => {
+    useGitStore.getState().setCommitMessage("existing draft");
+    mockedGenerate.mockImplementation(() => new Promise<void>(() => {}));
+
+    void useAiStore.getState().generateCommitMessage("/repo");
+    await vi.waitFor(() => expect(useAiStore.getState().commitGenerating).toBe(true));
+    expect(useGitStore.getState().commitMessage).toBe("");
+
+    await useAiStore.getState().cancelCommitGeneration();
+    expect(useGitStore.getState().commitMessage).toBe("existing draft");
+    expect(useAiStore.getState().previousDraft).toBeNull();
+  });
+
+  it("returns inline failures from testProfile and listModels", async () => {
+    vi.mocked(api.aiTestProfile).mockRejectedValueOnce({ code: "AI_AUTH_FAILED", message: "invalid key" });
+    vi.mocked(api.aiListModels).mockRejectedValueOnce({ code: "AI_NETWORK_ERROR", message: "offline" });
+
+    const input = {
+      name: "Test", provider: "openaiCompatible" as const, baseUrl: "https://a.test/v1",
+      model: "gpt-4o", apiKey: { mode: "keep" as const },
+    };
+    expect(await useAiStore.getState().testProfile(input)).toEqual({
+      ok: false, latencyMs: 0, model: "gpt-4o", message: "invalid key",
+    });
+    expect(await useAiStore.getState().listModels(input)).toEqual({
+      models: [], error: "offline",
+    });
   });
 });
 

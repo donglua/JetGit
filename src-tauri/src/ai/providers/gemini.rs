@@ -7,7 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     frame_error, normalize_base, strip_version_segment, token_count, AiTestResult, AiUsage,
-    LineOutcome, ReplySink, run_model_list_request, run_test_request, send_checked, stream_sse,
+    LineOutcome, ReplySink, run_model_list_request, run_test_request, send_checked_cancellable,
+    stream_sse,
 };
 use crate::ai::config::AiModelProfile;
 use crate::ai::prompt::{ChatMessage, ChatRole};
@@ -143,6 +144,11 @@ pub(crate) fn parse_stream_frame(data: &str, sink: &mut ReplySink<'_>) -> LineOu
         .and_then(Value::as_array)
     {
         for part in parts {
+            // Gemini 2.5 thinking models emit parts with `thought: true` before
+            // the actual answer; keep them out of commit messages and JSON.
+            if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
             // A candidate can mix text parts with function-call parts; only the
             // text ones belong in the reply.
             if let Some(text) = part.get("text").and_then(Value::as_str) {
@@ -178,7 +184,7 @@ pub(crate) async fn stream_chat(
         .post(build_stream_endpoint(&profile.base_url, &profile.model))
         .headers(base_headers(profile))
         .json(&generate_body(profile, messages, profile.max_tokens));
-    let response = send_checked(request, profile).await?;
+    let response = send_checked_cancellable(request, profile, cancel).await?;
     stream_sse(response, profile, cancel, on_delta, parse_stream_frame).await
 }
 
@@ -221,13 +227,14 @@ pub(crate) async fn list_models(
     .await
 }
 
-/// Concatenates every text part of the first candidate.
+/// Concatenates every non-thought text part of the first candidate.
 fn reply_text(value: &Value) -> Option<String> {
     let parts = value
         .pointer("/candidates/0/content/parts")
         .and_then(Value::as_array)?;
     let text: String = parts
         .iter()
+        .filter(|part| part.get("thought").and_then(Value::as_bool) != Some(true))
         .filter_map(|part| part.get("text").and_then(Value::as_str))
         .collect();
     (!text.is_empty()).then_some(text)
@@ -265,13 +272,26 @@ mod tests {
         let mut push = recorder.delta_callback();
         let mut sink = ReplySink::new(&mut push);
 
-        let first = r#"{"candidates":[{"content":{"parts":[{"text":"你好"}],"role":"model"}}]}"#;
+        let first = r#"{"candidates":[{"content":{"parts":[{"text":"internal reasoning","thought":true},{"text":"你好"}],"role":"model"}}]}"#;
         let second = r#"{"candidates":[{"content":{"parts":[{"text":"世界"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":3}}"#;
         for frame in [first, second] {
             assert!(matches!(parse_stream_frame(frame, &mut sink), LineOutcome::Continue));
         }
         assert_eq!(sink.text, "你好世界");
         assert_eq!(recorder.joined(), "你好世界");
+        assert_eq!(
+            reply_text(&serde_json::json!({
+                "candidates": [{
+                    "content": {
+                        "parts": [
+                            {"text": "hidden thought", "thought": true},
+                            {"text": "OK", "thought": false}
+                        ]
+                    }
+                }]
+            })).as_deref(),
+            Some("OK")
+        );
         assert_eq!(sink.usage.prompt_tokens, Some(9));
         assert_eq!(sink.usage.completion_tokens, Some(3));
 

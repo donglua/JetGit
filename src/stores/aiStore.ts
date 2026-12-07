@@ -6,10 +6,8 @@ import {
   type UpsertAiProfileInput,
 } from "../types/ipc";
 import { resolveEffectiveProfile } from "../utils/aiPresets";
-import { confirmAction } from "./dialogStore";
 import { useGitStore } from "./gitStore";
 import { notify } from "./notificationStore";
-import { useWorkspaceStore } from "./workspaceStore";
 
 export type ReviewStatus = "idle" | "running" | "done" | "error";
 export type SeverityFilter = "all" | ReviewSeverity;
@@ -19,6 +17,7 @@ export interface AiChatMessage {
   role: "user" | "assistant";
   content: string;
   streaming?: boolean;
+  error?: boolean;
 }
 
 export interface CommitMeta {
@@ -40,6 +39,7 @@ interface AiState {
   previousDraft: string | null;
 
   reviewStatus: ReviewStatus;
+  preCommitChecking: boolean;
   reviewRequestId: string | null;
   reviewStreamingChars: number;
   reviewResult: AiReviewResult | null;
@@ -58,8 +58,8 @@ interface AiState {
   upsertProfile: (input: UpsertAiProfileInput) => Promise<boolean>;
   deleteProfile: (profileId: string) => Promise<boolean>;
   updatePreferences: (preferences: AiPreferences) => Promise<boolean>;
-  testProfile: (input: UpsertAiProfileInput) => Promise<AiTestResult | null>;
-  listModels: (input: UpsertAiProfileInput) => Promise<string[]>;
+  testProfile: (input: UpsertAiProfileInput) => Promise<AiTestResult>;
+  listModels: (input: UpsertAiProfileInput) => Promise<{ models: string[]; error: string | null }>;
   setCommitProfileOverride: (profileId: string | null) => void;
   setReviewProfileOverride: (profileId: string | null) => void;
 
@@ -96,6 +96,7 @@ const EMPTY_SESSION = {
   commitStreamingText: "",
   previousDraft: null,
   reviewStatus: "idle" as ReviewStatus,
+  preCommitChecking: false,
   reviewRequestId: null,
   reviewStreamingChars: 0,
   reviewResult: null,
@@ -202,18 +203,19 @@ export const useAiStore = create<AiState>((set, get) => {
       try {
         return await api.aiTestProfile(input);
       } catch (error) {
-        const payload = asAppError(error);
-        notify({ tone: "error", title: "Connection failed", message: payload.message });
-        return null;
+        return {
+          ok: false,
+          latencyMs: 0,
+          model: input.model,
+          message: asAppError(error).message,
+        };
       }
     },
     listModels: async (input) => {
       try {
-        return await api.aiListModels(input);
+        return { models: await api.aiListModels(input), error: null };
       } catch (error) {
-        const payload = asAppError(error);
-        notify({ tone: "warning", title: "Could not fetch models", message: `${payload.message} — type the model id instead.` });
-        return [];
+        return { models: [], error: asAppError(error).message };
       }
     },
     setCommitProfileOverride: (commitProfileOverrideId) => set({ commitProfileOverrideId }),
@@ -254,13 +256,18 @@ export const useAiStore = create<AiState>((set, get) => {
         await api.aiGenerateCommit(repoPath, {
           requestId, profileId: profile.id, selections, amend: useGitStore.getState().amend,
         }, (event: AiStreamEvent) => {
+          if (get().commitRequestId !== requestId) return;
           if (event.event === "meta") {
-            if (get().commitRequestId !== requestId) return;
-            set({ commitMeta: { profileName: event.data.profileName, model: event.data.model, fileCount: selections.length } });
+            set({
+              commitMeta: {
+                profileName: event.data.profileName,
+                model: event.data.model,
+                fileCount: event.data.diffStats?.includedFiles ?? selections.length,
+              },
+            });
           } else if (event.event === "delta") {
             append(event.data.text);
           } else if (event.event === "done") {
-            if (get().commitRequestId !== requestId) return;
             const finalText = event.data.text || get().commitStreamingText;
             useGitStore.getState().setCommitMessage(finalText);
             set({ commitGenerating: false, commitRequestId: null, commitStreamingText: finalText });
@@ -286,7 +293,14 @@ export const useAiStore = create<AiState>((set, get) => {
     cancelCommitGeneration: async () => {
       const requestId = get().commitRequestId;
       if (!requestId) return;
-      set({ commitGenerating: false, commitRequestId: null });
+      const hadStreamed = get().commitStreamingText.length > 0;
+      const draft = get().previousDraft;
+      if (!hadStreamed && draft !== null) {
+        useGitStore.getState().setCommitMessage(draft);
+        set({ commitGenerating: false, commitRequestId: null, previousDraft: null });
+      } else {
+        set({ commitGenerating: false, commitRequestId: null });
+      }
       await api.aiCancelRequest(requestId).catch(() => false);
     },
     restorePreviousDraft: () => {
@@ -308,6 +322,7 @@ export const useAiStore = create<AiState>((set, get) => {
       if (get().reviewStatus === "running" && !options.force) return false;
 
       await get().cancelReview();
+      await get().cancelFollowup();
       const requestId = `review-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       set({
         reviewStatus: "running",
@@ -318,6 +333,9 @@ export const useAiStore = create<AiState>((set, get) => {
         // A stale review must not sit on screen looking like it covers this diff.
         reviewResult: null,
         dismissedFindingIds: {},
+        chatMessages: [],
+        chatStreaming: false,
+        chatRequestId: null,
       });
 
       const run = (async (): Promise<boolean> => {
@@ -407,7 +425,7 @@ export const useAiStore = create<AiState>((set, get) => {
 
       const requestId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const history = get().chatMessages
-        .filter((entry) => !entry.streaming && entry.content.trim())
+        .filter((entry) => !entry.streaming && !entry.error && entry.content.trim())
         .map((entry) => ({ role: entry.role, content: entry.content }));
       const assistantId = nextChatId();
       set((state) => ({
@@ -450,7 +468,7 @@ export const useAiStore = create<AiState>((set, get) => {
                 chatRequestId: null,
                 chatMessages: state.chatMessages.map((entry) =>
                   entry.id === assistantId
-                    ? { ...entry, streaming: false, content: entry.content || `_${payload.message}_` }
+                    ? { ...entry, streaming: false, error: true, content: entry.content || `_${payload.message}_` }
                     : entry),
               }));
             });
@@ -464,7 +482,7 @@ export const useAiStore = create<AiState>((set, get) => {
             chatRequestId: null,
             chatMessages: state.chatMessages.map((entry) =>
               entry.id === assistantId
-                ? { ...entry, streaming: false, content: entry.content || `_${payload.message}_` }
+                ? { ...entry, streaming: false, error: true, content: entry.content || `_${payload.message}_` }
                 : entry),
           }));
         }

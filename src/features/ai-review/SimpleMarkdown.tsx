@@ -12,7 +12,7 @@ type Block =
   | { kind: "list"; ordered: boolean; items: string[] }
   | { kind: "code"; language: string; code: string };
 
-const FENCE = /^\s*```(\w*)\s*$/;
+const FENCE = /^\s*```([^\s`]*)\s*$/;
 
 function parseBlocks(source: string): Block[] {
   const blocks: Block[] = [];

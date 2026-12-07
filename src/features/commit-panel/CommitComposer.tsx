@@ -19,6 +19,7 @@ import {
 export default function CommitComposer() {
   const repo = useWorkspaceStore((state) => state.activeRepo);
   const status = useGitStore((state) => state.status);
+  const selectionMap = useGitStore((state) => state.selectionMap);
   const commitMessage = useGitStore((state) => state.commitMessage);
   const amend = useGitStore((state) => state.amend);
   const recentMessages = useGitStore((state) => state.recentMessages);
@@ -33,6 +34,7 @@ export default function CommitComposer() {
   const commitMeta = useAiStore((state) => state.commitMeta);
   const previousDraft = useAiStore((state) => state.previousDraft);
   const reviewStatus = useAiStore((state) => state.reviewStatus);
+  const preCommitChecking = useAiStore((state) => state.preCommitChecking);
   const reviewResult = useAiStore((state) => state.reviewResult);
   const dismissedFindingIds = useAiStore((state) => state.dismissedFindingIds);
   const commitProfileOverrideId = useAiStore((state) => state.commitProfileOverrideId);
@@ -52,7 +54,7 @@ export default function CommitComposer() {
   const activeCommitProfile = resolveEffectiveProfile(profiles, commitProfileOverrideId, preferences?.defaultCommitProfileId ?? null);
   const checkedCount = status
     ? [...status.changes, ...status.untracked, ...status.conflicts]
-        .filter((file) => (useGitStore.getState().selectionMap[file.path]?.kind ?? "full") !== "none").length
+        .filter((file) => (selectionMap[file.path]?.kind ?? "full") !== "none").length
     : 0;
   const aiDisabled = !repo || !status?.isGitRepo || checkedCount === 0 || commitGenerating || !!busyAction;
   const findings = findingCounts(reviewResult, dismissedFindingIds);
@@ -241,7 +243,7 @@ export default function CommitComposer() {
       placeholder="Describe what changed and why"
       className={`h-24 resize-none px-3 py-2 leading-5 select-text ${fieldClassName}`}
     />
-    {(commitGenerating || (commitMeta && previousDraft !== null)) && <div className="mt-1 flex min-h-5 items-center gap-1.5 text-[11px] text-muted">
+    {(commitGenerating || previousDraft !== null) && <div className="mt-1 flex min-h-5 items-center gap-1.5 text-[11px] text-muted">
       {commitGenerating
         ? <><LoaderCircle size={11} className="animate-spin shrink-0" /><span className="truncate">Generating with {commitMeta?.model ?? activeCommitProfile?.model ?? "the selected model"}…</span></>
         : <>
@@ -307,10 +309,10 @@ export default function CommitComposer() {
     />}
 
     <div className="mt-3 grid grid-cols-2 gap-2">
-      <Button variant="primary" disabled={disabled || reviewing} title={`Commit (${commitShortcut} / ${commitKShortcut})`} onClick={() => repo && void useGitStore.getState().commitWithReview(repo)}>
-        {busyAction === "commit" || reviewing ? <LoaderCircle size={14} className="animate-spin" /> : <GitCommitHorizontal size={14} strokeWidth={1.8} />}{reviewing ? "Reviewing…" : "Commit"}
+      <Button variant="primary" disabled={disabled || preCommitChecking} title={`Commit (${commitShortcut} / ${commitKShortcut})`} onClick={() => repo && void useGitStore.getState().commitWithReview(repo)}>
+        {busyAction === "commit" || preCommitChecking ? <LoaderCircle size={14} className="animate-spin" /> : <GitCommitHorizontal size={14} strokeWidth={1.8} />}{preCommitChecking ? "Reviewing…" : "Commit"}
       </Button>
-      <Button variant="secondary" disabled={disabled || reviewing} title={`Commit & Push (${commitPushShiftShortcut} / ${commitPushAltShortcut} / ${commitPushKShortcut})`} onClick={() => repo && void useGitStore.getState().commitWithReview(repo, true)}>
+      <Button variant="secondary" disabled={disabled || preCommitChecking} title={`Commit & Push (${commitPushShiftShortcut} / ${commitPushAltShortcut} / ${commitPushKShortcut})`} onClick={() => repo && void useGitStore.getState().commitWithReview(repo, true)}>
         {busyAction === "commit-push" ? <LoaderCircle size={14} className="animate-spin" /> : <Upload size={14} strokeWidth={1.8} />}Commit &amp; Push
       </Button>
     </div>

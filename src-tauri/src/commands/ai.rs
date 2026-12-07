@@ -280,14 +280,12 @@ pub async fn ai_generate_commit(
 
         let messages = build_commit_messages(&preferences, &context, &recent, previous.as_deref());
         let started = Instant::now();
-        let mut streamed = String::new();
         let (text, usage) = providers::stream_chat(
             state.client(),
             &profile,
             &messages,
             &cancel,
             &mut |delta| {
-                streamed.push_str(delta);
                 let _ = on_event.send(AiStreamEvent::Delta {
                     request_id: request_id.clone(),
                     text: delta.to_string(),
@@ -409,6 +407,7 @@ pub async fn ai_review_chat(
         // The cache is in memory only, so a restart or eviction ends the session.
         let session = state
             .get_review_session(&request.session_id)
+            .filter(|entry| entry.repo_path == repo.display().to_string())
             .ok_or(AppError::AiSessionExpired)?;
 
         emit_meta(&on_event, &request_id, &profile, None);

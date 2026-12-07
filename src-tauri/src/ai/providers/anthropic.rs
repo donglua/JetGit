@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    frame_error, run_model_list_request, run_test_request, send_checked, strip_version_segment,
-    stream_sse, token_count, AiTestResult, AiUsage, LineOutcome, ReplySink,
+    frame_error, run_model_list_request, run_test_request, send_checked_cancellable,
+    strip_version_segment, stream_sse, token_count, AiTestResult, AiUsage, LineOutcome, ReplySink,
 };
 use crate::ai::config::AiModelProfile;
 use crate::ai::prompt::{ChatMessage, ChatRole};
@@ -17,8 +17,9 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 const TEST_PROMPT: &str = "Reply with OK";
 /// Anthropic rejects a `max_tokens` below 1 but treats 8 as a normal cap.
 const TEST_MAX_TOKENS: u32 = 8;
-/// Used when the profile sets none: the Messages API has no default of its own.
-const DEFAULT_MAX_TOKENS: u32 = 2048;
+/// Used when the profile sets none: the Messages API has no default of its own,
+/// and structured review JSON can exceed 2048 tokens on multi-file diffs.
+const DEFAULT_MAX_TOKENS: u32 = 4096;
 
 /// `{base}/v1/messages`, de-duplicating a base URL that already ends in `/v1`
 /// (the Anthropic preset stops at the host, so both forms reach users).
@@ -192,7 +193,7 @@ pub(crate) async fn stream_chat(
     cancel: &CancellationToken,
     on_delta: &mut (dyn FnMut(&str) + Send),
 ) -> AppResult<(String, AiUsage)> {
-    let response = send_checked(stream_request(client, profile, messages), profile).await?;
+    let response = send_checked_cancellable(stream_request(client, profile, messages), profile, cancel).await?;
     stream_sse(response, profile, cancel, on_delta, parse_stream_frame).await
 }
 

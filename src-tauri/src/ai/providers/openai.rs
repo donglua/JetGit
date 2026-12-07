@@ -7,12 +7,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     frame_error, normalize_base, role_tag, run_model_list_request,
-    run_test_request, send_checked, stream_sse, token_count, AiTestResult, AiUsage, LineOutcome,
-    ReplySink,
+    run_test_request, send_checked_cancellable, stream_sse, token_count, AiTestResult, AiUsage,
+    LineOutcome, ReplySink,
 };
 use crate::ai::config::AiModelProfile;
 use crate::ai::prompt::{ChatMessage, ChatRole};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 /// The probe prompt for the Settings "Test" button: short enough that even a
 /// 8-token cap completes it.
@@ -49,7 +49,13 @@ fn base_headers(profile: &AiModelProfile) -> HeaderMap {
     headers
 }
 
-fn chat_body(profile: &AiModelProfile, messages: &[ChatMessage], stream: bool, max_tokens: u32) -> Value {
+fn chat_body(
+    profile: &AiModelProfile,
+    messages: &[ChatMessage],
+    stream: bool,
+    max_tokens: Option<u32>,
+    include_stream_usage: bool,
+) -> Value {
     let mut body = json!({
         "model": profile.model,
         "messages": messages
@@ -60,14 +66,16 @@ fn chat_body(profile: &AiModelProfile, messages: &[ChatMessage], stream: bool, m
             }))
             .collect::<Vec<Value>>(),
         "stream": stream,
-        "max_tokens": max_tokens,
     });
+    if let Some(max_tokens) = max_tokens {
+        body["max_tokens"] = json!(max_tokens);
+    }
     if let Some(temperature) = profile.temperature {
         body["temperature"] = json!(temperature);
     }
     // Streaming usage is opt-in on the OpenAI protocol; without this the final
     // chunk carries no token counts at all.
-    if stream {
+    if stream && include_stream_usage {
         body["stream_options"] = json!({ "include_usage": true });
     }
     body
@@ -77,11 +85,18 @@ fn stream_request(
     client: &reqwest::Client,
     profile: &AiModelProfile,
     messages: &[ChatMessage],
+    include_stream_usage: bool,
 ) -> reqwest::RequestBuilder {
     client
         .post(build_endpoint(&profile.base_url))
         .headers(base_headers(profile))
-        .json(&chat_body(profile, messages, true, profile.max_tokens.unwrap_or(2048)))
+        .json(&chat_body(
+            profile,
+            messages,
+            true,
+            profile.max_tokens,
+            include_stream_usage,
+        ))
 }
 
 /// Interprets one `data:` payload of a streamed chat completion.
@@ -119,6 +134,15 @@ fn usage_from(value: &Value) -> Option<AiUsage> {
     })
 }
 
+fn should_retry_without_stream_options(error: &AppError) -> bool {
+    matches!(
+        error,
+        AppError::AiProviderError { status: 400 | 422, message }
+            if message.to_ascii_lowercase().contains("stream_options")
+                || message.to_ascii_lowercase().contains("unrecognized request argument")
+    )
+}
+
 pub(crate) async fn stream_chat(
     client: &reqwest::Client,
     profile: &AiModelProfile,
@@ -126,7 +150,20 @@ pub(crate) async fn stream_chat(
     cancel: &CancellationToken,
     on_delta: &mut (dyn FnMut(&str) + Send),
 ) -> AppResult<(String, AiUsage)> {
-    let response = send_checked(stream_request(client, profile, messages), profile).await?;
+    let response = match send_checked_cancellable(
+        stream_request(client, profile, messages, true),
+        profile,
+        cancel,
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(error) if should_retry_without_stream_options(&error) => {
+            send_checked_cancellable(stream_request(client, profile, messages, false), profile, cancel)
+                .await?
+        }
+        Err(error) => return Err(error),
+    };
     stream_sse(response, profile, cancel, on_delta, parse_stream_frame).await
 }
 
@@ -141,7 +178,7 @@ pub(crate) async fn test_connection(
     let request = client
         .post(build_endpoint(&profile.base_url))
         .headers(base_headers(profile))
-        .json(&chat_body(profile, &messages, false, TEST_MAX_TOKENS));
+        .json(&chat_body(profile, &messages, false, Some(TEST_MAX_TOKENS), false));
     run_test_request(request, profile, |value| {
         value
             .pointer("/choices/0/message/content")
@@ -240,10 +277,15 @@ mod tests {
         );
         assert_eq!(build_models_endpoint("https://api.openai.com/v1/"), "https://api.openai.com/v1/models");
 
-        let body = chat_body(&profile("https://api.openai.com/v1"), &[], true, 2048);
+        let body = chat_body(&profile("https://api.openai.com/v1"), &[], true, None, true);
         assert_eq!(body["model"], "gpt-4o-mini");
         assert_eq!(body["stream"], true);
         assert_eq!(body["stream_options"]["include_usage"], true);
         assert!(body.get("temperature").is_none(), "unset temperature is omitted");
+        assert!(body.get("max_tokens").is_none(), "unset max_tokens is omitted for reasoning models");
+        assert!(should_retry_without_stream_options(&AppError::AiProviderError {
+            status: 400,
+            message: "Extra inputs are not permitted: stream_options".into(),
+        }));
     }
 }

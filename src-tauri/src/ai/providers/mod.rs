@@ -197,11 +197,38 @@ pub(crate) async fn send_checked(
     request: reqwest::RequestBuilder,
     profile: &AiModelProfile,
 ) -> AppResult<reqwest::Response> {
+    send_checked_with_cancel(request, profile, None).await
+}
+
+/// Sends a request that can be interrupted by `cancel` while still waiting for
+/// the response headers (TTFB), so Stop cancels immediately even on slow APIs.
+pub(crate) async fn send_checked_cancellable(
+    request: reqwest::RequestBuilder,
+    profile: &AiModelProfile,
+    cancel: &CancellationToken,
+) -> AppResult<reqwest::Response> {
+    send_checked_with_cancel(request, profile, Some(cancel)).await
+}
+
+async fn send_checked_with_cancel(
+    request: reqwest::RequestBuilder,
+    profile: &AiModelProfile,
+    cancel: Option<&CancellationToken>,
+) -> AppResult<reqwest::Response> {
     let budget = request_budget(profile);
-    let response = tokio::time::timeout(budget, request.send())
-        .await
-        .map_err(|_| timeout_error(profile, "waiting for the provider to answer"))?
-        .map_err(|error| network_error(profile, &error))?;
+    let response = match cancel {
+        Some(token) => tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(AppError::AiCancelled),
+            res = tokio::time::timeout(budget, request.send()) => res
+                .map_err(|_| timeout_error(profile, "waiting for the provider to answer"))?
+                .map_err(|error| network_error(profile, &error))?,
+        },
+        None => tokio::time::timeout(budget, request.send())
+            .await
+            .map_err(|_| timeout_error(profile, "waiting for the provider to answer"))?
+            .map_err(|error| network_error(profile, &error))?,
+    };
 
     if response.status().is_success() {
         return Ok(response);
@@ -210,9 +237,19 @@ pub(crate) async fn send_checked(
     let status = response.status().as_u16();
     // An error body explains far more than the status code, but a provider that
     // never finishes it must not hang the request.
-    let body = match tokio::time::timeout(budget, response.text()).await {
-        Ok(Ok(text)) => text,
-        Ok(Err(_)) | Err(_) => String::new(),
+    let body = match cancel {
+        Some(token) => tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(AppError::AiCancelled),
+            res = tokio::time::timeout(budget, response.text()) => match res {
+                Ok(Ok(text)) => text,
+                Ok(Err(_)) | Err(_) => String::new(),
+            },
+        },
+        None => match tokio::time::timeout(budget, response.text()).await {
+            Ok(Ok(text)) => text,
+            Ok(Err(_)) | Err(_) => String::new(),
+        },
     };
     Err(map_http_error(status, &body))
 }
