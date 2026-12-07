@@ -174,6 +174,17 @@ describe("workspaceStore parallel loading and session restoration", () => {
 
     expect(useWorkspaceStore.getState().directoryChildren["src/a"]).toBeDefined();
     expect(useWorkspaceStore.getState().directoryChildren["src/a/b"]).toBeDefined();
+    const firstReveal = useWorkspaceStore.getState().revealTarget;
+    expect(firstReveal).toMatchObject({ path: "src/a/b/file.ts" });
+    expect(firstReveal?.token).toBeGreaterThan(0);
+
+    await useWorkspaceStore.getState().revealInProject("src/a/b/file.ts");
+    const secondReveal = useWorkspaceStore.getState().revealTarget;
+    expect(secondReveal?.path).toBe("src/a/b/file.ts");
+    expect(secondReveal?.token).toBeGreaterThan(firstReveal!.token);
+
+    useWorkspaceStore.getState().setSidebarMode("commit");
+    expect(useWorkspaceStore.getState().revealTarget).toBeNull();
   });
 
   it("loadDirectories discards stale results when showIgnored changes mid-flight", async () => {

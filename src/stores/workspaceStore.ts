@@ -15,6 +15,12 @@ import { useGitStore } from "./gitStore";
 import { activateRepo, currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
 
 export type SidebarMode = "project" | "commit" | "stash";
+export interface RevealTarget {
+  path: string;
+  token: number;
+}
+let nextRevealToken = 0;
+
 interface WorkspaceState {
   activeRepo: string | null;
   recentRepos: string[];
@@ -32,6 +38,7 @@ interface WorkspaceState {
   tagDialogOpen: boolean;
   tagDialogTarget: string | null;
   pushDialogOpen: boolean;
+  revealTarget: RevealTarget | null;
   openRepo: (path: string, options?: { force?: boolean }) => Promise<boolean>;
   bootstrapWindow: () => Promise<void>;
   openRepoInNewWindow: (path?: string | null) => Promise<void>;
@@ -147,6 +154,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   tagDialogOpen: false,
   tagDialogTarget: null,
   pushDialogOpen: false,
+  revealTarget: null,
   ...loadLayout(),
   openRepo: async (path, options = {}) => {
     const previous = get().activeRepo;
@@ -193,6 +201,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       directoryChildren: {},
       expandedDirs: session?.expandedDirs ?? [],
       showIgnored: session?.showIgnored ?? false,
+      revealTarget: null,
       ...(session
         ? { sidebarMode: session.sidebarMode, sidebarVisible: session.sidebarVisible, logVisible: session.logVisible }
         : {}),
@@ -333,9 +342,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     get().scheduleSaveSession();
     void get().loadDirectory("");
   },
-  setSidebarMode: (sidebarMode) => { set({ sidebarMode, sidebarVisible: true }); saveLayout(get()); get().scheduleSaveSession(); },
+  setSidebarMode: (sidebarMode) => {
+    set((state) => ({
+      sidebarMode,
+      sidebarVisible: true,
+      revealTarget: sidebarMode === "project" ? state.revealTarget : null,
+    }));
+    saveLayout(get());
+    get().scheduleSaveSession();
+  },
   toggleSidebar: (mode) => {
-    set((state) => ({ sidebarMode: mode, sidebarVisible: state.sidebarMode === mode ? !state.sidebarVisible : true }));
+    set((state) => ({
+      sidebarMode: mode,
+      sidebarVisible: state.sidebarMode === mode ? !state.sidebarVisible : true,
+      revealTarget: mode === "project" ? state.revealTarget : null,
+    }));
     saveLayout(get());
     get().scheduleSaveSession();
   },
@@ -360,6 +381,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   closeTagDialog: () => set({ tagDialogOpen: false, tagDialogTarget: null }),
   setPushDialogOpen: (pushDialogOpen) => set({ pushDialogOpen }),
   revealInProject: async (relPath) => {
+    const repoPath = get().activeRepo;
+    const generation = currentRepoGeneration();
     get().setSidebarMode("project");
     const missingAncestors = ancestorDirs(relPath).filter((dir) => !get().expandedDirs.includes(dir));
     if (missingAncestors.length > 0) {
@@ -372,9 +395,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         await get().loadDirectories(dirsToLoad);
       }
     }
-    requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>(`[data-path="${CSS.escape(relPath)}"]`)?.scrollIntoView({ block: "nearest" });
-    });
+    if (repoPath && !isCurrentRepoRequest(repoPath, generation)) return;
+    set({ revealTarget: { path: relPath, token: ++nextRevealToken } });
+    if (typeof document !== "undefined") {
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>(`[data-path="${CSS.escape(relPath)}"]`)?.scrollIntoView({ block: "nearest" });
+      });
+    }
   },
   clearRecentRepos: () => {
     const active = get().activeRepo;

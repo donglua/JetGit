@@ -1,9 +1,9 @@
 import { ChevronDown, ChevronRight, Eye, EyeOff, FilePlus, Folder, FolderOpen, FolderPlus, History, MoreHorizontal } from "lucide-react";
-import { memo, useCallback, useMemo, useState, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { api } from "../../api/tauri";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import FileIcon from "../../components/FileIcon";
-import VirtualList from "../../components/VirtualList";
+import VirtualList, { type VirtualScrollRequest } from "../../components/VirtualList";
 import { useContextMenu } from "../../components/useContextMenu";
 import { Button, EmptyState, fieldClassName, IconButton, PanelHeader } from "../../components/ui";
 import { asAppError, type DirEntry, type FileChangeKind } from "../../types/ipc";
@@ -73,6 +73,7 @@ export default function ProjectTree() {
   const expandedDirs = useWorkspaceStore((state) => state.expandedDirs);
   const rootEntries = directoryChildren[""];
   const showIgnored = useWorkspaceStore((state) => state.showIgnored);
+  const revealTarget = useWorkspaceStore((state) => state.revealTarget);
   const activeTabId = useEditorStore((state) => state.activeTabId);
   const status = useGitStore((state) => state.status);
   const uiFontSize = useSettingsStore((state) => state.uiFontSize);
@@ -82,10 +83,34 @@ export default function ProjectTree() {
   const rows = useMemo(() => flattenProjectTree(directoryChildren, expandedSet), [directoryChildren, expandedSet]);
   const sourcePrefix = `source:${activeRepo ?? ""}::`;
   const selectedRelPath = activeTabId?.startsWith(sourcePrefix) ? activeTabId.slice(sourcePrefix.length) : null;
-  const selectedIndex = useMemo(
-    () => (selectedRelPath ? rows.findIndex((row) => !row.entry.isDir && row.entry.relPath === selectedRelPath) : -1),
-    [rows, selectedRelPath],
-  );
+  const [scrollRequest, setScrollRequest] = useState<VirtualScrollRequest | null>(null);
+  const prevActiveSourcePathRef = useRef<string | null>(null);
+  const lastRevealTokenRef = useRef<number | null>(null);
+  const scrollTokenRef = useRef(0);
+
+  useEffect(() => {
+    if (revealTarget && revealTarget.token !== lastRevealTokenRef.current) {
+      const idx = rows.findIndex((row) => row.entry.relPath === revealTarget.path);
+      if (idx >= 0) {
+        lastRevealTokenRef.current = revealTarget.token;
+        prevActiveSourcePathRef.current = selectedRelPath;
+        scrollTokenRef.current += 1;
+        setScrollRequest({ index: idx, token: scrollTokenRef.current });
+        return;
+      }
+    }
+
+    if (selectedRelPath !== prevActiveSourcePathRef.current) {
+      prevActiveSourcePathRef.current = selectedRelPath;
+      if (selectedRelPath) {
+        const idx = rows.findIndex((row) => !row.entry.isDir && row.entry.relPath === selectedRelPath);
+        if (idx >= 0) {
+          scrollTokenRef.current += 1;
+          setScrollRequest({ index: idx, token: scrollTokenRef.current });
+        }
+      }
+    }
+  }, [rows, selectedRelPath, revealTarget]);
   const { menu, openAt, close } = useContextMenu<DirEntry | null>();
   const [target, setTarget] = useState<DirEntry | null>(null);
   const [creating, setCreating] = useState<"file" | "folder" | null>(null);
@@ -153,7 +178,7 @@ export default function ProjectTree() {
       rowHeight={rowHeight}
       renderRow={renderRow}
       getKey={getProjectRowKey}
-      scrollToIndex={selectedIndex >= 0 ? selectedIndex : null}
+      scrollToIndex={scrollRequest}
       role="tree"
       ariaLabel="Project files"
       className="min-h-0 flex-1 py-1.5"

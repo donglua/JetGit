@@ -13,6 +13,8 @@ import {
 } from "react";
 import { computeChunkedRange, scrollTopToReveal, type ChunkRange } from "../utils/virtualList";
 
+export type VirtualScrollRequest = number | { index: number; token: number };
+
 export interface VirtualListProps<T> {
   items: readonly T[];
   rowHeight: number;
@@ -20,7 +22,7 @@ export interface VirtualListProps<T> {
   overscanChunks?: number;
   renderRow: (item: T, index: number) => ReactNode;
   getKey: (item: T, index: number) => string | number;
-  scrollToIndex?: number | null;
+  scrollToIndex?: VirtualScrollRequest | null;
   scrollContainerRef?: RefObject<HTMLElement | null>;
   role?: string;
   ariaLabel?: string;
@@ -28,6 +30,8 @@ export interface VirtualListProps<T> {
   onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void;
   emptyState?: ReactNode;
 }
+
+const EMPTY_CHUNK_RANGE: ChunkRange = { startChunk: 0, endChunk: 0, start: 0, end: 0 };
 
 interface VirtualChunkProps<T> {
   items: readonly T[];
@@ -50,11 +54,10 @@ const VirtualChunk = memo(function VirtualChunk<T>({
     <div
       style={{
         position: "absolute",
-        top: 0,
+        top: startIndex * rowHeight,
         left: 0,
         right: 0,
         height: (endIndex - startIndex) * rowHeight,
-        transform: `translate3d(0, ${startIndex * rowHeight}px, 0)`,
         contain: "layout style paint",
       }}
     >
@@ -96,50 +99,79 @@ export default function VirtualList<T>({
   );
   const rangeRef = useRef<ChunkRange | null>(range);
   const rafRef = useRef<number | null>(null);
-  const prevScrollToIndexRef = useRef<number | null | undefined>(undefined);
+  const prevScrollKeyRef = useRef<string | null>(null);
 
   const syncRange = useCallback((count: number) => {
-    let scrollTop = 0;
-    let height = viewportHeightRef.current;
+    let next: ChunkRange;
 
     if (scrollContainerRef) {
       const scrollEl = scrollContainerRef.current;
       const trackEl = trackRef.current;
-      if (scrollEl) {
+      if (scrollEl && trackEl) {
         if (scrollEl.clientHeight > 0) {
-          height = scrollEl.clientHeight;
-          viewportHeightRef.current = height;
+          viewportHeightRef.current = scrollEl.clientHeight;
         }
-        if (trackEl) {
-          const relativeOffsetTop =
-            trackEl.getBoundingClientRect().top -
-            scrollEl.getBoundingClientRect().top +
-            scrollEl.scrollTop;
-          scrollTop = Math.max(0, scrollEl.scrollTop - relativeOffsetTop);
+        const relativeOffsetTop =
+          trackEl.getBoundingClientRect().top -
+          scrollEl.getBoundingClientRect().top +
+          scrollEl.scrollTop;
+        const trackHeight = count * rowHeight;
+        const viewportTop = scrollEl.scrollTop;
+        const viewportBottom = viewportTop + scrollEl.clientHeight;
+        if (
+          count <= 0 ||
+          rowHeight <= 0 ||
+          scrollEl.clientHeight <= 0 ||
+          relativeOffsetTop >= viewportBottom ||
+          relativeOffsetTop + trackHeight <= viewportTop
+        ) {
+          next = EMPTY_CHUNK_RANGE;
         } else {
-          scrollTop = scrollEl.scrollTop;
+          const localScrollTop = Math.max(0, viewportTop - relativeOffsetTop);
+          const effectiveViewportHeight = Math.max(
+            0,
+            scrollEl.clientHeight - Math.max(0, relativeOffsetTop - viewportTop),
+          );
+          next = computeChunkedRange(
+            localScrollTop,
+            effectiveViewportHeight,
+            rowHeight,
+            count,
+            chunkSize,
+            overscanChunks,
+            rangeRef.current,
+          );
         }
+      } else {
+        const scrollTop = scrollEl?.scrollTop ?? 0;
+        const height = scrollEl && scrollEl.clientHeight > 0 ? scrollEl.clientHeight : viewportHeightRef.current;
+        viewportHeightRef.current = height;
+        next = computeChunkedRange(
+          scrollTop,
+          height,
+          rowHeight,
+          count,
+          chunkSize,
+          overscanChunks,
+          rangeRef.current,
+        );
       }
     } else {
       const ownEl = ownRef.current;
-      if (ownEl) {
-        scrollTop = ownEl.scrollTop;
-        if (ownEl.clientHeight > 0) {
-          height = ownEl.clientHeight;
-          viewportHeightRef.current = height;
-        }
-      }
+      const scrollTop = ownEl?.scrollTop ?? 0;
+      const height = ownEl && ownEl.clientHeight > 0 ? ownEl.clientHeight : viewportHeightRef.current;
+      viewportHeightRef.current = height;
+      next = computeChunkedRange(
+        scrollTop,
+        height,
+        rowHeight,
+        count,
+        chunkSize,
+        overscanChunks,
+        rangeRef.current,
+      );
     }
 
-    const next = computeChunkedRange(
-      scrollTop,
-      height,
-      rowHeight,
-      count,
-      chunkSize,
-      overscanChunks,
-      rangeRef.current,
-    );
     if (
       rangeRef.current &&
       next.startChunk === rangeRef.current.startChunk &&
@@ -204,16 +236,24 @@ export default function VirtualList<T>({
   }, [scrollContainerRef, scheduleSync]);
 
   useLayoutEffect(() => {
+    const targetIndex = typeof scrollToIndex === "number" ? scrollToIndex : scrollToIndex?.index ?? null;
+    const scrollKey =
+      scrollToIndex == null
+        ? null
+        : typeof scrollToIndex === "number"
+          ? `n:${scrollToIndex}`
+          : `t:${scrollToIndex.token}:${scrollToIndex.index}`;
+
     if (
-      scrollToIndex == null ||
-      scrollToIndex < 0 ||
-      scrollToIndex >= items.length ||
-      scrollToIndex === prevScrollToIndexRef.current
+      targetIndex == null ||
+      targetIndex < 0 ||
+      targetIndex >= items.length ||
+      scrollKey === prevScrollKeyRef.current
     ) {
-      prevScrollToIndexRef.current = scrollToIndex;
+      prevScrollKeyRef.current = scrollKey;
       return;
     }
-    prevScrollToIndexRef.current = scrollToIndex;
+    prevScrollKeyRef.current = scrollKey;
 
     if (scrollContainerRef) {
       const scrollEl = scrollContainerRef.current;
@@ -223,7 +263,7 @@ export default function VirtualList<T>({
         trackEl.getBoundingClientRect().top -
         scrollEl.getBoundingClientRect().top +
         scrollEl.scrollTop;
-      const top = relativeOffsetTop + scrollToIndex * rowHeight;
+      const top = relativeOffsetTop + targetIndex * rowHeight;
       const bottom = top + rowHeight;
       let nextTop = scrollEl.scrollTop;
       if (top < scrollEl.scrollTop) nextTop = top;
@@ -237,7 +277,7 @@ export default function VirtualList<T>({
 
     const ownEl = ownRef.current;
     if (!ownEl) return;
-    const nextTop = scrollTopToReveal(scrollToIndex, rowHeight, ownEl.scrollTop, ownEl.clientHeight);
+    const nextTop = scrollTopToReveal(targetIndex, rowHeight, ownEl.scrollTop, ownEl.clientHeight);
     if (nextTop !== ownEl.scrollTop) {
       ownEl.scrollTop = nextTop;
       syncRange(items.length);
