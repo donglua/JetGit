@@ -143,16 +143,18 @@ pub async fn stat_repo_paths(repo: &Path, rel_paths: &[String]) -> AppResult<Vec
     .map_err(|e| AppError::InvalidRequest(format!("stat_repo_paths task failed: {e}")))?
 }
 
-pub(crate) async fn ensure_existing_parent(repo: &Path, target: &Path) -> AppResult<()> {
+async fn ensure_existing_parent_with_canonical_repo(
+    canonical_repo: &Path,
+    target: &Path,
+) -> AppResult<()> {
     let parent = target
         .parent()
         .ok_or_else(|| AppError::InvalidRequest("Invalid target path".into()))?;
-    let canonical_repo = tokio::fs::canonicalize(repo).await?;
     let mut ancestor = parent;
     loop {
         match tokio::fs::canonicalize(ancestor).await {
             Ok(canonical) => {
-                if !canonical.starts_with(&canonical_repo) {
+                if !canonical.starts_with(canonical_repo) {
                     return Err(AppError::InvalidRequest(
                         "Target escapes repository through a symlink".into(),
                     ));
@@ -169,20 +171,27 @@ pub(crate) async fn ensure_existing_parent(repo: &Path, target: &Path) -> AppRes
     }
 }
 
+pub(crate) async fn ensure_existing_parent(repo: &Path, target: &Path) -> AppResult<()> {
+    let canonical_repo = tokio::fs::canonicalize(repo).await?;
+    ensure_existing_parent_with_canonical_repo(&canonical_repo, target).await
+}
+
 pub(crate) async fn ensure_safe_parent(repo: &Path, target: &Path) -> AppResult<()> {
+    let canonical_repo = tokio::fs::canonicalize(repo).await?;
     // Validate before creation so a linked ancestor cannot create directories outside.
-    ensure_existing_parent(repo, target).await?;
+    ensure_existing_parent_with_canonical_repo(&canonical_repo, target).await?;
     let parent = target
         .parent()
         .ok_or_else(|| AppError::InvalidRequest("Invalid target path".into()))?;
     tokio::fs::create_dir_all(parent).await?;
-    ensure_existing_parent(repo, target).await
+    ensure_existing_parent_with_canonical_repo(&canonical_repo, target).await
 }
 
-pub(crate) async fn resolve_existing_path(repo: &Path, rel_path: &str) -> AppResult<PathBuf> {
-    let target = resolve_safe_path(repo, rel_path)?;
-    ensure_existing_parent(repo, &target).await?;
-    let canonical_repo = tokio::fs::canonicalize(repo).await?;
+async fn resolve_existing_path_with_canonical_repo(
+    canonical_repo: &Path,
+    target: &Path,
+) -> AppResult<PathBuf> {
+    ensure_existing_parent_with_canonical_repo(canonical_repo, target).await?;
     let canonical_target = tokio::fs::canonicalize(target).await?;
     if !canonical_target.starts_with(canonical_repo) {
         return Err(AppError::InvalidRequest(
@@ -192,6 +201,12 @@ pub(crate) async fn resolve_existing_path(repo: &Path, rel_path: &str) -> AppRes
     Ok(canonical_target)
 }
 
+pub(crate) async fn resolve_existing_path(repo: &Path, rel_path: &str) -> AppResult<PathBuf> {
+    let target = resolve_safe_path(repo, rel_path)?;
+    let canonical_repo = tokio::fs::canonicalize(repo).await?;
+    resolve_existing_path_with_canonical_repo(&canonical_repo, &target).await
+}
+
 pub(crate) struct RepoFileData {
     pub bytes: Vec<u8>,
     pub mode: &'static str,
@@ -199,7 +214,8 @@ pub(crate) struct RepoFileData {
 
 pub(crate) async fn read_repo_file(repo: &Path, rel_path: &str) -> AppResult<Option<RepoFileData>> {
     let path = resolve_safe_path(repo, rel_path)?;
-    ensure_existing_parent(repo, &path).await?;
+    let canonical_repo = tokio::fs::canonicalize(repo).await?;
+    ensure_existing_parent_with_canonical_repo(&canonical_repo, &path).await?;
     let metadata = match tokio::fs::symlink_metadata(&path).await {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -220,7 +236,12 @@ pub(crate) async fn read_repo_file(repo: &Path, rel_path: &str) -> AppResult<Opt
         }));
     }
 
-    let canonical = resolve_existing_path(repo, rel_path).await?;
+    let canonical = tokio::fs::canonicalize(&path).await?;
+    if !canonical.starts_with(&canonical_repo) {
+        return Err(AppError::InvalidRequest(
+            "Target escapes repository through a symlink".into(),
+        ));
+    }
     let metadata = tokio::fs::metadata(&canonical).await?;
     let bytes = tokio::fs::read(canonical).await?;
     #[cfg(unix)]

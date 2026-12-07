@@ -100,11 +100,12 @@ pub async fn list_directory(
     for entry in &mut entries {
         entry.is_ignored = ignored.contains(&entry.rel_path);
     }
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.name.cmp(&b.name))
+    entries.sort_by_cached_key(|entry| {
+        (
+            !entry.is_dir,
+            entry.name.to_lowercase(),
+            entry.name.clone(),
+        )
     });
     Ok(entries)
 }

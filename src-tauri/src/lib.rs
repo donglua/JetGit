@@ -97,27 +97,42 @@ fn mark_frontend_ready(app: AppHandle, window: tauri::WebviewWindow) {
 }
 
 #[tauri::command]
-fn register_window_repo(
+async fn register_window_repo(
     app: AppHandle,
     window: tauri::WebviewWindow,
     repo_path: String,
 ) -> window::RegisterWindowRepoResult {
-    window::register_window_repo(&app, window.label(), &repo_path)
+    let label = window.label().to_string();
+    tokio::task::spawn_blocking(move || window::register_window_repo(&app, &label, &repo_path))
+        .await
+        .unwrap_or_else(|error| {
+            eprintln!("JetGit: register_window_repo task failed: {error}");
+            window::RegisterWindowRepoResult { redirected: false }
+        })
 }
 
 #[tauri::command]
-fn open_new_window(app: AppHandle, repo_path: Option<String>) -> error::AppResult<()> {
-    match repo_path.map(|raw| raw.trim().to_string()).filter(|raw| !raw.is_empty()) {
-        Some(path) => window::open_target(
-            &app,
-            window::OpenTarget {
-                repo_path: std::path::PathBuf::from(path),
-                file_path: None,
-                prefer_new_window: true,
-            },
-        ),
-        None => window::spawn_window(&app, None, None).map(|_| ()),
-    }
+async fn open_new_window(app: AppHandle, repo_path: Option<String>) -> error::AppResult<()> {
+    tokio::task::spawn_blocking(move || {
+        match repo_path
+            .map(|raw| raw.trim().to_string())
+            .filter(|raw| !raw.is_empty())
+        {
+            Some(path) => window::open_target(
+                &app,
+                window::OpenTarget {
+                    repo_path: std::path::PathBuf::from(path),
+                    file_path: None,
+                    prefer_new_window: true,
+                },
+            ),
+            None => window::spawn_window(&app, None, None).map(|_| ()),
+        }
+    })
+    .await
+    .map_err(|error| {
+        error::AppError::InvalidRequest(format!("open_new_window task failed: {error}"))
+    })?
 }
 
 #[tauri::command]
@@ -126,18 +141,30 @@ fn respond_window_close(app: AppHandle, window: tauri::WebviewWindow, allow: boo
 }
 
 #[tauri::command]
-fn get_cli_status() -> error::AppResult<cli::CliStatus> {
-    cli::status()
+async fn get_cli_status() -> error::AppResult<cli::CliStatus> {
+    tokio::task::spawn_blocking(cli::status)
+        .await
+        .map_err(|error| {
+            error::AppError::InvalidRequest(format!("get_cli_status task failed: {error}"))
+        })?
 }
 
 #[tauri::command]
-fn install_cli() -> error::AppResult<cli::CliStatus> {
-    cli::install()
+async fn install_cli() -> error::AppResult<cli::CliStatus> {
+    tokio::task::spawn_blocking(cli::install)
+        .await
+        .map_err(|error| {
+            error::AppError::InvalidRequest(format!("install_cli task failed: {error}"))
+        })?
 }
 
 #[tauri::command]
-fn uninstall_cli() -> error::AppResult<cli::CliStatus> {
-    cli::uninstall()
+async fn uninstall_cli() -> error::AppResult<cli::CliStatus> {
+    tokio::task::spawn_blocking(cli::uninstall)
+        .await
+        .map_err(|error| {
+            error::AppError::InvalidRequest(format!("uninstall_cli task failed: {error}"))
+        })?
 }
 
 fn build_app_menu<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
