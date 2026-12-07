@@ -80,7 +80,7 @@ function QuickOpenBody({ repo, onClose }: { repo: string; onClose: () => void })
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Go to file by name or path…"
             aria-label="File path filter"
-            className={`h-8 flex-1 px-2.5 ${fieldClassName}`}
+            className={`min-h-8 flex-1 px-2.5 py-1 ${fieldClassName}`}
           />
           {loading && <LoaderCircle size={14} className="shrink-0 animate-spin text-muted" />}
           <IconButton label="Close Quick Open" size="sm" onClick={onClose}><X size={14} /></IconButton>
@@ -95,7 +95,7 @@ function QuickOpenBody({ repo, onClose }: { repo: string; onClose: () => void })
               data-index={index}
               onMouseEnter={() => setActive(index)}
               onClick={() => choose(path)}
-              className={`flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-ui transition-colors duration-100 ${index === active ? "bg-selected text-primary" : "text-secondary hover:bg-hover"}`}
+              className={`flex min-h-9 w-full items-center gap-2 rounded-md px-2.5 py-1 text-left text-ui leading-snug transition-colors duration-100 ${index === active ? "bg-selected text-primary" : "text-secondary hover:bg-hover"}`}
             >
               <FileIcon name={baseName(path)} />
               <span className="truncate font-medium text-primary">{baseName(path)}</span>

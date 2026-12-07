@@ -146,16 +146,16 @@ export default function BranchPopover({ onClose, anchorRef }: { onClose: () => v
   </div>;
   const header = (label: string, count: number) => <div className="flex items-center px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted"><span>{label}</span><span className="ml-auto font-mono">{count}</span></div>;
 
-  return <div ref={panelRef} role="dialog" aria-label="Branches" onKeyDown={onKeyDown} className="absolute left-0 top-full z-40 mt-1 w-[22rem] overflow-hidden rounded-lg border border-line-strong bg-overlay shadow-overlay">
+  return <div ref={panelRef} role="dialog" aria-label="Branches" onKeyDown={onKeyDown} className="absolute left-0 top-full z-40 mt-1 w-[min(24rem,calc(100vw-24px))] overflow-hidden rounded-lg border border-line-strong bg-overlay shadow-overlay">
     <div className="border-b border-line bg-chrome p-2.5">
-      <input autoFocus value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Search branches and tags" aria-label="Search branches and tags" className={`h-8 px-2.5 ${fieldClassName}`} />
+      <input autoFocus value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Search branches and tags" aria-label="Search branches and tags" className={`min-h-8 px-2.5 py-1 ${fieldClassName}`} />
     </div>
     <div className="grid grid-cols-2 divide-x divide-line border-b border-line">
-      <button type="button" onClick={() => void newBranch(null)} className="flex h-9 items-center gap-2 px-3 text-left text-ui text-primary transition-colors duration-150 hover:bg-hover">
-        <GitBranchPlus size={14} className="text-accent-text" />New Branch…
+      <button type="button" onClick={() => void newBranch(null)} className="flex min-h-9 min-w-0 items-center gap-2 px-3 py-1.5 text-left text-ui leading-snug text-primary transition-colors duration-150 hover:bg-hover">
+        <GitBranchPlus size={14} className="shrink-0 text-accent-text" /><span className="min-w-0 truncate">New Branch…</span>
       </button>
-      <button type="button" onClick={() => { onClose(); useWorkspaceStore.getState().openTagDialog(null); }} className="flex h-9 items-center gap-2 px-3 text-left text-ui text-primary transition-colors duration-150 hover:bg-hover">
-        <Tag size={14} className="text-warning" />New Tag…
+      <button type="button" onClick={() => { onClose(); useWorkspaceStore.getState().openTagDialog(null); }} className="flex min-h-9 min-w-0 items-center gap-2 px-3 py-1.5 text-left text-ui leading-snug text-primary transition-colors duration-150 hover:bg-hover">
+        <Tag size={14} className="shrink-0 text-warning" /><span className="min-w-0 truncate">New Tag…</span>
       </button>
     </div>
     <div role="listbox" aria-label="Branches and tags" className="max-h-[26rem] overflow-auto p-1.5">

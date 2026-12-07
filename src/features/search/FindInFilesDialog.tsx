@@ -115,7 +115,7 @@ function FindInFilesBody({ repo, onClose }: { repo: string; onClose: () => void 
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Find in files…"
               aria-label="Search text in files"
-              className={`h-8 flex-1 px-2.5 ${fieldClassName}`}
+              className={`min-h-8 flex-1 px-2.5 py-1 ${fieldClassName}`}
             />
           </div>
           <IconButton
@@ -132,7 +132,7 @@ function FindInFilesBody({ repo, onClose }: { repo: string; onClose: () => void 
             onChange={(event) => setFilePattern(event.target.value)}
             placeholder="File mask, e.g. *.ts, !*.test.ts"
             aria-label="File mask filter"
-            className={`h-8 w-52 px-2.5 font-mono text-xs ${fieldClassName}`}
+            className={`min-h-8 w-52 px-2.5 py-1 font-mono text-xs ${fieldClassName}`}
           />
           <IconButton label="Close Find in Files" size="sm" onClick={onClose}><X size={14} /></IconButton>
         </div>

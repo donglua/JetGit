@@ -57,12 +57,12 @@ export default function TopToolbar() {
     ...(recentRepos.length > 1 ? [{ type: "separator", id: "sep-2" }, { id: "clear", label: "Clear Recent Projects", onSelect: () => useWorkspaceStore.getState().clearRecentRepos() }] as MenuItem[] : []),
   ];
   const SyncButton = ({ action, icon: Icon, label }: { action: "fetch" | "push"; icon: typeof Download; label: string }) => (
-    <Button variant="ghost" title={label} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void useGitStore.getState().sync(activeRepo, action)} className="px-2.5 font-normal">
+    <Button variant="ghost" title={label} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void useGitStore.getState().sync(activeRepo, action)} className="whitespace-nowrap px-2.5 font-normal">
       {busyAction === action ? <LoaderCircle size={14} className="animate-spin" /> : <Icon size={14} strokeWidth={1.7} />}<span className="max-[760px]:hidden">{label}</span>
     </Button>
   );
   return (
-    <header className={`relative flex h-11 shrink-0 items-center gap-2 border-b border-line bg-chrome ${titleBarPadding} pr-3`} data-tauri-drag-region>
+    <header className={`relative flex min-h-11 shrink-0 items-center gap-2 border-b border-line bg-chrome ${titleBarPadding} py-1 pr-3`} data-tauri-drag-region>
       <button
         type="button"
         ref={repoButtonRef}
@@ -70,12 +70,12 @@ export default function TopToolbar() {
         aria-haspopup="menu"
         onClick={(event) => { if (repoMenu.menu) repoMenu.close(); else repoMenu.openAt(event, null); }}
         title={activeRepo ?? "Open local repository"}
-        className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-line bg-panel px-2.5 text-ui font-medium tracking-[-0.01em] text-primary transition-colors duration-150 hover:border-line-strong hover:bg-hover"
+        className="flex min-h-8 min-w-0 items-center gap-2 rounded-md border border-line bg-panel px-2.5 py-1 text-ui font-medium leading-snug tracking-[-0.01em] text-primary transition-colors duration-150 hover:border-line-strong hover:bg-hover"
       >
         <FolderOpen size={15} strokeWidth={1.7} className="shrink-0 text-accent-text" /><span className="max-w-48 truncate">{repoName}</span><ChevronDown size={12} className="shrink-0 text-muted" />
       </button>
-      {status?.isGitRepo && <div className="relative">
-        <button ref={branchButtonRef} onClick={() => setBranchesOpen(!branchesOpen)} aria-expanded={branchesOpen} aria-haspopup="dialog" className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2.5 text-ui text-secondary transition-colors duration-150 hover:bg-hover hover:text-primary">
+      {status?.isGitRepo && <div className="relative min-w-0">
+        <button ref={branchButtonRef} onClick={() => setBranchesOpen(!branchesOpen)} aria-expanded={branchesOpen} aria-haspopup="dialog" className="flex min-h-8 max-w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-1 text-ui leading-snug text-secondary transition-colors duration-150 hover:bg-hover hover:text-primary">
           <GitBranch size={14} strokeWidth={1.7} className="shrink-0 text-vcs-added" /><span className="max-w-36 truncate font-medium">{status.branch ?? status.headOid?.slice(0, 8) ?? "unborn HEAD"}</span><ChevronDown size={12} className={`shrink-0 transition-transform duration-150 ${branchesOpen ? "rotate-180" : ""}`} />
         </button>
         {branchesOpen && <BranchPopover anchorRef={branchButtonRef} onClose={() => setBranchesOpen(false)} />}
@@ -87,13 +87,14 @@ export default function TopToolbar() {
           disabled={!!busyAction || status.conflicts.length > 0}
           onClick={() => activeRepo && void useGitStore.getState().continueRebase(activeRepo)}
           title={status.conflicts.length > 0 ? "Resolve all conflicts before continuing rebase" : "Continue rebase"}
+          className="whitespace-nowrap"
         >
           <Play size={13} strokeWidth={1.8} />
           Continue Rebase
         </Button>
       )}
-      {status && status.state !== "normal" && <Button variant="danger" size="sm" onClick={() => activeRepo && void useGitStore.getState().abortOperation(activeRepo)} title="Abort current operation">{status.state.toUpperCase()} · Abort</Button>}
-      <div className="ml-auto flex items-center gap-1">
+      {status && status.state !== "normal" && <Button variant="danger" size="sm" onClick={() => activeRepo && void useGitStore.getState().abortOperation(activeRepo)} title="Abort current operation" className="whitespace-nowrap">{status.state.toUpperCase()} · Abort</Button>}
+      <div className="ml-auto flex shrink-0 items-center gap-1">
         {status?.isGitRepo && (status.ahead > 0 || status.behind > 0) && <span className="mr-1 flex items-center gap-2 font-mono text-[11px] text-muted" title={`${status.ahead} ahead, ${status.behind} behind`}><span className="text-vcs-added">↑ {status.ahead}</span><span className="text-vcs-untracked">↓ {status.behind}</span></span>}
         <IconButton label="Go to File (⌘P)" disabled={!activeRepo} onClick={() => useWorkspaceStore.getState().setQuickOpenVisible(true)}><FileSearch size={14} strokeWidth={1.7} /></IconButton>
         <IconButton label="Find in Files (⇧⌘F)" disabled={!activeRepo} onClick={() => useWorkspaceStore.getState().setFindInFilesVisible(true)}><Search size={14} strokeWidth={1.7} /></IconButton>
@@ -113,7 +114,7 @@ export default function TopToolbar() {
         <div className="mx-1 h-4 w-px bg-line" aria-hidden="true" />
         <SyncButton action="fetch" icon={Download} label="Fetch" />
         <div className="flex items-center">
-          <Button variant="ghost" title={`Pull (${pullMode})`} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void useGitStore.getState().sync(activeRepo, "pull", { rebase: pullMode === "rebase" })} className="rounded-r-none px-2.5 font-normal">
+          <Button variant="ghost" title={`Pull (${pullMode})`} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void useGitStore.getState().sync(activeRepo, "pull", { rebase: pullMode === "rebase" })} className="whitespace-nowrap rounded-r-none px-2.5 font-normal">
             {busyAction === "pull" ? <LoaderCircle size={14} className="animate-spin" /> : <GitPullRequest size={14} strokeWidth={1.7} />}<span className="max-[760px]:hidden">Pull</span>
           </Button>
           <span ref={pullTriggerRef} className="inline-flex">
@@ -127,7 +128,7 @@ export default function TopToolbar() {
           title="Push commits… (⇧⌘K)"
           disabled={!canOpenPushDialog(status, busyAction)}
           onClick={() => useWorkspaceStore.getState().setPushDialogOpen(true)}
-          className="px-2.5 font-normal"
+          className="whitespace-nowrap px-2.5 font-normal"
         >
           {busyAction === "push" ? <LoaderCircle size={14} className="animate-spin" /> : <Upload size={14} strokeWidth={1.7} />}
           <span className="max-[760px]:hidden">Push</span>

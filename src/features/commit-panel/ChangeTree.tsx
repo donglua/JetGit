@@ -50,7 +50,7 @@ function NodeRow({ node, depth, collapsed, toggleCollapsed, disabled, untracked,
       onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } }}
       onDoubleClick={() => !node.isDirectory && promoteTab(`working-diff:${repo ?? ""}::${node.path}`)}
       onContextMenu={(event) => onContext(event, node)}
-      className={`group flex h-7 cursor-pointer items-center gap-1.5 pr-2 text-ui transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
+      className={`group flex min-h-7 cursor-pointer items-center gap-1.5 py-0.5 pr-2 text-ui leading-snug transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
       style={{ paddingLeft: 8 + depth * 13 }} title={node.file?.oldPath ? `${node.file.oldPath} → ${node.path}` : node.path}
     >
       <SelectionCheckbox node={node} disabled={disabled} />

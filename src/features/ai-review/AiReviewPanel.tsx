@@ -165,11 +165,11 @@ export default function AiReviewPanel() {
   ];
 
   return <aside aria-label="AI Review" className="flex h-full min-h-0 flex-col border-l border-line bg-chrome">
-    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line px-2.5">
+    <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-1 border-b border-line px-2.5 py-1">
       <ShieldCheck size={14} className="shrink-0 text-muted" aria-hidden="true" />
-      <h2 className="text-ui font-medium text-primary">AI Review</h2>
+      <h2 className="shrink-0 whitespace-nowrap text-ui font-medium leading-snug text-primary">AI Review</h2>
       {profiles.length > 0 && <Select
-        className="ml-2 min-w-0 flex-1"
+        className="ml-1 min-w-20 flex-1"
         aria-label="Review model"
         value={reviewProfileOverrideId ?? config?.preferences.defaultReviewProfileId ?? ""}
         onChange={(event) => useAiStore.getState().setReviewProfileOverride(event.target.value || null)}

@@ -312,25 +312,25 @@ export default function AiSettingsSection() {
 
         <label className="block">
           <span className="text-ui text-secondary">Name</span>
-          <input value={form.name} onChange={(event) => patch({ name: event.target.value })} placeholder="My GPT-4o" className={`mt-1 h-8 px-2.5 ${fieldClassName}`} />
+          <input value={form.name} onChange={(event) => patch({ name: event.target.value })} placeholder="My GPT-4o" className={`mt-1 min-h-8 px-2.5 py-1 ${fieldClassName}`} />
         </label>
 
         <div className="grid grid-cols-2 gap-2">
-          <label className="block">
+          <label className="block min-w-0">
             <span className="text-ui text-secondary">Provider</span>
             <Select aria-label="Provider" value={form.provider} onChange={(event) => patch({ provider: event.target.value as AiProviderKind })} className="mt-1 w-full">
               {(Object.keys(PROVIDER_LABEL) as AiProviderKind[]).map((kind) => <option key={kind} value={kind}>{PROVIDER_LABEL[kind]}</option>)}
             </Select>
           </label>
-          <label className="block">
+          <label className="block min-w-0">
             <span className="text-ui text-secondary">Timeout (s)</span>
-            <input value={form.timeoutSecs} onChange={(event) => patch({ timeoutSecs: event.target.value })} inputMode="numeric" placeholder="60" className={`mt-1 h-8 px-2.5 font-mono text-xs ${fieldClassName}`} />
+            <input value={form.timeoutSecs} onChange={(event) => patch({ timeoutSecs: event.target.value })} inputMode="numeric" placeholder="60" className={`mt-1 min-h-8 px-2.5 py-1 font-mono text-xs ${fieldClassName}`} />
           </label>
         </div>
 
         <label className="block">
           <span className="text-ui text-secondary">Base URL</span>
-          <input value={form.baseUrl} onChange={(event) => patch({ baseUrl: event.target.value })} placeholder="https://api.openai.com/v1" className={`mt-1 h-8 px-2.5 font-mono text-xs ${fieldClassName}`} />
+          <input value={form.baseUrl} onChange={(event) => patch({ baseUrl: event.target.value })} placeholder="https://api.openai.com/v1" className={`mt-1 min-h-8 px-2.5 py-1 font-mono text-xs ${fieldClassName}`} />
         </label>
 
         <label className="block">
@@ -342,12 +342,12 @@ export default function AiSettingsSection() {
               onChange={(event) => patch({ apiKey: event.target.value, clearApiKey: false })}
               placeholder={form.id ? "Leave empty to keep existing key" : "sk-…"}
               autoComplete="off"
-              className={`h-8 flex-1 px-2.5 font-mono text-xs ${fieldClassName}`}
+              className={`min-h-8 flex-1 px-2.5 py-1 font-mono text-xs ${fieldClassName}`}
             />
             {form.id && <Button
               variant="secondary"
               size="sm"
-              className="h-8"
+              className="min-h-8"
               onClick={() => patch({ apiKey: "", clearApiKey: !form.clearApiKey })}
             >{form.clearApiKey ? "Keep Key" : "Clear Key"}</Button>}
           </div>
@@ -358,8 +358,8 @@ export default function AiSettingsSection() {
         <label className="block">
           <span className="text-ui text-secondary">Model</span>
           <div className="mt-1 flex gap-2">
-            <input value={form.model} onChange={(event) => patch({ model: event.target.value })} placeholder="gpt-4o-mini" list="ai-model-options" className={`h-8 flex-1 px-2.5 font-mono text-xs ${fieldClassName}`} />
-            <Button variant="secondary" size="sm" className="h-8" disabled={fetchingModels} onClick={() => void fetchModels()}>
+            <input value={form.model} onChange={(event) => patch({ model: event.target.value })} placeholder="gpt-4o-mini" list="ai-model-options" className={`min-h-8 flex-1 px-2.5 py-1 font-mono text-xs ${fieldClassName}`} />
+            <Button variant="secondary" size="sm" className="min-h-8" disabled={fetchingModels} onClick={() => void fetchModels()}>
               {fetchingModels ? <LoaderCircle size={12} className="animate-spin" /> : null}Fetch Models
             </Button>
           </div>
@@ -378,13 +378,13 @@ export default function AiSettingsSection() {
           <ChevronDown size={11} className={`transition-transform duration-150 ${advancedOpen ? "rotate-180" : ""}`} />Advanced
         </button>
         {advancedOpen && <div className="grid grid-cols-2 gap-2">
-          <label className="block">
+          <label className="block min-w-0">
             <span className="text-ui text-secondary">Temperature</span>
-            <input value={form.temperature} onChange={(event) => patch({ temperature: event.target.value })} inputMode="decimal" placeholder="default" className={`mt-1 h-8 px-2.5 font-mono text-xs ${fieldClassName}`} />
+            <input value={form.temperature} onChange={(event) => patch({ temperature: event.target.value })} inputMode="decimal" placeholder="default" className={`mt-1 min-h-8 px-2.5 py-1 font-mono text-xs ${fieldClassName}`} />
           </label>
-          <label className="block">
+          <label className="block min-w-0">
             <span className="text-ui text-secondary">Max Tokens</span>
-            <input value={form.maxTokens} onChange={(event) => patch({ maxTokens: event.target.value })} inputMode="numeric" placeholder="default" className={`mt-1 h-8 px-2.5 font-mono text-xs ${fieldClassName}`} />
+            <input value={form.maxTokens} onChange={(event) => patch({ maxTokens: event.target.value })} inputMode="numeric" placeholder="default" className={`mt-1 min-h-8 px-2.5 py-1 font-mono text-xs ${fieldClassName}`} />
           </label>
         </div>}
 
@@ -408,14 +408,14 @@ export default function AiSettingsSection() {
       {profiles.length === 0
         ? <p className="text-[13px] text-muted">Add a model profile first.</p>
         : <>
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <span className="text-ui text-secondary">Commit Message Model</span>
             <Select aria-label="Commit Message Model" className="w-44" value={preferences.defaultCommitProfileId ?? ""} onChange={(event) => updatePreferences({ defaultCommitProfileId: event.target.value || null })}>
               <option value="">First available</option>
               {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
             </Select>
           </div>
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <span className="text-ui text-secondary">Code Review Model</span>
             <Select aria-label="Code Review Model" className="w-44" value={preferences.defaultReviewProfileId ?? ""} onChange={(event) => updatePreferences({ defaultReviewProfileId: event.target.value || null })}>
               <option value="">First available</option>
@@ -427,7 +427,7 @@ export default function AiSettingsSection() {
 
     <section className="space-y-3 rounded-lg border border-line bg-panel p-3.5">
       <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Commit &amp; Review Behavior</h3>
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <span className="text-ui text-secondary">Commit Language</span>
         <Select aria-label="Commit Language" className="w-52" value={preferences.commitLanguage} onChange={(event) => updatePreferences({ commitLanguage: event.target.value as CommitLanguage })}>
           {(Object.keys(COMMIT_LANGUAGE_LABEL) as CommitLanguage[]).map((language) =>
@@ -438,7 +438,7 @@ export default function AiSettingsSection() {
         <span className="text-ui text-secondary">Conventional Commits</span>
         <Checkbox checked={preferences.conventionalCommits} onChange={(event) => updatePreferences({ conventionalCommits: event.target.checked })} />
       </label>
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <span className="text-ui text-secondary">Recent Commit History Context</span>
         <div className="flex items-center gap-1.5">
           <IconButton

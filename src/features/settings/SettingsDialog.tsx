@@ -267,7 +267,7 @@ function SettingsBody({
 
   const appearancePanel = <section className="space-y-3 rounded-lg border border-line bg-panel p-3.5">
     <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Appearance</h3>
-    <div className="flex items-center justify-between gap-4">
+    <div className="flex flex-wrap items-center justify-between gap-4">
       <span className="text-ui text-secondary">Theme</span>
       <div role="radiogroup" aria-label="Theme" className="flex rounded-md border border-line bg-input p-0.5">
         {themeChoices.map((choice) => {
@@ -295,7 +295,7 @@ function SettingsBody({
   const gitPanel = <>
     <section className="space-y-3 rounded-lg border border-line bg-panel p-3.5">
       <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Git</h3>
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <span className="text-ui text-secondary">Default Pull Strategy</span>
         <Select aria-label="Default Pull Strategy" value={pullMode} onChange={(event) => setPullMode(event.target.value as PullMode)} className="w-36">
           <option value="merge">Merge</option>
@@ -311,9 +311,9 @@ function SettingsBody({
             onChange={(event) => setGitPath(event.target.value)}
             onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void applyGitPath(); } }}
             placeholder="git (resolved from PATH)"
-            className={`h-8 flex-1 px-2.5 font-mono text-xs ${fieldClassName}`}
+            className={`min-h-8 flex-1 px-2.5 py-1 font-mono text-xs ${fieldClassName}`}
           />
-          <Button variant="secondary" size="sm" disabled={testingGit} onClick={() => void applyGitPath()} className="h-8">
+          <Button variant="secondary" size="sm" disabled={testingGit} onClick={() => void applyGitPath()} className="min-h-8">
             {testingGit ? "Testing…" : "Apply & Test"}
           </Button>
         </div>
@@ -351,13 +351,13 @@ function SettingsBody({
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
       className="fixed inset-x-0 top-0 mx-auto mt-14 flex h-[36rem] max-h-[82vh] w-[46rem] max-w-[calc(100%-32px)] flex-col rounded-lg border border-line-strong bg-overlay p-0 text-primary shadow-overlay backdrop:bg-editor/60"
     >
-      <div className="flex h-11 shrink-0 items-center border-b border-line bg-chrome px-4">
-        <h2 id="settings-title" className="text-ui font-semibold text-primary">Settings</h2>
+      <div className="flex min-h-11 shrink-0 items-center border-b border-line bg-chrome px-4 py-1.5">
+        <h2 id="settings-title" className="text-ui font-semibold leading-snug text-primary">Settings</h2>
         <IconButton label="Close settings" size="sm" onClick={onClose} className="ml-auto"><X size={15} /></IconButton>
       </div>
 
       <div className="flex min-h-0 flex-1">
-        <nav aria-label="Settings sections" className="w-44 shrink-0 space-y-0.5 overflow-y-auto border-r border-line bg-chrome p-2">
+        <nav aria-label="Settings sections" className="w-48 shrink-0 space-y-0.5 overflow-y-auto border-r border-line bg-chrome p-2">
           {SETTINGS_TABS.map((entry) => {
             const Icon = entry.icon;
             const active = tab === entry.id;
@@ -366,11 +366,11 @@ function SettingsBody({
               type="button"
               aria-current={active ? "page" : undefined}
               onClick={() => useSettingsStore.getState().openSettings(entry.id)}
-              className={`flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-ui transition-colors duration-150 ${
+              className={`flex min-h-8 w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui leading-snug transition-colors duration-150 ${
                 active ? "bg-active font-medium text-primary" : "text-secondary hover:bg-hover hover:text-primary"
               }`}
             >
-              <Icon size={13} className="shrink-0" aria-hidden="true" />{entry.label}
+              <Icon size={13} className="shrink-0" aria-hidden="true" /><span className="min-w-0 truncate">{entry.label}</span>
             </button>;
           })}
         </nav>

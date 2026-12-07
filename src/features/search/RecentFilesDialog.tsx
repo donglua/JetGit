@@ -125,7 +125,7 @@ function RecentFilesBody({ repo, onClose }: { repo: string; onClose: () => void 
             onChange={(event) => onQueryChange(event.target.value)}
             placeholder="Recent files — type to filter…"
             aria-label="Filter recent files"
-            className={`h-8 flex-1 px-2.5 ${fieldClassName}`}
+            className={`min-h-8 flex-1 px-2.5 py-1 ${fieldClassName}`}
           />
           <kbd className="kbd shrink-0 font-mono text-[10px]">{formatShortcut("Mod+E")}</kbd>
           <IconButton label="Close Recent Files" size="sm" onClick={onClose}><X size={14} /></IconButton>
@@ -146,7 +146,7 @@ function RecentFilesBody({ repo, onClose }: { repo: string; onClose: () => void 
                 data-index={index}
                 onMouseEnter={() => setActive(index)}
                 onClick={() => choose(entry)}
-                className={`group flex h-9 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-ui transition-colors duration-100 ${selected ? "bg-selected text-primary" : "text-secondary hover:bg-hover"}`}
+                className={`group flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1 text-left text-ui leading-snug transition-colors duration-100 ${selected ? "bg-selected text-primary" : "text-secondary hover:bg-hover"}`}
               >
                 {entry.type === "source"
                   ? <FileIcon name={entry.title} />

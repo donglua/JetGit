@@ -45,7 +45,7 @@ function DialogBody({ pending }: { pending: PendingDialog }) {
         <input
           autoFocus data-default-focus="" value={value} onChange={(event) => setValue(event.target.value)}
           placeholder={pending.placeholder} aria-label={pending.title} aria-invalid={!!validation}
-          className={`mt-3 h-9 px-3 ${fieldClassName} ${validation ? "border-danger focus:border-danger focus:ring-danger/20" : ""}`}
+          className={`mt-3 min-h-9 px-3 py-1.5 ${fieldClassName} ${validation ? "border-danger focus:border-danger focus:ring-danger/20" : ""}`}
         />
         <div className="mt-1.5 min-h-4 text-xs text-danger" aria-live="polite">{validation}</div>
       </>}

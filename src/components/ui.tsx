@@ -11,9 +11,9 @@ const buttonVariants = {
 };
 
 const buttonSizes = {
-  xs: "h-6 gap-1 px-1.5 text-xs",
-  sm: "h-7 gap-1.5 px-2.5 text-xs",
-  md: "h-8 gap-2 px-3 text-ui",
+  xs: "min-h-6 gap-1 px-1.5 py-0.5 text-xs",
+  sm: "min-h-7 gap-1.5 px-2.5 py-1 text-xs",
+  md: "min-h-8 gap-2 px-3 py-1 text-ui leading-snug",
 };
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -25,7 +25,7 @@ export function Button({ variant = "secondary", size = "md", className, type = "
   return <button
     type={type}
     className={join(
-      "inline-flex shrink-0 items-center justify-center rounded-md border font-medium transition-[background-color,border-color,color,transform] duration-150 motion-safe:active:translate-y-px disabled:pointer-events-none disabled:opacity-40",
+      "inline-flex max-w-full shrink-0 items-center justify-center rounded-md border font-medium transition-[background-color,border-color,color,transform] duration-150 [&_svg]:shrink-0 motion-safe:active:translate-y-px disabled:pointer-events-none disabled:opacity-40",
       buttonVariants[variant],
       buttonSizes[size],
       className,
@@ -57,10 +57,12 @@ export function IconButton({ label, selected = false, size = "md", className, ty
 }
 
 export function PanelHeader({ title, count, actions, className }: { title: string; count?: number; actions?: ReactNode; className?: string }) {
-  return <div className={join("flex h-10 shrink-0 items-center border-b border-line bg-chrome px-3", className)}>
-    <h2 className="text-ui font-medium tracking-[-0.01em] text-primary">{title}</h2>
-    {count !== undefined && <span className="ml-2 min-w-5 rounded-full bg-hover px-1.5 py-0.5 text-center font-mono text-[10px] leading-4 text-secondary">{count}</span>}
-    {actions && <div className="ml-auto flex items-center gap-0.5">{actions}</div>}
+  return <div className={join("flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-chrome px-3 py-1", className)}>
+    <div className="flex min-w-0 items-center">
+      <h2 className="truncate text-ui font-medium leading-snug tracking-[-0.01em] text-primary">{title}</h2>
+      {count !== undefined && <span className="ml-2 min-w-5 shrink-0 rounded-full bg-hover px-1.5 py-0.5 text-center font-mono text-[10px] leading-4 text-secondary">{count}</span>}
+    </div>
+    {actions && <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-0.5">{actions}</div>}
   </div>;
 }
 
@@ -86,8 +88,8 @@ export function Badge({ children, tone = "neutral", className }: { children: Rea
 
 export const fieldClassName = "w-full rounded-md border border-line-strong bg-input text-ui text-primary outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-accent/20";
 export const menuClassName = "rounded-lg border border-line-strong bg-overlay p-1.5 text-ui text-primary shadow-overlay";
-export const menuItemClassName = "flex h-8 w-full items-center rounded-md px-2.5 text-left text-primary transition-colors duration-150 hover:bg-hover";
-export const menuItemDangerClassName = "flex h-8 w-full items-center rounded-md px-2.5 text-left text-danger transition-colors duration-150 hover:bg-hover";
+export const menuItemClassName = "flex min-h-8 w-full items-center rounded-md px-2.5 py-1 text-left leading-snug text-primary transition-colors duration-150 hover:bg-hover";
+export const menuItemDangerClassName = "flex min-h-8 w-full items-center rounded-md px-2.5 py-1 text-left leading-snug text-danger transition-colors duration-150 hover:bg-hover";
 
 export function Select({ className, children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
   return <span className={join("relative inline-flex", className)}>

@@ -42,7 +42,7 @@ export default function TabBar() {
   };
   return (
     <>
-    <div ref={listRef} role="tablist" aria-label="Open editors" onWheel={(event) => { if (event.deltaY && !event.deltaX && listRef.current) listRef.current.scrollLeft += event.deltaY; }} className="flex h-10 shrink-0 items-stretch overflow-x-auto border-b border-line bg-chrome px-1 pt-1">
+    <div ref={listRef} role="tablist" aria-label="Open editors" onWheel={(event) => { if (event.deltaY && !event.deltaX && listRef.current) listRef.current.scrollLeft += event.deltaY; }} className="flex min-h-10 shrink-0 items-stretch overflow-x-auto border-b border-line bg-chrome px-1 pt-1">
       {tabs.map((tab, index) => {
         const active = tab.id === activeTabId;
         const Icon = tab.type === "merge" ? GitMerge : tab.type === "compare" ? GitCompareArrows : FileDiff;
@@ -85,7 +85,7 @@ export default function TabBar() {
                 tabElements?.[(index + offset + tabs.length) % tabs.length]?.focus();
               }
             }}
-            className={`group relative flex min-w-32 max-w-56 cursor-pointer items-center gap-2 rounded-t-md border-r border-line px-3 text-ui transition-[background-color,color] duration-150 ${active ? "bg-editor text-primary shadow-[inset_0_2px_0_var(--accent)]" : "text-muted hover:bg-hover hover:text-secondary"}`}
+            className={`group relative flex min-w-32 max-w-56 cursor-pointer items-center gap-2 rounded-t-md border-r border-line px-3 py-1 text-ui leading-snug transition-[background-color,color] duration-150 ${active ? "bg-editor text-primary shadow-[inset_0_2px_0_var(--accent)]" : "text-muted hover:bg-hover hover:text-secondary"}`}
           >
             {tab.type === "source" ? <FileIcon name={tab.title} /> : <Icon size={14} strokeWidth={1.7} className={iconClass} />}
             <span className={`truncate ${previewTabId === tab.id ? "italic" : ""}`} title={tab.path}>{tab.title}</span>

@@ -33,7 +33,7 @@ function TreeEntry({ entry, depth, vcs, onContext }: { entry: DirEntry; depth: n
       onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } }}
       onDoubleClick={() => !entry.isDir && useEditorStore.getState().promoteTab(sourceId)}
       onContextMenu={(event) => onContext(event, entry)}
-      className={`group flex h-7 cursor-pointer items-center gap-1.5 pr-2 text-ui transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected text-primary shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : entry.isIgnored ? "text-disabled" : "text-primary"}`}
+      className={`group flex min-h-7 cursor-pointer items-center gap-1.5 py-0.5 pr-2 text-ui leading-snug transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected text-primary shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : entry.isIgnored ? "text-disabled" : "text-primary"}`}
       style={{ paddingLeft: 10 + depth * 14 }}
       title={entry.relPath}
       data-path={entry.relPath}
@@ -116,7 +116,7 @@ export default function ProjectTree() {
     >
       <form onClick={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); void (renaming ? rename() : create()); }} className="p-5">
         <label id="entry-dialog-title" htmlFor="entry-name" className="text-ui font-medium text-primary">{renaming ? "Rename entry" : creating === "folder" ? "New folder" : "New file"}</label>
-        <input id="entry-name" autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder={renaming ? "Entry name" : creating === "folder" ? "Folder name" : "File name"} className={`mt-3 h-9 px-3 ${fieldClassName}`} />
+        <input id="entry-name" autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder={renaming ? "Entry name" : creating === "folder" ? "Folder name" : "File name"} className={`mt-3 min-h-9 px-3 py-1.5 ${fieldClassName}`} />
         <div className="mt-4 flex justify-end gap-2"><Button variant="ghost" onClick={closeForm}>Cancel</Button><Button variant="primary" type="submit" disabled={!name.trim()}>OK</Button></div>
       </form>
     </dialog>}

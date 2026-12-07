@@ -67,7 +67,7 @@ const CommitLogChunk = memo(function CommitLogChunk({
             style={{ height: ROW_HEIGHT }}
             onClick={() => onSelect(index)}
             onContextMenu={(event) => onOpenMenu(event, commit, index)}
-            className={`flex cursor-pointer items-center border-b border-line/50 pr-3 text-ui hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
+            className={`flex cursor-pointer items-center border-b border-line/50 pr-3 text-ui leading-snug hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
           >
             <CommitGraphSvg row={rows[index]} laneStep={laneStep} />
             <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 pr-2">
@@ -420,7 +420,7 @@ export default function GitLogDrawer() {
         <option value="">All Branches</option>
         {branches.filter((item) => !item.isRemote).map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
       </Select>
-      <form role="search" onSubmit={(event) => { event.preventDefault(); applyFilter(); }} className="flex h-7 w-52 items-center gap-1.5 rounded-md border border-line bg-input px-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+      <form role="search" onSubmit={(event) => { event.preventDefault(); applyFilter(); }} className="flex h-7 w-44 min-w-32 items-center gap-1.5 rounded-md border border-line bg-input px-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20 sm:w-52">
         <Search size={12} className="shrink-0 text-muted" />
         <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search commits" aria-label="Search commits" className="min-w-0 flex-1 bg-transparent text-xs text-primary outline-none placeholder:text-muted" />
         {search && <button type="button" aria-label="Clear commit search" onClick={() => { setSearch(""); applyFilter(branch, ""); }} className="text-muted hover:text-primary"><X size={11} /></button>}

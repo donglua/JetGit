@@ -43,7 +43,7 @@ export default function BranchCompareView({ tab }: { tab: WorkbenchTab }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-editor">
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-chrome px-3 text-ui">
+      <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b border-line bg-chrome px-3 py-1.5 text-ui">
         <GitCompareArrows size={15} className="shrink-0 text-accent-text" />
         <Badge tone="neutral">{baseRef}</Badge>
         <span className="text-muted">←</span>
@@ -91,7 +91,7 @@ export default function BranchCompareView({ tab }: { tab: WorkbenchTab }) {
           className="min-h-0 flex-1"
           first={
             <div className="flex h-full min-h-0 flex-col border-r border-line bg-panel">
-              <div className="flex h-9 shrink-0 items-center gap-1 border-b border-line bg-chrome px-2">
+              <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 border-b border-line bg-chrome px-2 py-1">
                 <Button
                   variant={direction === "ahead" ? "secondary" : "ghost"}
                   size="xs"
@@ -134,7 +134,7 @@ export default function BranchCompareView({ tab }: { tab: WorkbenchTab }) {
           }
           second={
             <div className="flex h-full min-h-0 flex-col bg-editor">
-              <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line bg-chrome px-3 text-xs font-medium text-secondary">
+              <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-line bg-chrome px-3 py-1 text-xs font-medium text-secondary">
                 <FileDiff size={13} className="text-muted" />
                 <span>Changed Files ({result.files.length})</span>
                 <span className="ml-auto font-mono text-[11px] text-muted">

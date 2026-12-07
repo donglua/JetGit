@@ -46,7 +46,7 @@ export default function CreateStashDialog({ open, onClose }: { open: boolean; on
       <p className="mt-2 text-ui leading-5 text-secondary">Saved changes are removed from the working tree and can be reapplied later.</p>
       <input
         autoFocus data-default-focus="" value={message} onChange={(event) => setMessage(event.target.value)}
-        placeholder="Optional stash message" aria-label="Stash message" className={`mt-3 h-9 px-3 ${fieldClassName}`}
+        placeholder="Optional stash message" aria-label="Stash message" className={`mt-3 min-h-9 px-3 py-1.5 ${fieldClassName}`}
       />
       <label className="mt-3 flex cursor-pointer items-center gap-2 text-ui text-secondary">
         <Checkbox checked={includeUntracked} onChange={(event) => setIncludeUntracked(event.target.checked)} />

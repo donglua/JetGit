@@ -19,7 +19,7 @@ function FileNode({ node, depth, hash, collapsed, toggle }: { node: ChangeTreeNo
   if (node.isDirectory) {
     const isCollapsed = collapsed.has(node.path);
     return <>
-      <button type="button" onClick={() => toggle(node.path)} aria-expanded={!isCollapsed} className="flex h-7 w-full items-center gap-1.5 pr-3 text-left text-ui text-primary transition-colors duration-150 hover:bg-hover" style={{ paddingLeft: 10 + depth * 13 }}>
+      <button type="button" onClick={() => toggle(node.path)} aria-expanded={!isCollapsed} className="flex min-h-7 w-full items-center gap-1.5 py-0.5 pr-3 text-left text-ui leading-snug text-primary transition-colors duration-150 hover:bg-hover" style={{ paddingLeft: 10 + depth * 13 }}>
         {isCollapsed ? <ChevronRight size={12} className="shrink-0 text-muted" /> : <ChevronDown size={12} className="shrink-0 text-muted" />}
         <Folder size={13} strokeWidth={1.7} className="shrink-0 text-muted" /><span className="truncate">{node.name}</span>
       </button>
@@ -27,7 +27,7 @@ function FileNode({ node, depth, hash, collapsed, toggle }: { node: ChangeTreeNo
     </>;
   }
   const file = node.file!;
-  return <button type="button" onClick={() => openCommitDiff(hash, file.path, file.oldPath)} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path} className="flex h-7 w-full items-center gap-1.5 pr-3 text-left text-ui transition-colors duration-150 hover:bg-hover" style={{ paddingLeft: 10 + depth * 13 + 18 }}>
+  return <button type="button" onClick={() => openCommitDiff(hash, file.path, file.oldPath)} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path} className="flex min-h-7 w-full items-center gap-1.5 py-0.5 pr-3 text-left text-ui leading-snug transition-colors duration-150 hover:bg-hover" style={{ paddingLeft: 10 + depth * 13 + 18 }}>
     <FileIcon name={node.name} size={13} />
     <span className={`truncate ${statusColor(file.indexStatus)} ${file.kind === "deleted" ? "line-through" : ""}`}>{node.name}</span>
     <span className={`ml-auto font-mono text-[10px] ${statusColor(file.indexStatus)}`}>{file.indexStatus.charAt(0)}</span>

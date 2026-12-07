@@ -427,7 +427,7 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
     } catch (reason) { setError(asAppError(reason).message); }
   };
   return <div className="flex h-full min-h-0 flex-col bg-editor">
-    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line bg-chrome px-2.5 text-ui">
+    <div className="flex min-h-10 shrink-0 items-center gap-1 border-b border-line bg-chrome px-2.5 py-1 text-ui">
       <span className="mr-2 min-w-0 truncate text-secondary" title={tab.path}>{tab.path}{dirty ? <span className="ml-2 text-warning" aria-label="Unsaved changes">●</span> : null}</span>
       {largeFileReason && (
         <span

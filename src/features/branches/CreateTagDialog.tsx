@@ -92,7 +92,7 @@ function CreateTagBody({
             value={name}
             onChange={(event) => setName(event.target.value)}
             placeholder="v1.0.0"
-            className={`h-9 px-3 font-mono ${fieldClassName}`}
+            className={`min-h-9 px-3 py-1.5 font-mono ${fieldClassName}`}
           />
           {validationError && <p className="mt-1 text-xs text-danger">{validationError}</p>}
         </div>
@@ -106,7 +106,7 @@ function CreateTagBody({
             value={target}
             onChange={(event) => setTarget(event.target.value)}
             placeholder="HEAD"
-            className={`h-9 px-3 font-mono ${fieldClassName}`}
+            className={`min-h-9 px-3 py-1.5 font-mono ${fieldClassName}`}
           />
         </div>
 

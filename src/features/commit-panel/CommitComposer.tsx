@@ -162,8 +162,8 @@ export default function CommitComposer() {
   const reviewShortcut = formatShortcut("Mod+8");
 
   return <section aria-label="Commit composer" onKeyDown={handleKeyDown} className="relative shrink-0 border-t border-line bg-chrome p-3">
-    <div className="mb-2 flex h-6 items-center gap-0.5">
-      <label htmlFor="commit-message" className="text-xs font-medium text-secondary">Commit message</label>
+    <div className="mb-2 flex min-h-6 flex-wrap items-center justify-between gap-1">
+      <label htmlFor="commit-message" className="min-w-0 truncate text-xs font-medium text-secondary">Commit message</label>
       <div className="ml-auto flex items-center gap-0.5">
         <Button
           variant="ghost"
@@ -254,15 +254,15 @@ export default function CommitComposer() {
           </button>
         </>}
     </div>}
-    <div className="mt-2 flex h-5 items-center gap-3 text-ui">
+    <div className="mt-2 flex min-h-5 items-center gap-2 text-ui leading-snug">
       <label
         title={`Amend previous commit (${amendShortcut})`}
-        className={`flex cursor-pointer items-center gap-2 text-secondary ${amendDisabled ? "cursor-default opacity-40" : ""}`}
+        className={`flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-secondary ${amendDisabled ? "cursor-default opacity-40" : ""}`}
       >
         <Checkbox checked={amend} disabled={amendDisabled} onChange={(event) => repo && void useGitStore.getState().setAmend(repo, event.target.checked)} />
-        Amend previous commit
+        <span className="min-w-0 break-words">Amend previous commit</span>
       </label>
-      <kbd className="ml-auto font-mono text-[10px] text-muted" title={`Commit (${commitShortcut} / ${commitKShortcut})`}>{commitShortcut}</kbd>
+      <kbd className="ml-auto shrink-0 font-mono text-[10px] text-muted" title={`Commit (${commitShortcut} / ${commitKShortcut})`}>{commitShortcut}</kbd>
     </div>
     {historyOpen && <div role="menu" aria-label="Recent commit messages" className={`absolute bottom-full right-3 z-30 mb-2 max-h-56 w-[calc(100%-24px)] overflow-auto ${menuClassName}`}>
       <div className="px-2.5 pb-1.5 pt-1 text-[11px] font-medium text-muted">Recent messages</div>
@@ -308,11 +308,11 @@ export default function CommitComposer() {
       ]}
     />}
 
-    <div className="mt-3 grid grid-cols-2 gap-2">
-      <Button variant="primary" disabled={disabled || preCommitChecking} title={`Commit (${commitShortcut} / ${commitKShortcut})`} onClick={() => repo && void useGitStore.getState().commitWithReview(repo)}>
+    <div className="mt-3 flex flex-wrap gap-2">
+      <Button variant="primary" className="flex-1 overflow-hidden whitespace-nowrap" disabled={disabled || preCommitChecking} title={`Commit (${commitShortcut} / ${commitKShortcut})`} onClick={() => repo && void useGitStore.getState().commitWithReview(repo)}>
         {busyAction === "commit" || preCommitChecking ? <LoaderCircle size={14} className="animate-spin" /> : <GitCommitHorizontal size={14} strokeWidth={1.8} />}{preCommitChecking ? "Reviewing…" : "Commit"}
       </Button>
-      <Button variant="secondary" disabled={disabled || preCommitChecking} title={`Commit & Push (${commitPushShiftShortcut} / ${commitPushAltShortcut} / ${commitPushKShortcut})`} onClick={() => repo && void useGitStore.getState().commitWithReview(repo, true)}>
+      <Button variant="secondary" className="flex-1 overflow-hidden whitespace-nowrap" disabled={disabled || preCommitChecking} title={`Commit & Push (${commitPushShiftShortcut} / ${commitPushAltShortcut} / ${commitPushKShortcut})`} onClick={() => repo && void useGitStore.getState().commitWithReview(repo, true)}>
         {busyAction === "commit-push" ? <LoaderCircle size={14} className="animate-spin" /> : <Upload size={14} strokeWidth={1.8} />}Commit &amp; Push
       </Button>
     </div>
