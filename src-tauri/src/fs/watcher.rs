@@ -143,6 +143,9 @@ fn flush_pending<F>(
         }
     }
     if fs_changed || git_changed {
+        if fs_changed {
+            crate::fs::search::invalidate_file_index_cache(task_repo);
+        }
         let paths = if overflowed {
             Vec::new()
         } else {
@@ -416,5 +419,28 @@ mod tests {
             *emitted.lock().unwrap(),
             vec![(true, true, Vec::<String>::new())]
         );
+    }
+
+    #[tokio::test]
+    async fn flush_pending_invalidates_file_index_cache_on_fs_change_and_overflow() {
+        let temp = TempDir::new().unwrap();
+        let root = tokio::fs::canonicalize(temp.path()).await.unwrap();
+        tokio::fs::write(root.join("a.rs"), "fn a() {}\n").await.unwrap();
+
+        let first = crate::fs::search::list_repo_files(&root).await.unwrap();
+        assert_eq!(first, vec!["a.rs".to_string()]);
+
+        tokio::fs::write(root.join("b.rs"), "fn b() {}\n").await.unwrap();
+        assert_eq!(
+            crate::fs::search::list_repo_files(&root).await.unwrap(),
+            vec!["a.rs".to_string()]
+        );
+
+        let overflow = AtomicBool::new(true);
+        let mut pending = Vec::new();
+        flush_pending(&mut pending, &root, None, &overflow, &|_, _, _| {});
+
+        let refreshed = crate::fs::search::list_repo_files(&root).await.unwrap();
+        assert_eq!(refreshed, vec!["a.rs".to_string(), "b.rs".to_string()]);
     }
 }
