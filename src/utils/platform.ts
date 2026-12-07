@@ -47,7 +47,7 @@ export function formatShortcut(chord: string, isMac: boolean = isMacPlatform()):
     else if (key === null) key = raw.trim();
     else return "";
   }
-  const label = key !== null && /^[a-z]$/i.test(key) ? key.toUpperCase() : key;
+  const label = formatKeyLabel(key, isMac);
 
   if (isMac) return `${shift ? "⇧" : ""}${alt ? "⌥" : ""}${primary ? "⌘" : ""}${label ?? ""}`;
   const parts: string[] = [];
@@ -56,6 +56,15 @@ export function formatShortcut(chord: string, isMac: boolean = isMacPlatform()):
   if (alt) parts.push("Alt");
   if (label !== null) parts.push(label);
   return parts.join("+");
+}
+
+function formatKeyLabel(key: string | null, isMac: boolean): string | null {
+  if (key === null) return null;
+  const normalized = key.toLowerCase();
+  if (normalized === "enter" || normalized === "return") return isMac ? "↩" : "Enter";
+  if (normalized === "up" || normalized === "arrowup") return "↑";
+  if (normalized === "down" || normalized === "arrowdown") return "↓";
+  return /^[a-z]$/i.test(key) ? key.toUpperCase() : key;
 }
 
 /**

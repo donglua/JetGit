@@ -3,6 +3,13 @@ import type { RepoStatus } from "../types/ipc";
 import { describeBusyAction } from "./busyLabel";
 
 export type KShortcutAction = "commit" | "commit-push" | "push";
+export type CommitComposerAction =
+  | "commit"
+  | "commit-push"
+  | "history-prev"
+  | "history-next"
+  | "toggle-amend"
+  | "close-history";
 export type CloseAction = "dialog" | "tab" | "none";
 
 export interface ShortcutKeyEvent {
@@ -12,6 +19,16 @@ export interface ShortcutKeyEvent {
   altKey: boolean;
   key: string;
   code?: string;
+}
+
+export interface CommitComposerKeyEvent extends ShortcutKeyEvent {
+  isComposing?: boolean;
+  keyCode?: number;
+}
+
+export interface CommitHistoryNavigationState {
+  index: number;
+  draft: string;
 }
 
 /**
@@ -28,6 +45,68 @@ export function resolveKShortcut(event: ShortcutKeyEvent): KShortcutAction | nul
   if (event.shiftKey) return "push";
   if (event.altKey) return "commit-push";
   return "commit";
+}
+
+/**
+ * Resolves shortcuts scoped to the Commit composer:
+ * - `Cmd/Ctrl + Enter`: Commit
+ * - `Shift+Cmd/Ctrl + Enter` or `Alt+Cmd/Ctrl + Enter`: Commit & Push
+ * - `Alt + Up/Down`: Cycle recent commit messages
+ * - `Alt + A`: Toggle Amend (uses `event.code` fallback because macOS Option+A emits `å`)
+ * - `Escape`: Close the History menu when open
+ */
+export function resolveCommitComposerShortcut(
+  event: CommitComposerKeyEvent,
+  options?: { historyOpen?: boolean },
+): CommitComposerAction | null {
+  if (event.isComposing || event.key === "Process" || event.keyCode === 229) return null;
+
+  const hasPrimary = event.metaKey || event.ctrlKey;
+  if (event.key === "Escape" || event.code === "Escape") {
+    return options?.historyOpen && !hasPrimary && !event.altKey && !event.shiftKey ? "close-history" : null;
+  }
+
+  const isEnter = event.key === "Enter" || event.code === "Enter" || event.code === "NumpadEnter";
+  if (isEnter) {
+    if (!hasPrimary || (event.shiftKey && event.altKey)) return null;
+    return event.shiftKey || event.altKey ? "commit-push" : "commit";
+  }
+
+  if (event.altKey && !hasPrimary && !event.shiftKey) {
+    if (event.key === "ArrowUp" || event.code === "ArrowUp") return "history-prev";
+    if (event.key === "ArrowDown" || event.code === "ArrowDown") return "history-next";
+    if (event.key.toLowerCase() === "a" || event.code === "KeyA") return "toggle-amend";
+  }
+
+  return null;
+}
+
+/**
+ * Steps through recent commit messages while preserving the user's unsaved draft.
+ */
+export function stepCommitHistory(
+  state: CommitHistoryNavigationState,
+  direction: "prev" | "next",
+  currentMessage: string,
+  recentMessages: readonly string[],
+): { state: CommitHistoryNavigationState; message: string } | null {
+  if (recentMessages.length === 0) return null;
+
+  if (direction === "prev") {
+    if (state.index < 0) {
+      return { state: { index: 0, draft: currentMessage }, message: recentMessages[0]! };
+    }
+    if (state.index >= recentMessages.length - 1) return null;
+    const nextIndex = state.index + 1;
+    return { state: { index: nextIndex, draft: state.draft }, message: recentMessages[nextIndex]! };
+  }
+
+  if (state.index < 0) return null;
+  if (state.index === 0) {
+    return { state: { index: -1, draft: "" }, message: state.draft };
+  }
+  const nextIndex = state.index - 1;
+  return { state: { index: nextIndex, draft: state.draft }, message: recentMessages[nextIndex]! };
 }
 
 /**

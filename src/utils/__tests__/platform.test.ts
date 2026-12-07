@@ -43,11 +43,21 @@ describe("formatShortcut", () => {
     expect(formatShortcut("Shift+F7", false)).toBe("Shift+F7");
   });
 
-  it("passes keys through and uppercases single letters", () => {
+  it("passes keys through, uppercases single letters, and formats Enter and arrow keys", () => {
     expect(formatShortcut("F7", true)).toBe("F7");
     expect(formatShortcut("F7", false)).toBe("F7");
     expect(formatShortcut("Mod+n", true)).toBe("⌘N");
     expect(formatShortcut("mod+n", false)).toBe("Ctrl+N");
+    expect(formatShortcut("Mod+Enter", true)).toBe("⌘↩");
+    expect(formatShortcut("Mod+Enter", false)).toBe("Ctrl+Enter");
+    expect(formatShortcut("Shift+Mod+Enter", true)).toBe("⇧⌘↩");
+    expect(formatShortcut("Shift+Mod+Enter", false)).toBe("Ctrl+Shift+Enter");
+    expect(formatShortcut("Alt+Mod+Enter", true)).toBe("⌥⌘↩");
+    expect(formatShortcut("Alt+Mod+Enter", false)).toBe("Ctrl+Alt+Enter");
+    expect(formatShortcut("Alt+Up", true)).toBe("⌥↑");
+    expect(formatShortcut("Alt+Up", false)).toBe("Alt+↑");
+    expect(formatShortcut("Alt+Down", true)).toBe("⌥↓");
+    expect(formatShortcut("Alt+Down", false)).toBe("Alt+↓");
   });
 
   it("passes already-symbolic chords through unchanged", () => {

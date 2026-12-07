@@ -6,8 +6,10 @@ import {
   isNewWindowShortcut,
   isRecentFilesShortcut,
   resolveCloseAction,
+  resolveCommitComposerShortcut,
   resolveExitConfirmation,
   resolveKShortcut,
+  stepCommitHistory,
 } from "../shortcuts";
 
 const baseEvent = {
@@ -165,5 +167,91 @@ describe("resolveExitConfirmation", () => {
       title: "Discard unsaved changes and quit?",
       confirmLabel: "Discard & Quit",
     });
+  });
+});
+
+describe("resolveCommitComposerShortcut", () => {
+  const enterEvent = {
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    key: "Enter",
+    code: "Enter",
+  };
+
+  it("maps Cmd+Enter and Ctrl+Enter to commit", () => {
+    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true })).toBe("commit");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, ctrlKey: true })).toBe("commit");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, code: "NumpadEnter" })).toBe("commit");
+  });
+
+  it("maps Shift+Mod+Enter and Alt+Mod+Enter to commit-push, rejecting Shift+Alt+Mod+Enter", () => {
+    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, shiftKey: true })).toBe("commit-push");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, ctrlKey: true, shiftKey: true })).toBe("commit-push");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, altKey: true })).toBe("commit-push");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, ctrlKey: true, altKey: true })).toBe("commit-push");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, shiftKey: true, altKey: true })).toBeNull();
+    expect(resolveCommitComposerShortcut(enterEvent)).toBeNull();
+  });
+
+  it("maps Alt+ArrowUp and Alt+ArrowDown to history navigation without extra modifiers", () => {
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, key: "ArrowUp", code: "ArrowUp" })).toBe("history-prev");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, key: "ArrowDown", code: "ArrowDown" })).toBe("history-next");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, metaKey: true, key: "ArrowUp", code: "ArrowUp" })).toBeNull();
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, ctrlKey: true, key: "ArrowUp", code: "ArrowUp" })).toBeNull();
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, shiftKey: true, key: "ArrowUp", code: "ArrowUp" })).toBeNull();
+  });
+
+  it("maps Alt+A to toggle-amend including macOS dead character å", () => {
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, key: "a", code: "KeyA" })).toBe("toggle-amend");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, key: "å", code: "KeyA" })).toBe("toggle-amend");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, key: "A", code: "KeyA" })).toBe("toggle-amend");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, ctrlKey: true, key: "a", code: "KeyA" })).toBeNull();
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, metaKey: true, key: "a", code: "KeyA" })).toBeNull();
+  });
+
+  it("maps Escape to close-history only when history menu is open", () => {
+    expect(resolveCommitComposerShortcut({ ...enterEvent, key: "Escape", code: "Escape" }, { historyOpen: true })).toBe("close-history");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, key: "Escape", code: "Escape" }, { historyOpen: false })).toBeNull();
+    expect(resolveCommitComposerShortcut({ ...enterEvent, key: "Escape", code: "Escape" })).toBeNull();
+  });
+
+  it("ignores events during IME composition", () => {
+    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, isComposing: true })).toBeNull();
+    expect(resolveCommitComposerShortcut({ ...enterEvent, key: "Process", keyCode: 229, metaKey: true })).toBeNull();
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, key: "ArrowUp", isComposing: true })).toBeNull();
+  });
+});
+
+describe("stepCommitHistory", () => {
+  const recent = ["feat: newest", "fix: middle", "chore: oldest"];
+
+  it("returns null when recent messages are empty or moving next from draft", () => {
+    expect(stepCommitHistory({ index: -1, draft: "" }, "prev", "wip", [])).toBeNull();
+    expect(stepCommitHistory({ index: -1, draft: "" }, "next", "wip", recent)).toBeNull();
+  });
+
+  it("captures draft on first prev step, walks history, and restores draft when returning", () => {
+    const step1 = stepCommitHistory({ index: -1, draft: "" }, "prev", "my draft", recent);
+    expect(step1).toEqual({ state: { index: 0, draft: "my draft" }, message: "feat: newest" });
+
+    const step2 = stepCommitHistory(step1!.state, "prev", step1!.message, recent);
+    expect(step2).toEqual({ state: { index: 1, draft: "my draft" }, message: "fix: middle" });
+
+    const step3 = stepCommitHistory(step2!.state, "prev", step2!.message, recent);
+    expect(step3).toEqual({ state: { index: 2, draft: "my draft" }, message: "chore: oldest" });
+
+    // Clamps at oldest entry
+    expect(stepCommitHistory(step3!.state, "prev", step3!.message, recent)).toBeNull();
+
+    const back1 = stepCommitHistory(step3!.state, "next", step3!.message, recent);
+    expect(back1).toEqual({ state: { index: 1, draft: "my draft" }, message: "fix: middle" });
+
+    const back2 = stepCommitHistory(back1!.state, "next", back1!.message, recent);
+    expect(back2).toEqual({ state: { index: 0, draft: "my draft" }, message: "feat: newest" });
+
+    const backToDraft = stepCommitHistory(back2!.state, "next", back2!.message, recent);
+    expect(backToDraft).toEqual({ state: { index: -1, draft: "" }, message: "my draft" });
   });
 });
