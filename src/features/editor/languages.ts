@@ -1,9 +1,9 @@
 import type { Extension } from "@codemirror/state";
 import { StreamLanguage } from "@codemirror/language";
 
-export async function loadLanguageExtension(filePath: string): Promise<Extension> {
-  const path = filePath.toLowerCase();
-  const extension = path.split(".").pop() ?? "";
+const extensionCache = new Map<string, Promise<Extension>>();
+
+async function resolveLanguageExtension(path: string, extension: string): Promise<Extension> {
   if (["kt", "kts", "dart"].includes(extension)) {
     const { kotlin, dart } = await import("@codemirror/legacy-modes/mode/clike");
     return StreamLanguage.define(extension === "dart" ? dart : kotlin);
@@ -34,4 +34,19 @@ export async function loadLanguageExtension(filePath: string): Promise<Extension
     case "py": return (await import("@codemirror/lang-python")).python();
     default: return [];
   }
+}
+
+/** Loads and caches the CodeMirror language extension Promise by normalized file extension. */
+export function loadLanguageExtension(filePath: string): Promise<Extension> {
+  const path = filePath.toLowerCase();
+  const extension = path.split(".").pop() ?? "";
+  const cacheKey = path.endsWith("gradle.kts") ? "gradle.kts" : extension;
+  const cached = extensionCache.get(cacheKey);
+  if (cached) return cached;
+  const pending = resolveLanguageExtension(path, extension).catch((error) => {
+    extensionCache.delete(cacheKey);
+    throw error;
+  });
+  extensionCache.set(cacheKey, pending);
+  return pending;
 }

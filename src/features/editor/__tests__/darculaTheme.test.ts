@@ -17,4 +17,10 @@ describe("darculaTheme", () => {
     expect(lightState.facet(EditorView.darkTheme)).toBe(false);
     expect(darkState.facet(EditorView.darkTheme)).toBe(true);
   });
+
+  it("returns stable singleton references for dark and light themes", () => {
+    expect(createEditorTheme(true)).toBe(createEditorTheme(true));
+    expect(createEditorTheme(false)).toBe(createEditorTheme(false));
+    expect(createEditorTheme(true)).not.toBe(createEditorTheme(false));
+  });
 });

@@ -46,8 +46,7 @@ export function useResolvedTheme(): "light" | "dark" {
   return resolved;
 }
 
-/** Builds the CodeMirror theme extension for the active light/dark mode. */
-export function createEditorTheme(dark: boolean): Extension {
+function buildEditorTheme(dark: boolean): Extension {
   return [
     EditorView.theme({
       "&": { backgroundColor: "var(--surface-editor)", color: "var(--syntax-variable)", fontSize: "var(--editor-font-size)" },
@@ -106,6 +105,14 @@ export function createEditorTheme(dark: boolean): Extension {
     }, { dark }),
     syntaxHighlighting(highlight),
   ];
+}
+
+const DARK_THEME: Extension = buildEditorTheme(true);
+const LIGHT_THEME: Extension = buildEditorTheme(false);
+
+/** Returns the cached CodeMirror theme extension singleton for the active light/dark mode. */
+export function createEditorTheme(dark: boolean): Extension {
+  return dark ? DARK_THEME : LIGHT_THEME;
 }
 
 export const darculaTheme = createEditorTheme(true);
