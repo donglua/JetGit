@@ -65,6 +65,18 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 - **Per-Conflict Actions**: Accept Ours (`>>`), accept Theirs (`<<`), accept both (`Both`), or dismiss (`×`) for each conflict block, apply non-conflicting changes automatically, or edit the center Result pane directly.
 - **Apply & Mark Resolved**: Writes the resolved buffer to disk and runs `git add` on the file.
 
+### Multiple Windows & Repository Sessions
+
+- **Parallel Repository Windows**: Open several repository windows at once, each keeping its own repository and tabs. Opening a repository that another window already shows focuses that window instead of opening a second one; `⌘N` / `Ctrl+N` opens a new window; on restart the previous repository windows are restored, up to 3.
+- **Per-Repository Editor Sessions**: Each repository records its own open tabs, active tab, preview tab, expanded directories, and sidebar / Log layout, and restores them on return. Switching repositories checks for unsaved edits first and saves the outgoing repository's session; source-file tabs whose files were deleted or could not be read are skipped on restore; `merge` conflict tabs are live state and are never persisted.
+- **Closing & Quitting**: On macOS the process stays in the Dock after the last window closes, and only `⌘Q` or Quit from the app and Dock menus ends it; on other platforms closing the last window quits the app. In both cases unsaved edits and in-progress Git operations raise a confirmation prompt first.
+
+### Drag & Drop, System Integration, and the CLI Launcher
+
+- **Drag to Open**: Dropping a folder into an empty window opens that directory; dropping it into a window that already has a repository opens a new window; dropping a file from the current repository opens its source tab directly.
+- **macOS Integration**: Folders can be dropped on the Dock icon or opened through Finder's Open With, and clicking the Dock icon after every window is closed brings a window back.
+- **The `jetgit` Launcher**: Once installed, the terminal accepts `jetgit`, `jetgit .`, `jetgit /path/to/repo`, and `jetgit /path/to/file` to launch the app, open the current directory, a specific repository, or a specific file. The Settings panel's Command Line section installs and uninstalls it in one click at `~/.local/bin/jetgit` by default, with no sudo required, and shows a hint when the install directory is missing from `PATH`.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -84,7 +96,10 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 | `F7` / `Shift+F7` | Jump to next / previous change in Diff view |
 | `Cmd+F` | Open find panel in Editor or Diff view |
 | `Cmd+O` | Open repository |
+| `Cmd+N` / `Ctrl+N` | Open a new window |
 | `↑` / `↓` / `PageUp` / `PageDown` / `Home` / `End` | Navigate commits in Git Log |
+
+`Cmd` stands for macOS ⌘; on other platforms use `Ctrl` for `Cmd` and `Alt` for `Option`.
 
 ## Tech Stack
 
@@ -97,7 +112,7 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 
 - Targets macOS desktop (via Tauri v2 and native `WKWebView`); Windows and Linux packaging configurations are not included in v1.
 - Focused on lightweight code browsing and Git workflows—does not include a build system, debugger, built-in terminal, or LSP semantic indexing.
-- Interactive rebase editor, multi-window workspaces, and remote SSH editing are out of scope for v1.
+- Interactive rebase editor and remote SSH editing are out of scope for v1.
 
 ## Development & Build
 
