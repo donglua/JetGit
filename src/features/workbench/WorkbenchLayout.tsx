@@ -2,13 +2,14 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Archive, Folder, GitCommitHorizontal, History, Settings } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
-  api, onCloseActiveRequested, onRepoChanged,
+  api, onAiConfigChanged, onCloseActiveRequested, onRepoChanged,
   onWindowCloseRequested, onWindowDragHover, onWindowOpenFile, onWindowOpenRepo,
 } from "../../api/tauri";
 import DialogHost from "../../components/DialogHost";
 import NotificationHost from "../../components/NotificationHost";
 import SplitPane from "../../components/SplitPane";
 import { IconButton } from "../../components/ui";
+import { useAiStore } from "../../stores/aiStore";
 import { confirmAction } from "../../stores/dialogStore";
 import { isTabDirty, useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
@@ -18,8 +19,9 @@ import { refreshCoordinator, resolveAffectedDirs } from "../../utils/refreshCoor
 import { shouldRefreshHistory } from "../../utils/repoEvents";
 import {
   canOpenPushDialog, isCloseShortcut, isNewWindowShortcut, isRecentFilesShortcut,
-  resolveCloseAction, resolveExitConfirmation, resolveKShortcut,
+  isToggleAiReviewShortcut, resolveCloseAction, resolveExitConfirmation, resolveKShortcut,
 } from "../../utils/shortcuts";
+import AiReviewPanel from "../ai-review/AiReviewPanel";
 import CommitPanel from "../commit-panel/CommitPanel";
 import ProjectTree from "../project-tree/ProjectTree";
 import StashPanel from "../stash/StashPanel";
@@ -40,6 +42,7 @@ export default function WorkbenchLayout() {
   const sidebarMode = useWorkspaceStore((state) => state.sidebarMode);
   const sidebarVisible = useWorkspaceStore((state) => state.sidebarVisible);
   const logVisible = useWorkspaceStore((state) => state.logVisible);
+  const aiReviewVisible = useWorkspaceStore((state) => state.aiReviewVisible);
   const quickOpenVisible = useWorkspaceStore((state) => state.quickOpenVisible);
   const recentFilesVisible = useWorkspaceStore((state) => state.recentFilesVisible);
   const findInFilesVisible = useWorkspaceStore((state) => state.findInFilesVisible);
@@ -81,6 +84,8 @@ export default function WorkbenchLayout() {
     const confirmation = resolveExitConfirmation({ dirtyPaths, busyAction, scope: reason === "quit" ? "quit" : "window" });
     if (!confirmation) {
       useWorkspaceStore.getState().saveCurrentSession();
+      // Abort any in-flight AI stream before the window goes away.
+      useAiStore.getState().cancelAll();
       void api.respondWindowClose(true).catch(() => undefined);
       return;
     }
@@ -88,6 +93,7 @@ export default function WorkbenchLayout() {
     try {
       const ok = await confirmAction(confirmation);
       if (ok) useWorkspaceStore.getState().saveCurrentSession();
+      if (ok) useAiStore.getState().cancelAll();
       void api.respondWindowClose(ok).catch(() => undefined);
     } finally {
       exitPromptOpenRef.current = false;
@@ -209,6 +215,9 @@ export default function WorkbenchLayout() {
       if (key === "2") { event.preventDefault(); workspace.toggleSidebar("stash"); }
       if (key === "0") { event.preventDefault(); workspace.toggleSidebar("commit"); }
       if (key === "9") { event.preventDefault(); workspace.toggleLog(); }
+      if (isToggleAiReviewShortcut(event)) {
+        if (activeRepo) { event.preventDefault(); workspace.toggleAiReview(); }
+      }
       if (key === "p" || (key === "o" && event.shiftKey)) {
         if (activeRepo) { event.preventDefault(); workspace.setQuickOpenVisible(true); }
       } else if (key === "o") {
@@ -228,12 +237,24 @@ export default function WorkbenchLayout() {
           }
         } else {
           workspace.setSidebarMode("commit");
-          void useGitStore.getState().commit(activeRepo, kAction === "commit-push");
+          void useGitStore.getState().commitWithReview(activeRepo, kAction === "commit-push");
         }
       }
     };
     window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler);
   }, [activeRepo]);
+
+  useEffect(() => {
+    // AI preferences are shared by every window and stored by the backend, so
+    // they are loaded once here and refreshed on each cross-window broadcast.
+    void useAiStore.getState().loadConfig();
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    void onAiConfigChanged((config) => useAiStore.getState().applyExternalConfig(config))
+      .then((stop) => { if (cancelled) stop(); else unlisten = stop; })
+      .catch(() => undefined);
+    return () => { cancelled = true; unlisten?.(); };
+  }, []);
 
   const railButton = (mode: "project" | "commit" | "stash", label: string, Icon: typeof Folder, badge?: number) => {
     const selected = sidebarVisible && sidebarMode === mode;
@@ -258,30 +279,41 @@ export default function WorkbenchLayout() {
       </nav>
       <main className="min-w-0 flex-1">
         <SplitPane
-          storageKey="sidebar"
+          anchor="second"
+          storageKey="ai-review"
+          initialSize={360}
+          minSize={280}
+          maxSize={640}
+          label="Resize AI Review panel"
+          collapseSecond={!activeRepo || !aiReviewVisible}
+          className="h-full"
+          first={<SplitPane
+            storageKey="sidebar"
           initialSize={288}
           minSize={232}
           maxSize={480}
           collapseFirst={!activeRepo || !sidebarVisible}
           className="h-full"
-          first={activeRepo ? (sidebarMode === "project" ? <ProjectTree /> : sidebarMode === "commit" ? <CommitPanel /> : <StashPanel />) : null}
-          second={
-            <SplitPane
-              direction="vertical"
-              storageKey="log-drawer"
-              initialSize={Math.max(360, window.innerHeight - 390)}
-              minSize={280}
-              maxSize={1600}
-              collapseSecond={!activeRepo || !logVisible}
-              className="h-full"
-              first={<EditorArea />}
-              second={activeRepo && logVisible ? (
-                <Suspense fallback={null}>
-                  <GitLogDrawer key={activeRepo} />
-                </Suspense>
-              ) : null}
-            />
-          }
+            first={activeRepo ? (sidebarMode === "project" ? <ProjectTree /> : sidebarMode === "commit" ? <CommitPanel /> : <StashPanel />) : null}
+            second={
+              <SplitPane
+                direction="vertical"
+                storageKey="log-drawer"
+                initialSize={Math.max(360, window.innerHeight - 390)}
+                minSize={280}
+                maxSize={1600}
+                collapseSecond={!activeRepo || !logVisible}
+                className="h-full"
+                first={<EditorArea />}
+                second={activeRepo && logVisible ? (
+                  <Suspense fallback={null}>
+                    <GitLogDrawer key={activeRepo} />
+                  </Suspense>
+                ) : null}
+              />
+            }
+          />}
+          second={activeRepo && aiReviewVisible ? <AiReviewPanel /> : null}
         />
       </main>
     </div>

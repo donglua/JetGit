@@ -1,11 +1,12 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type {
+  AiCommitRequest, AiConfigView, AiReviewChatRequest, AiStreamEvent, AiTestResult, AiPreferences,
   BlameLine, BranchCompareResult, BranchInfo, CliStatus, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
-  DirEntry, DragHoverPayload, FileDiff, MergeConflictData, OpenFilePayload, OpenRepoPayload, PushPreview,
+  DirEntry, DragHoverPayload, FileCommitSelection, FileDiff, MergeConflictData, OpenFilePayload, OpenRepoPayload, PushPreview,
   RegisterWindowRepoResult, RepoChangedEvent, RepoStatus, ResetMode, SearchFilesResponse, StashDetail,
-  StashEntry, SyncResult, TagInfo, TextFileContent, WindowBootstrap, WindowCloseRequest,
+  StashEntry, SyncResult, TagInfo, TextFileContent, UpsertAiProfileInput, WindowBootstrap, WindowCloseRequest,
 } from "../types/ipc";
 
 export const api = {
@@ -118,6 +119,32 @@ export const api = {
     invoke<void>("apply_merge_resolution", { repoPath, path, resolvedContent }),
   addToGitignore: (repoPath: string, pattern: string) =>
     invoke<void>("add_to_gitignore", { repoPath, pattern }),
+
+  aiGetConfig: () => invoke<AiConfigView>("ai_get_config"),
+  aiUpsertProfile: (input: UpsertAiProfileInput) => invoke<AiConfigView>("ai_upsert_profile", { input }),
+  aiDeleteProfile: (profileId: string) => invoke<AiConfigView>("ai_delete_profile", { profileId }),
+  aiUpdatePreferences: (preferences: AiPreferences) =>
+    invoke<AiConfigView>("ai_update_preferences", { preferences }),
+  aiTestProfile: (input: UpsertAiProfileInput) => invoke<AiTestResult>("ai_test_profile", { input }),
+  aiListModels: (input: UpsertAiProfileInput) => invoke<string[]>("ai_list_models", { input }),
+  aiComputeDiffHash: (repoPath: string, selections: FileCommitSelection[], amend: boolean) =>
+    invoke<string>("ai_compute_diff_hash", { repoPath, selections, amend }),
+  aiGenerateCommit: (repoPath: string, request: AiCommitRequest, onEvent: (event: AiStreamEvent) => void) => {
+    const channel = new Channel<AiStreamEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>("ai_generate_commit", { repoPath, request, onEvent: channel });
+  },
+  aiReviewChanges: (repoPath: string, request: AiCommitRequest, onEvent: (event: AiStreamEvent) => void) => {
+    const channel = new Channel<AiStreamEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>("ai_review_changes", { repoPath, request, onEvent: channel });
+  },
+  aiReviewChat: (repoPath: string, request: AiReviewChatRequest, onEvent: (event: AiStreamEvent) => void) => {
+    const channel = new Channel<AiStreamEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>("ai_review_chat", { repoPath, request, onEvent: channel });
+  },
+  aiCancelRequest: (requestId: string) => invoke<boolean>("ai_cancel_request", { requestId }),
 };
 
 function listenCurrentWindow<T>(event: string, callback: (payload: T) => void): Promise<UnlistenFn> {
@@ -149,4 +176,13 @@ export function onWindowOpenFile(callback: (payload: OpenFilePayload) => void): 
 
 export function onWindowDragHover(callback: (payload: DragHoverPayload) => void): Promise<UnlistenFn> {
   return listenCurrentWindow<DragHoverPayload>("window:drag-hover", callback);
+}
+
+/**
+ * Listens for AI configuration changes saved from any window. Preferences are
+ * shared by every window, so a profile added in one window must show up in the
+ * others without a reload.
+ */
+export function onAiConfigChanged(callback: (config: AiConfigView) => void): Promise<UnlistenFn> {
+  return listenCurrentWindow<AiConfigView>("ai:config-changed", callback);
 }

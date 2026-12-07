@@ -7,6 +7,7 @@ export const MIN_FONT_SIZE = 10;
 export const MAX_FONT_SIZE = 24;
 export type PullMode = "merge" | "rebase";
 export type ThemeMode = "dark" | "light" | "system";
+export type SettingsTab = "appearance" | "git" | "ai" | "shortcuts";
 
 export interface PersistedSettings {
   uiFontSize: number;
@@ -31,6 +32,7 @@ export function loadSettings(): PersistedSettings {
 
 interface SettingsState extends PersistedSettings {
   settingsOpen: boolean;
+  settingsTab: SettingsTab;
   setUiFontSize: (fontSize: number) => void;
   setEditorFontSize: (fontSize: number) => void;
   setPullMode: (mode: PullMode) => void;
@@ -38,6 +40,8 @@ interface SettingsState extends PersistedSettings {
   setGitExecutable: (path: string) => void;
   resetDefaults: () => void;
   setSettingsOpen: (open: boolean) => void;
+  /** Opens Settings, optionally on a specific page (e.g. from "Setup AI"). */
+  openSettings: (tab?: SettingsTab) => void;
 }
 
 export const useSettingsStore = create<SettingsState>((set, get) => {
@@ -48,6 +52,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   return {
     ...loadSettings(),
     settingsOpen: false,
+    settingsTab: "appearance",
     setUiFontSize: (size) => { set({ uiFontSize: clampFont(size) }); save(); },
     setEditorFontSize: (size) => { set({ editorFontSize: clampFont(size) }); save(); },
     setPullMode: (pullMode) => { set({ pullMode }); save(); },
@@ -64,5 +69,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
       save();
     },
     setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+    openSettings: (tab = "appearance") => set({ settingsOpen: true, settingsTab: tab }),
   };
 });

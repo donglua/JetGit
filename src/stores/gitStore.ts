@@ -2,13 +2,15 @@ import { create } from "zustand";
 import { api } from "../api/tauri";
 import {
   asAppError, type AppErrorPayload, type BranchInfo, type CommitDetail,
-  type CommitLogItem, type CommitRequest, type FileDiff, type RepoStatus, type ResetMode,
-  type StashDetail, type StashEntry, type TagInfo,
+  type CommitLogItem, type CommitRequest, type FileCommitSelection, type FileDiff,
+  type RepoStatus, type ResetMode, type StashDetail, type StashEntry, type TagInfo,
 } from "../types/ipc";
 import { isNotFullyMergedError } from "../utils/branchGroups";
 import { toggleHunkSelection, toggleLineSelection, type FileSelectionState } from "../utils/diffSelection";
 import { refreshCoordinator, type RefreshScope } from "../utils/refreshCoordinator";
 import { reconcileSelectedStash } from "../utils/stashReconcile";
+import { confirmAction } from "./dialogStore";
+import { useAiStore } from "./aiStore";
 import { notify } from "./notificationStore";
 import { currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
 import { useWorkspaceStore } from "./workspaceStore";
@@ -46,7 +48,15 @@ interface GitState {
   toggleLine: (path: string, diff: FileDiff, lineIndex: number) => void;
   setCommitMessage: (message: string) => void;
   setAmend: (repoPath: string, amend: boolean) => Promise<void>;
+  /**
+   * The single source of truth for "what will be committed": `commit()`, the AI
+   * commit generator and AI review all derive their diff from it, so the AI
+   * always sees exactly the checked files, hunks and lines.
+   */
+  buildCommitSelections: () => FileCommitSelection[];
   commit: (repoPath: string, andPush?: boolean) => Promise<boolean>;
+  /** `commit()` guarded by the optional pre-commit AI review (spec §2.2). */
+  commitWithReview: (repoPath: string, andPush?: boolean) => Promise<boolean>;
   rollbackFile: (repoPath: string, path: string, isUntracked?: boolean) => Promise<void>;
   rollbackFiles: (repoPath: string, items: Array<{ path: string; isUntracked: boolean }>) => Promise<void>;
   checkoutBranch: (repoPath: string, name: string) => Promise<void>;
@@ -84,6 +94,14 @@ interface GitState {
 }
 
 const fail = (error: unknown) => useGitStore.setState({ errorToast: asAppError(error), busyAction: null, logLoading: false });
+
+/**
+ * The AI review describes one exact selection, so any change to the working tree
+ * or to the checkboxes makes that description outdated. Both stores import each
+ * other, but only reference one another inside function bodies, so module
+ * evaluation order never matters.
+ */
+const markReviewStale = () => useAiStore.getState().markReviewStale();
 const ALL_REFRESH_SCOPES: RefreshScope[] = ["status", "branches", "tags", "stashes", "log"];
 
 export function buildLogQueryKey(repoPath: string, branch: string | null, search: string, logPath: string | null): string {
@@ -150,6 +168,7 @@ export const useGitStore = create<GitState>((set, get) => ({
         const selectionMap = Object.fromEntries(paths.map((file) => [file.path, state.selectionMap[file.path] ?? { kind: "full" }]));
         return { status, selectionMap, amend: status.isUnbornHead ? false : state.amend };
       });
+      markReviewStale();
     } catch (error) {
       if (isCurrentRepoRequest(repoPath, generation) && request === statusRequest) fail(error);
     }
@@ -174,24 +193,40 @@ export const useGitStore = create<GitState>((set, get) => ({
       if (isCurrentRepoRequest(repoPath, generation) && request === tagsRequest) set({ tags: [] });
     }
   }),
-  setSelection: (path, selection) => set((state) => ({ selectionMap: { ...state.selectionMap, [path]: selection } })),
-  toggleFile: (path) => set((state) => ({
-    selectionMap: { ...state.selectionMap, [path]: state.selectionMap[path]?.kind === "full" ? { kind: "none" } : { kind: "full" } },
-  })),
-  toggleFolder: (paths, selected) => set((state) => ({
-    selectionMap: { ...state.selectionMap, ...Object.fromEntries(paths.map((path) => [path, { kind: selected ? "full" : "none" }])) },
-  })),
-  toggleHunk: (path, diff, hunkId) => set((state) => ({
-    selectionMap: { ...state.selectionMap, [path]: toggleHunkSelection(diff, state.selectionMap[path] ?? { kind: "full" }, hunkId) },
-  })),
-  toggleLine: (path, diff, lineIndex) => set((state) => ({
-    selectionMap: { ...state.selectionMap, [path]: toggleLineSelection(diff, state.selectionMap[path] ?? { kind: "full" }, lineIndex) },
-  })),
+  setSelection: (path, selection) => {
+    set((state) => ({ selectionMap: { ...state.selectionMap, [path]: selection } }));
+    markReviewStale();
+  },
+  toggleFile: (path) => {
+    set((state) => ({
+      selectionMap: { ...state.selectionMap, [path]: state.selectionMap[path]?.kind === "full" ? { kind: "none" } : { kind: "full" } },
+    }));
+    markReviewStale();
+  },
+  toggleFolder: (paths, selected) => {
+    set((state) => ({
+      selectionMap: { ...state.selectionMap, ...Object.fromEntries(paths.map((path) => [path, { kind: selected ? "full" : "none" }])) },
+    }));
+    markReviewStale();
+  },
+  toggleHunk: (path, diff, hunkId) => {
+    set((state) => ({
+      selectionMap: { ...state.selectionMap, [path]: toggleHunkSelection(diff, state.selectionMap[path] ?? { kind: "full" }, hunkId) },
+    }));
+    markReviewStale();
+  },
+  toggleLine: (path, diff, lineIndex) => {
+    set((state) => ({
+      selectionMap: { ...state.selectionMap, [path]: toggleLineSelection(diff, state.selectionMap[path] ?? { kind: "full" }, lineIndex) },
+    }));
+    markReviewStale();
+  },
   setCommitMessage: (commitMessage) => set({ commitMessage }),
   setAmend: async (repoPath, amend) => {
     const request = ++amendRequest;
     const generation = currentRepoGeneration();
     set({ amend });
+    markReviewStale();
     if (amend) {
       try {
         const message = await api.getLastCommitMessage(repoPath);
@@ -203,18 +238,26 @@ export const useGitStore = create<GitState>((set, get) => ({
       }
     }
   },
+  buildCommitSelections: () => {
+    const state = get();
+    const files = [...(state.status?.changes ?? []), ...(state.status?.untracked ?? []), ...(state.status?.conflicts ?? [])];
+    return files.flatMap<FileCommitSelection>((file) => {
+      const selection = state.selectionMap[file.path] ?? { kind: "full" as const };
+      if (selection.kind === "none") return [];
+      return [{
+        path: file.path,
+        oldPath: file.oldPath,
+        mode: selection.kind === "full" ? "full" : { partial: { selectedLineIndices: selection.selectedLineIndices } },
+      }];
+    });
+  },
   commit: async (repoPath, andPush = false) => {
     const state = get();
     if (!state.commitMessage.trim() || state.busyAction) return false;
-    const files = [...(state.status?.changes ?? []), ...(state.status?.untracked ?? []), ...(state.status?.conflicts ?? [])];
     const submittedMessage = state.commitMessage;
     const request: CommitRequest = {
       message: submittedMessage, amend: state.amend,
-      selections: files.flatMap((file) => {
-        const selection = state.selectionMap[file.path] ?? { kind: "full" as const };
-        if (selection.kind === "none") return [];
-        return [{ path: file.path, oldPath: file.oldPath, mode: selection.kind === "full" ? "full" : { partial: { selectedLineIndices: selection.selectedLineIndices } } }];
-      }),
+      selections: get().buildCommitSelections(),
     };
     set({ busyAction: andPush ? "commit-push" : "commit" });
     try {
@@ -230,6 +273,78 @@ export const useGitStore = create<GitState>((set, get) => ({
       if (!result.pushError) notify({ tone: "success", title: andPush ? "Committed and pushed" : "Committed", message: `${result.commitHash.slice(0, 8)} ${subject}` });
       return true;
     } catch (error) { fail(error); return false; }
+  },
+  commitWithReview: async (repoPath, andPush = false) => {
+    const state = get();
+    if (!state.commitMessage.trim() || state.busyAction) return false;
+    const ai = useAiStore.getState();
+    const preferences = ai.config?.preferences;
+    const hasProfiles = (ai.config?.profiles.length ?? 0) > 0;
+
+    if (!preferences?.reviewBeforeCommit || !hasProfiles) return get().commit(repoPath, andPush);
+
+    const selections = get().buildCommitSelections();
+    if (selections.length === 0) return get().commit(repoPath, andPush);
+
+    let review = ai.reviewResult;
+    let diffHash: string | null = null;
+    try {
+      diffHash = await api.aiComputeDiffHash(repoPath, selections, state.amend);
+    } catch {
+      diffHash = null;
+    }
+    // A cached review is reusable only for the exact same selected diff.
+    const cacheHit = Boolean(review && diffHash !== null && review.diffStats.diffHash === diffHash && !ai.reviewError);
+    if (!cacheHit) {
+      useWorkspaceStore.getState().setAiReviewVisible(true);
+      // Pressing Commit while a review is already streaming must wait for that
+      // run rather than cancel it and pay for a second one — or silently abort
+      // and leave the Commit button looking dead.
+      const inFlight = useAiStore.getState().awaitRunningReview();
+      const ok = inFlight ? await inFlight : await useAiStore.getState().runReview(repoPath);
+      const after = useAiStore.getState();
+      if (!ok) {
+        if (after.reviewError && after.reviewError.code !== "AI_CANCELLED") {
+          // An AI outage must never trap an urgent commit.
+          const skip = await confirmAction({
+            title: "AI review failed",
+            message: `${after.reviewError.message}
+
+You can skip the review and commit anyway.`,
+            confirmLabel: "Skip Review & Commit",
+            cancelLabel: "Cancel",
+          });
+          if (!skip) return false;
+          return get().commit(repoPath, andPush);
+        }
+        // Cancelled or no review came back: say so rather than doing nothing.
+        notify({
+          tone: "warning",
+          title: "Commit cancelled",
+          message: "The AI review did not finish. Run Commit again to skip the review.",
+        });
+        return false;
+      }
+      review = useAiStore.getState().reviewResult;
+    }
+
+    const dismissed = useAiStore.getState().dismissedFindingIds;
+    const errors = (review?.findings ?? []).filter((finding) => finding.severity === "error" && !dismissed[finding.id]);
+    if (errors.length > 0) {
+      useWorkspaceStore.getState().setAiReviewVisible(true);
+      const first = errors[0]!;
+      const proceed = await confirmAction({
+        title: `AI found ${errors.length} high-risk issue${errors.length === 1 ? "" : "s"}`,
+        message: `${first.title}${first.file ? ` (${first.file}${first.line ? `:${first.line}` : ""})` : ""}
+
+Commit anyway and leave these unresolved?`,
+        confirmLabel: "Commit Anyway",
+        cancelLabel: "Review Issues",
+        danger: true,
+      });
+      if (!proceed) return false;
+    }
+    return get().commit(repoPath, andPush);
   },
   rollbackFile: async (repoPath, path, isUntracked = false) => {
     if (get().busyAction) return;

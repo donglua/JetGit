@@ -8,6 +8,7 @@ import {
   loadRepoSession, normalizePathKey, saveRepoSession, serializeSessionTabs,
   type PersistedTab, type RepoSessionSnapshot,
 } from "../utils/repoSessionStore";
+import { useAiStore } from "./aiStore";
 import { confirmAction } from "./dialogStore";
 import { isTabDirty, useEditorStore, type WorkbenchTab } from "./editorStore";
 import { useGitStore } from "./gitStore";
@@ -23,6 +24,8 @@ interface WorkspaceState {
   sidebarMode: SidebarMode;
   sidebarVisible: boolean;
   logVisible: boolean;
+  /** Whether the right-hand AI Review panel is docked open. */
+  aiReviewVisible: boolean;
   quickOpenVisible: boolean;
   recentFilesVisible: boolean;
   findInFilesVisible: boolean;
@@ -41,6 +44,8 @@ interface WorkspaceState {
   setSidebarMode: (mode: SidebarMode) => void;
   toggleSidebar: (mode: SidebarMode) => void;
   toggleLog: () => void;
+  toggleAiReview: () => void;
+  setAiReviewVisible: (visible: boolean) => void;
   setQuickOpenVisible: (visible: boolean) => void;
   setRecentFilesVisible: (visible: boolean) => void;
   setFindInFilesVisible: (visible: boolean) => void;
@@ -56,16 +61,25 @@ const LAYOUT_KEY = "jetgit.layout";
 const SESSION_TAB_TYPES = new Set<WorkbenchTab["type"]>([
   "source", "working-diff", "commit-diff", "stash-diff", "compare", "range-diff",
 ]);
-export function loadLayout(): { sidebarMode: SidebarMode; sidebarVisible: boolean; logVisible: boolean } {
+export function loadLayout(): {
+  sidebarMode: SidebarMode; sidebarVisible: boolean; logVisible: boolean; aiReviewVisible: boolean;
+} {
   const raw = readJson<Record<string, unknown>>(LAYOUT_KEY, {}, isRecord);
   return {
     sidebarMode: raw.sidebarMode === "commit" || raw.sidebarMode === "stash" ? raw.sidebarMode : "project",
     sidebarVisible: isBoolean(raw.sidebarVisible) ? raw.sidebarVisible : true,
     logVisible: isBoolean(raw.logVisible) ? raw.logVisible : false,
+    aiReviewVisible: isBoolean(raw.aiReviewVisible) ? raw.aiReviewVisible : false,
   };
 }
-const saveLayout = (state: { sidebarMode: SidebarMode; sidebarVisible: boolean; logVisible: boolean }) =>
-  writeJson(LAYOUT_KEY, { sidebarMode: state.sidebarMode, sidebarVisible: state.sidebarVisible, logVisible: state.logVisible });
+const saveLayout = (state: {
+  sidebarMode: SidebarMode; sidebarVisible: boolean; logVisible: boolean; aiReviewVisible: boolean;
+}) => writeJson(LAYOUT_KEY, {
+  sidebarMode: state.sidebarMode,
+  sidebarVisible: state.sidebarVisible,
+  logVisible: state.logVisible,
+  aiReviewVisible: state.aiReviewVisible,
+});
 
 const readRecent = () => {
   try { return JSON.parse(localStorage.getItem("jetgit.recentRepos") ?? "[]") as string[]; }
@@ -193,6 +207,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     });
 
     refreshCoordinator.reset(path);
+    // The previous repository's streams and review describe a different diff.
+    useAiStore.getState().resetRepoSession();
     try {
       await Promise.all([
         api.watchRepo(path),
@@ -324,6 +340,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     get().scheduleSaveSession();
   },
   toggleLog: () => { set((state) => ({ logVisible: !state.logVisible })); saveLayout(get()); get().scheduleSaveSession(); },
+  toggleAiReview: () => { set((state) => ({ aiReviewVisible: !state.aiReviewVisible })); saveLayout(get()); },
+  setAiReviewVisible: (aiReviewVisible) => { set({ aiReviewVisible }); saveLayout(get()); },
   // The three search dialogs never stack: opening one closes the others.
   setQuickOpenVisible: (quickOpenVisible) => set((state) => ({
     quickOpenVisible,

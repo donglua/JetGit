@@ -258,3 +258,143 @@ export interface CliStatus {
   inPath: boolean;
   pathHint: string | null;
 }
+
+/* ------------------------------------------------------------------ *
+ * AI Commit / AI Review / Model configuration (spec 2026-12-07)
+ * Every Rust DTO uses `#[serde(rename_all = "camelCase")]`; the field
+ * names below must stay in sync with `src-tauri/src/ai/`.
+ * ------------------------------------------------------------------ */
+
+export type AiProviderKind = "openaiCompatible" | "anthropic" | "gemini";
+export type CommitLanguage = "auto" | "zh" | "en";
+
+export interface AiModelProfileView {
+  id: string;
+  name: string;
+  provider: AiProviderKind;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  apiKeyPreview: string | null;
+  temperature: number | null;
+  maxTokens: number | null;
+  timeoutSecs: number | null;
+}
+
+export type ApiKeyUpdate =
+  | { mode: "keep" }
+  | { mode: "set"; value: string }
+  | { mode: "clear" };
+
+export interface UpsertAiProfileInput {
+  id?: string | null;
+  name: string;
+  provider: AiProviderKind;
+  baseUrl: string;
+  model: string;
+  apiKey: ApiKeyUpdate;
+  temperature?: number | null;
+  maxTokens?: number | null;
+  timeoutSecs?: number | null;
+}
+
+export interface AiPreferences {
+  defaultCommitProfileId: string | null;
+  defaultReviewProfileId: string | null;
+  commitLanguage: CommitLanguage;
+  conventionalCommits: boolean;
+  includeRecentCommits: number;
+  reviewBeforeCommit: boolean;
+  customCommitInstructions: string;
+  customReviewInstructions: string;
+}
+
+export interface AiConfigView {
+  profiles: AiModelProfileView[];
+  preferences: AiPreferences;
+}
+
+export interface AiTestResult {
+  ok: boolean;
+  latencyMs: number;
+  model: string;
+  message: string;
+}
+
+export type AiSkippedReason = "binary" | "image" | "lockfile" | "generated" | "tooLarge" | "budgetExceeded";
+export interface AiSkippedFile {
+  path: string;
+  reason: AiSkippedReason;
+}
+
+export interface AiDiffStats {
+  includedFiles: number;
+  totalFiles: number;
+  truncatedFiles: string[];
+  skippedFiles: AiSkippedFile[];
+  diffHash: string;
+  charCount: number;
+}
+
+export type ReviewVerdict = "pass" | "warning" | "highRisk";
+export type ReviewSeverity = "error" | "warning" | "info";
+export type ReviewCategory = "bug" | "security" | "performance" | "logic" | "style";
+
+export interface ReviewFinding {
+  id: string;
+  severity: ReviewSeverity;
+  category: ReviewCategory;
+  title: string;
+  file: string;
+  line: number | null;
+  endLine: number | null;
+  explanation: string;
+  suggestion: string | null;
+  codeSnippet: string | null;
+}
+
+export interface AiReviewResult {
+  sessionId: string;
+  verdict: ReviewVerdict;
+  summary: string;
+  findings: ReviewFinding[];
+  /** Only non-null when the model reply could not be parsed as JSON. */
+  rawMarkdown: string | null;
+  diffStats: AiDiffStats;
+  profileName: string;
+  model: string;
+  latencyMs: number;
+}
+
+export interface AiUsage {
+  promptTokens: number | null;
+  completionTokens: number | null;
+}
+
+export interface AiCommitRequest {
+  requestId: string;
+  profileId?: string | null;
+  selections: FileCommitSelection[];
+  amend: boolean;
+}
+
+export type AiReviewRequest = AiCommitRequest;
+
+export interface AiReviewChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AiReviewChatRequest {
+  requestId: string;
+  sessionId: string;
+  profileId?: string | null;
+  history: AiReviewChatMessage[];
+  message: string;
+}
+
+export type AiStreamEvent =
+  | { event: "meta"; data: { requestId: string; profileName: string; model: string; diffStats?: AiDiffStats } }
+  | { event: "delta"; data: { requestId: string; text: string } }
+  | { event: "done"; data: { requestId: string; text: string; review?: AiReviewResult; usage?: AiUsage; latencyMs: number } }
+  | { event: "error"; data: { requestId: string; code: string; message: string } };

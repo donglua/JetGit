@@ -74,6 +74,7 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
   const unifiedMergeCompartment = useRef(new Compartment());
   const mountedViewRef = useRef<DiffViewSignature | null>(null);
   const mountedThemeRef = useRef<"light" | "dark" | null>(null);
+  const lastRevealTokenRef = useRef<number | null>(null);
   const policyRef = useRef<LargeFilePolicy>({ lightweight: false, disableSyntax: false, reason: null });
   const languageRef = useRef<{ path: string; ext: Extension } | null>(null);
   const languageAttachedRef = useRef(false);
@@ -398,6 +399,23 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
       editor.current?.dispatch({ effects: effect });
     }
   }, [resolvedTheme, viewVersion]);
+
+  // An AI review finding links to a new-file line number, so the scroll targets
+  // the modified side in both layouts (`MergeView.b` is also `editor.current`).
+  useEffect(() => {
+    if (!tab.revealLine || !isActive) return;
+    if (lastRevealTokenRef.current === tab.revealLine.token) return;
+    const target = mode === "side" ? merge.current?.b ?? null : editor.current;
+    if (!target) return;
+    lastRevealTokenRef.current = tab.revealLine.token;
+    const lineNo = Math.max(1, Math.min(target.state.doc.lines, tab.revealLine.line));
+    const lineInfo = target.state.doc.line(lineNo);
+    target.dispatch({
+      selection: { anchor: lineInfo.from },
+      effects: EditorView.scrollIntoView(lineInfo.from, { y: "center" }),
+    });
+    target.focus();
+  }, [tab.revealLine, isActive, mode, viewVersion]);
 
   const rollbackFile = async () => {
     if (!(await confirmAction({ title: "Rollback file?", message: `All local changes in ${tab.path} will be lost.`, confirmLabel: "Rollback", danger: true }))) return;

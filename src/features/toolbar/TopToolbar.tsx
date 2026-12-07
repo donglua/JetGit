@@ -1,9 +1,13 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { ChevronDown, Download, FileSearch, FolderOpen, GitBranch, GitPullRequest, LoaderCircle, Play, Search, Settings, SquarePlus, Upload } from "lucide-react";
+import {
+  ChevronDown, Download, FileSearch, FolderOpen, GitBranch, GitPullRequest, LoaderCircle, Play,
+  Search, Settings, ShieldCheck, SquarePlus, Upload,
+} from "lucide-react";
 import { useRef, useState } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import { Button, IconButton } from "../../components/ui";
 import { useContextMenu } from "../../components/useContextMenu";
+import { findingCounts, useAiStore } from "../../stores/aiStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
@@ -18,6 +22,10 @@ export default function TopToolbar() {
   const status = useGitStore((state) => state.status);
   const busyAction = useGitStore((state) => state.busyAction);
   const pullMode = useSettingsStore((state) => state.pullMode);
+  const aiReviewVisible = useWorkspaceStore((state) => state.aiReviewVisible);
+  const reviewResult = useAiStore((state) => state.reviewResult);
+  const dismissedFindingIds = useAiStore((state) => state.dismissedFindingIds);
+  const openFindings = findingCounts(reviewResult, dismissedFindingIds);
   const [branchesOpen, setBranchesOpen] = useState(false);
   const branchButtonRef = useRef<HTMLButtonElement>(null);
   const repoButtonRef = useRef<HTMLButtonElement>(null);
@@ -89,6 +97,18 @@ export default function TopToolbar() {
         {status?.isGitRepo && (status.ahead > 0 || status.behind > 0) && <span className="mr-1 flex items-center gap-2 font-mono text-[11px] text-muted" title={`${status.ahead} ahead, ${status.behind} behind`}><span className="text-vcs-added">↑ {status.ahead}</span><span className="text-vcs-untracked">↓ {status.behind}</span></span>}
         <IconButton label="Go to File (⌘P)" disabled={!activeRepo} onClick={() => useWorkspaceStore.getState().setQuickOpenVisible(true)}><FileSearch size={14} strokeWidth={1.7} /></IconButton>
         <IconButton label="Find in Files (⇧⌘F)" disabled={!activeRepo} onClick={() => useWorkspaceStore.getState().setFindInFilesVisible(true)}><Search size={14} strokeWidth={1.7} /></IconButton>
+        <span className="relative inline-flex">
+          <IconButton
+            label="AI Review (⌘8)"
+            selected={aiReviewVisible}
+            disabled={!activeRepo}
+            onClick={() => useWorkspaceStore.getState().toggleAiReview()}
+          ><ShieldCheck size={14} strokeWidth={1.7} /></IconButton>
+          {openFindings.total > 0 && <span
+            className={`pointer-events-none absolute -right-0.5 -top-0.5 min-w-3.5 rounded-full px-1 text-center font-mono text-[9px] leading-3.5 text-white ${openFindings.errors > 0 ? "bg-danger" : "bg-warning"}`}
+            aria-label={`${openFindings.total} open review findings`}
+          >{openFindings.total}</span>}
+        </span>
         <IconButton label="Settings (⌘,)" onClick={() => useSettingsStore.getState().setSettingsOpen(true)}><Settings size={14} strokeWidth={1.7} /></IconButton>
         <div className="mx-1 h-4 w-px bg-line" aria-hidden="true" />
         <SyncButton action="fetch" icon={Download} label="Fetch" />

@@ -1,10 +1,17 @@
-import { Check, CheckCircle2, Copy, Download, Minus, Monitor, Moon, Plus, RotateCcw, Sun, Terminal, Trash2, X } from "lucide-react";
+import {
+  Check, CheckCircle2, Copy, Download, Keyboard, Minus, Monitor, Moon, Palette, Plus, RotateCcw,
+  Sparkles, Sun, Terminal, Trash2, X, type LucideIcon,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
 import { Badge, Button, fieldClassName, IconButton, Select } from "../../components/ui";
-import { MAX_FONT_SIZE, MIN_FONT_SIZE, useSettingsStore, type PullMode, type ThemeMode } from "../../stores/settingsStore";
+import { useAiStore } from "../../stores/aiStore";
+import {
+  MAX_FONT_SIZE, MIN_FONT_SIZE, useSettingsStore, type PullMode, type SettingsTab, type ThemeMode,
+} from "../../stores/settingsStore";
 import { asAppError, type CliStatus } from "../../types/ipc";
 import { formatShortcut } from "../../utils/platform";
+import AiSettingsSection from "./AiSettingsSection";
 
 /**
  * Joins accelerator chords into one display label. Chords are platform-neutral
@@ -33,10 +40,19 @@ const SHORTCUTS: ReadonlyArray<{ keys: string; description: string; wide?: boole
   { keys: chordLabel("Shift+Mod+Enter", "Alt+Mod+Enter"), description: "Commit & Push (in commit box)", wide: true },
   { keys: chordLabel("Alt+Up", "Alt+Down"), description: "Cycle commit history" },
   { keys: chordLabel("Alt+A"), description: "Toggle Amend (in commit box)" },
+  { keys: chordLabel("Alt+G"), description: "AI Generate Commit Message (in commit box)" },
+  { keys: chordLabel("Mod+8"), description: "Toggle AI Review panel" },
   { keys: chordLabel("Shift+Mod+K"), description: "Push commits" },
   { keys: chordLabel("F7", "Shift+F7"), description: "Next / Previous change in Diff" },
   { keys: chordLabel("Mod+F"), description: "Find in Editor or Diff" },
   { keys: chordLabel("Mod+,"), description: "Open Settings" },
+];
+
+const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: LucideIcon }> = [
+  { id: "appearance", label: "Appearance", icon: Palette },
+  { id: "git", label: "Git", icon: Terminal },
+  { id: "ai", label: "AI Models", icon: Sparkles },
+  { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
 ];
 
 function FontStepper({ label, value, onChange }: { label: string; value: number; onChange: (next: number) => void }) {
@@ -241,99 +257,133 @@ function SettingsBody({
     { id: "system", label: "System", icon: Monitor },
   ];
 
+  const tab = useSettingsStore((state) => state.settingsTab);
+  const aiConfigLoaded = useAiStore((state) => state.configLoaded);
+
+  useEffect(() => {
+    // The AI page renders from the shared config, which another window may own.
+    if (tab === "ai" && !aiConfigLoaded) void useAiStore.getState().loadConfig();
+  }, [tab, aiConfigLoaded]);
+
+  const appearancePanel = <section className="space-y-3 rounded-lg border border-line bg-panel p-3.5">
+    <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Appearance</h3>
+    <div className="flex items-center justify-between gap-4">
+      <span className="text-ui text-secondary">Theme</span>
+      <div role="radiogroup" aria-label="Theme" className="flex rounded-md border border-line bg-input p-0.5">
+        {themeChoices.map((choice) => {
+          const Icon = choice.icon;
+          const active = theme === choice.id;
+          return (
+            <button
+              key={choice.id}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              onClick={() => setTheme(choice.id)}
+              className={`flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium transition-colors duration-150 ${active ? "bg-accent text-white" : "text-secondary hover:text-primary"}`}
+            >
+              <Icon size={12} />{choice.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+    <FontStepper label="UI Font Size" value={uiFontSize} onChange={setUiFontSize} />
+    <FontStepper label="Editor Font Size" value={editorFontSize} onChange={setEditorFontSize} />
+  </section>;
+
+  const gitPanel = <>
+    <section className="space-y-3 rounded-lg border border-line bg-panel p-3.5">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Git</h3>
+      <div className="flex items-center justify-between gap-4">
+        <span className="text-ui text-secondary">Default Pull Strategy</span>
+        <Select aria-label="Default Pull Strategy" value={pullMode} onChange={(event) => setPullMode(event.target.value as PullMode)} className="w-36">
+          <option value="merge">Merge</option>
+          <option value="rebase">Rebase</option>
+        </Select>
+      </div>
+      <div>
+        <label htmlFor="git-exec-input" className="text-ui text-secondary">Git Executable Path</label>
+        <div className="mt-1.5 flex gap-2">
+          <input
+            id="git-exec-input"
+            value={gitPath}
+            onChange={(event) => setGitPath(event.target.value)}
+            onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void applyGitPath(); } }}
+            placeholder="git (resolved from PATH)"
+            className={`h-8 flex-1 px-2.5 font-mono text-xs ${fieldClassName}`}
+          />
+          <Button variant="secondary" size="sm" disabled={testingGit} onClick={() => void applyGitPath()} className="h-8">
+            {testingGit ? "Testing…" : "Apply & Test"}
+          </Button>
+        </div>
+        {gitVersion && !gitError && (
+          <div className="mt-1.5 flex items-center gap-1.5 text-xs text-success">
+            <CheckCircle2 size={12} /><span>{gitVersion}</span>
+          </div>
+        )}
+        {gitError && <div className="mt-1.5 text-xs text-danger">{gitError}</div>}
+      </div>
+    </section>
+    <CliSection />
+  </>;
+
+  const shortcutsPanel = <section className="space-y-2 rounded-lg border border-line bg-panel p-3.5">
+    <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Keyboard Shortcuts</h3>
+    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+      {SHORTCUTS.map(({ keys, description, wide }) => (
+        <div
+          key={description}
+          className={`flex items-center justify-between gap-2 rounded px-1.5 py-1 text-xs ${wide ? "sm:col-span-2" : ""}`}
+        >
+          <span className="truncate text-secondary">{description}</span>
+          <kbd className="kbd shrink-0 font-mono text-[10px]">{keys}</kbd>
+        </div>
+      ))}
+    </div>
+  </section>;
+
   return (
     <dialog
       ref={ref}
       aria-labelledby="settings-title"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
-      className="fixed inset-x-0 top-0 mx-auto mt-14 w-[34rem] max-w-[calc(100%-32px)] rounded-lg border border-line-strong bg-overlay p-0 text-primary shadow-overlay backdrop:bg-editor/60"
+      className="fixed inset-x-0 top-0 mx-auto mt-14 flex h-[36rem] max-h-[82vh] w-[46rem] max-w-[calc(100%-32px)] flex-col rounded-lg border border-line-strong bg-overlay p-0 text-primary shadow-overlay backdrop:bg-editor/60"
     >
-      <div className="flex h-11 items-center border-b border-line bg-chrome px-4">
+      <div className="flex h-11 shrink-0 items-center border-b border-line bg-chrome px-4">
         <h2 id="settings-title" className="text-ui font-semibold text-primary">Settings</h2>
         <IconButton label="Close settings" size="sm" onClick={onClose} className="ml-auto"><X size={15} /></IconButton>
       </div>
 
-      <div className="max-h-[70vh] space-y-4 overflow-auto p-4">
-        <section className="space-y-3 rounded-lg border border-line bg-panel p-3.5">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Appearance</h3>
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-ui text-secondary">Theme</span>
-            <div role="radiogroup" aria-label="Theme" className="flex rounded-md border border-line bg-input p-0.5">
-              {themeChoices.map((choice) => {
-                const Icon = choice.icon;
-                const active = theme === choice.id;
-                return (
-                  <button
-                    key={choice.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => setTheme(choice.id)}
-                    className={`flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium transition-colors duration-150 ${active ? "bg-accent text-white" : "text-secondary hover:text-primary"}`}
-                  >
-                    <Icon size={12} />{choice.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          <FontStepper label="UI Font Size" value={uiFontSize} onChange={setUiFontSize} />
-          <FontStepper label="Editor Font Size" value={editorFontSize} onChange={setEditorFontSize} />
-        </section>
+      <div className="flex min-h-0 flex-1">
+        <nav aria-label="Settings sections" className="w-44 shrink-0 space-y-0.5 overflow-y-auto border-r border-line bg-chrome p-2">
+          {SETTINGS_TABS.map((entry) => {
+            const Icon = entry.icon;
+            const active = tab === entry.id;
+            return <button
+              key={entry.id}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => useSettingsStore.getState().openSettings(entry.id)}
+              className={`flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-ui transition-colors duration-150 ${
+                active ? "bg-active font-medium text-primary" : "text-secondary hover:bg-hover hover:text-primary"
+              }`}
+            >
+              <Icon size={13} className="shrink-0" aria-hidden="true" />{entry.label}
+            </button>;
+          })}
+        </nav>
 
-        <section className="space-y-3 rounded-lg border border-line bg-panel p-3.5">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Git</h3>
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-ui text-secondary">Default Pull Strategy</span>
-            <Select aria-label="Default Pull Strategy" value={pullMode} onChange={(event) => setPullMode(event.target.value as PullMode)} className="w-36">
-              <option value="merge">Merge</option>
-              <option value="rebase">Rebase</option>
-            </Select>
-          </div>
-          <div>
-            <label htmlFor="git-exec-input" className="text-ui text-secondary">Git Executable Path</label>
-            <div className="mt-1.5 flex gap-2">
-              <input
-                id="git-exec-input"
-                value={gitPath}
-                onChange={(event) => setGitPath(event.target.value)}
-                onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void applyGitPath(); } }}
-                placeholder="git (resolved from PATH)"
-                className={`h-8 flex-1 px-2.5 font-mono text-xs ${fieldClassName}`}
-              />
-              <Button variant="secondary" size="sm" disabled={testingGit} onClick={() => void applyGitPath()} className="h-8">
-                {testingGit ? "Testing…" : "Apply & Test"}
-              </Button>
-            </div>
-            {gitVersion && !gitError && (
-              <div className="mt-1.5 flex items-center gap-1.5 text-xs text-success">
-                <CheckCircle2 size={12} /><span>{gitVersion}</span>
-              </div>
-            )}
-            {gitError && <div className="mt-1.5 text-xs text-danger">{gitError}</div>}
-          </div>
-        </section>
-
-        <CliSection />
-
-        <section className="space-y-2 rounded-lg border border-line bg-panel p-3.5">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Keyboard Shortcuts</h3>
-          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-            {SHORTCUTS.map(({ keys, description, wide }) => (
-              <div
-                key={description}
-                className={`flex items-center justify-between gap-2 rounded px-1.5 py-1 text-xs ${wide ? "sm:col-span-2" : ""}`}
-              >
-                <span className="truncate text-secondary">{description}</span>
-                <kbd className="kbd shrink-0 font-mono text-[10px]">{keys}</kbd>
-              </div>
-            ))}
-          </div>
-        </section>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+          {tab === "appearance" && appearancePanel}
+          {tab === "git" && gitPanel}
+          {tab === "ai" && <AiSettingsSection />}
+          {tab === "shortcuts" && shortcutsPanel}
+        </div>
       </div>
 
-      <div className="flex items-center justify-between border-t border-line bg-chrome px-4 py-3">
+      <div className="flex shrink-0 items-center justify-between border-t border-line bg-chrome px-4 py-3">
         <Button variant="ghost" size="sm" onClick={handleReset}><RotateCcw size={13} />Reset to Defaults</Button>
         <Button variant="primary" size="sm" onClick={onClose}>Done</Button>
       </div>

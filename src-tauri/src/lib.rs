@@ -3,6 +3,7 @@ use tauri::{
     AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent,
 };
 
+pub mod ai;
 pub mod cli;
 pub mod commands;
 pub mod error;
@@ -415,8 +416,14 @@ pub fn run() {
                 .app_config_dir()
                 .map(|dir| dir.join(window::PERSISTED_WINDOWS_FILE))
                 .unwrap_or_else(|_| std::path::PathBuf::from(window::PERSISTED_WINDOWS_FILE));
+            let ai_config_path = app
+                .path()
+                .app_config_dir()
+                .map(|dir| dir.join("ai-config.json"))
+                .unwrap_or_else(|_| std::path::PathBuf::from("ai-config.json"));
             app.manage(window::WindowRegistry::new(config_path));
             app.manage(commands::fs::WatcherState::default());
+            app.manage(ai::AiState::new(ai_config_path));
             apply_startup_targets(app.handle());
             Ok(())
         })
@@ -486,6 +493,17 @@ pub fn run() {
             commands::git::get_merge_conflict,
             commands::git::apply_merge_resolution,
             commands::git::add_to_gitignore,
+            commands::ai::ai_get_config,
+            commands::ai::ai_upsert_profile,
+            commands::ai::ai_delete_profile,
+            commands::ai::ai_update_preferences,
+            commands::ai::ai_test_profile,
+            commands::ai::ai_list_models,
+            commands::ai::ai_compute_diff_hash,
+            commands::ai::ai_generate_commit,
+            commands::ai::ai_review_changes,
+            commands::ai::ai_review_chat,
+            commands::ai::ai_cancel_request,
         ])
         .build(tauri::generate_context!())
         .expect("error while building JetGit");

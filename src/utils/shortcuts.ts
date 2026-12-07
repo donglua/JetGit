@@ -9,6 +9,7 @@ export type CommitComposerAction =
   | "history-prev"
   | "history-next"
   | "toggle-amend"
+  | "ai-generate"
   | "close-history";
 export type CloseAction = "dialog" | "tab" | "none";
 
@@ -53,6 +54,8 @@ export function resolveKShortcut(event: ShortcutKeyEvent): KShortcutAction | nul
  * - `Shift+Cmd/Ctrl + Enter` or `Alt+Cmd/Ctrl + Enter`: Commit & Push
  * - `Alt + Up/Down`: Cycle recent commit messages
  * - `Alt + A`: Toggle Amend (uses `event.code` fallback because macOS Option+A emits `å`)
+ * - `Alt + G`: Generate the commit message with AI (uses `event.code` fallback because macOS
+ *   Option+G emits `©`)
  * - `Escape`: Close the History menu when open
  */
 export function resolveCommitComposerShortcut(
@@ -76,6 +79,7 @@ export function resolveCommitComposerShortcut(
     if (event.key === "ArrowUp" || event.code === "ArrowUp") return "history-prev";
     if (event.key === "ArrowDown" || event.code === "ArrowDown") return "history-next";
     if (event.key.toLowerCase() === "a" || event.code === "KeyA") return "toggle-amend";
+    if (event.key.toLowerCase() === "g" || event.code === "KeyG") return "ai-generate";
   }
 
   return null;
@@ -134,6 +138,17 @@ export function isRecentFilesShortcut(event: ShortcutKeyEvent): boolean {
   if (!(event.metaKey || event.ctrlKey)) return false;
   if (event.shiftKey || event.altKey) return false;
   return event.key.toLowerCase() === "e";
+}
+
+/**
+ * Returns whether the event represents the `Cmd/Ctrl + 8` AI Review panel toggle.
+ * The digit row is used so the shortcut cannot collide with WebView reload, which
+ * takes `Cmd/Ctrl + R` in this host.
+ */
+export function isToggleAiReviewShortcut(event: ShortcutKeyEvent): boolean {
+  if (!(event.metaKey || event.ctrlKey)) return false;
+  if (event.shiftKey || event.altKey) return false;
+  return event.key === "8" || event.code === "Digit8";
 }
 
 /**

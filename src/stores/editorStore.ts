@@ -43,6 +43,8 @@ export interface EditorState {
   openSource: (path: string, preview?: boolean) => void;
   openSourceAtLine: (path: string, line: number, preview?: boolean) => void;
   openWorkingDiff: (path: string, oldPath?: string | null, preview?: boolean) => void;
+  /** Opens the working diff and scrolls it to `line`, for AI review findings. */
+  openWorkingDiffAtLine: (path: string, oldPath: string | null | undefined, line: number, preview?: boolean) => void;
   openCommitDiff: (hash: string, path: string, oldPath?: string | null) => void;
   openStashDiff: (stashRef: string, path: string, oldPath?: string | null) => void;
   openCompare: (baseRef: string, targetRef: string) => void;
@@ -195,6 +197,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }));
   },
   openWorkingDiff: (path, oldPath = null, preview = true) => get().openTab({ type: "working-diff", path, oldPath }, preview),
+  openWorkingDiffAtLine: (path, oldPath, line, preview = false) => {
+    get().openWorkingDiff(path, oldPath ?? null, preview);
+    const repoPath = useWorkspaceStore.getState().activeRepo ?? "";
+    const id = tabId({ type: "working-diff", repoPath, path });
+    set((state) => ({
+      previewTabId: !preview && state.previewTabId === id ? null : state.previewTabId,
+      tabs: state.tabs.map((item) => item.id === id ? { ...item, revealLine: { line, token: Date.now() + Math.random() } } : item),
+    }));
+  },
   openCommitDiff: (commitHash, path, oldPath = null) => get().openTab({ type: "commit-diff", commitHash, path, oldPath }),
   openStashDiff: (stashRef, path, oldPath = null) => get().openTab({ type: "stash-diff", stashRef, path, oldPath }),
   openCompare: (baseRef, targetRef) =>

@@ -5,6 +5,7 @@ import {
   isCloseShortcut,
   isNewWindowShortcut,
   isRecentFilesShortcut,
+  isToggleAiReviewShortcut,
   resolveCloseAction,
   resolveCommitComposerShortcut,
   resolveExitConfirmation,
@@ -111,6 +112,18 @@ describe("isRecentFilesShortcut", () => {
   });
 });
 
+describe("isToggleAiReviewShortcut", () => {
+  it("matches Cmd+8 and Ctrl+8 without extra modifiers", () => {
+    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, key: "8", code: "Digit8" })).toBe(true);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, ctrlKey: true, key: "8", code: "Digit8" })).toBe(true);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, key: "*", code: "Digit8" })).toBe(true);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "*", code: "Digit8" })).toBe(false);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "8", code: "Digit8" })).toBe(false);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, key: "8", code: "Digit8" })).toBe(false);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, key: "9", code: "Digit9" })).toBe(false);
+  });
+});
+
 describe("resolveExitConfirmation", () => {
   it("returns null when there are no unsaved files and no busy git action", () => {
     expect(resolveExitConfirmation({ dirtyPaths: [], busyAction: null })).toBeNull();
@@ -209,6 +222,16 @@ describe("resolveCommitComposerShortcut", () => {
     expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, key: "A", code: "KeyA" })).toBe("toggle-amend");
     expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, ctrlKey: true, key: "a", code: "KeyA" })).toBeNull();
     expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, metaKey: true, key: "a", code: "KeyA" })).toBeNull();
+  });
+
+  it("maps Alt+G to ai-generate including macOS dead character ©", () => {
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, key: "g", code: "KeyG" })).toBe("ai-generate");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, key: "©", code: "KeyG" })).toBe("ai-generate");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, key: "G", code: "KeyG" })).toBe("ai-generate");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, shiftKey: true, key: "G", code: "KeyG" })).toBeNull();
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, metaKey: true, key: "g", code: "KeyG" })).toBeNull();
+    expect(resolveCommitComposerShortcut({ ...enterEvent, altKey: true, ctrlKey: true, key: "g", code: "KeyG" })).toBeNull();
+    expect(resolveCommitComposerShortcut({ ...enterEvent, key: "g", code: "KeyG" })).toBeNull();
   });
 
   it("maps Escape to close-history only when history menu is open", () => {

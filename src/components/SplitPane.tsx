@@ -9,6 +9,13 @@ interface SplitPaneProps {
   storageKey?: string;
   collapseFirst?: boolean;
   collapseSecond?: boolean;
+  /**
+   * Which side holds the fixed-size pane. `"second"` docks the resizable pane on
+   * the right/bottom, which is how the AI Review panel attaches to the workbench.
+   */
+  anchor?: "first" | "second";
+  /** Accessible name for the drag handle, e.g. "Resize AI Review panel". */
+  label?: string;
   first: ReactNode;
   second: ReactNode;
   className?: string;
@@ -22,6 +29,8 @@ export default function SplitPane({
   storageKey,
   collapseFirst = false,
   collapseSecond = false,
+  anchor = "first",
+  label,
   first,
   second,
   className = "",
@@ -34,6 +43,7 @@ export default function SplitPane({
   const container = useRef<HTMLDivElement>(null);
   const dragCleanup = useRef<(() => void) | null>(null);
   const horizontal = direction === "horizontal";
+  const dockedSecond = anchor === "second";
   const persist = () => { if (storageId) writeJson(storageId, Math.round(sizeRef.current)); };
   useEffect(() => () => dragCleanup.current?.(), []);
   const startDrag = (event: React.PointerEvent) => {
@@ -48,7 +58,8 @@ export default function SplitPane({
     const move = (moveEvent: PointerEvent) => {
       const current = horizontal ? moveEvent.clientX : moveEvent.clientY;
       const available = horizontal ? container.current?.clientWidth ?? 1000 : container.current?.clientHeight ?? 800;
-      pendingSize = Math.max(minSize, Math.min(maxSize, available - 80, original + current - start));
+      const delta = dockedSecond ? original - (current - start) : original + current - start;
+      pendingSize = Math.max(minSize, Math.min(maxSize, available - 80, delta));
       if (rafId === null) {
         rafId = requestAnimationFrame(() => {
           rafId = null;
@@ -86,8 +97,8 @@ export default function SplitPane({
       <div
         className={collapseFirst
           ? "hidden"
-          : `min-h-0 min-w-0 overflow-hidden ${horizontal ? "h-full" : "w-full"} ${collapseSecond ? "flex-1" : ""}`}
-        style={collapseFirst || collapseSecond ? undefined : {
+          : `min-h-0 min-w-0 overflow-hidden ${horizontal ? "h-full" : "w-full"} ${collapseSecond || dockedSecond ? "flex-1" : ""}`}
+        style={collapseFirst || collapseSecond || dockedSecond ? undefined : {
           [horizontal ? "width" : "height"]: size,
           [horizontal ? "maxWidth" : "maxHeight"]: "calc(100% - 80px)",
           flexShrink: 0,
@@ -96,7 +107,7 @@ export default function SplitPane({
       <div
         role="separator"
         aria-hidden={separatorHidden || undefined}
-        aria-label={horizontal ? "Resize sidebar" : "Resize Git Log"}
+        aria-label={label ?? (horizontal ? "Resize sidebar" : "Resize Git Log")}
         aria-orientation={horizontal ? "vertical" : "horizontal"}
         aria-valuemin={minSize}
         aria-valuemax={maxSize}
@@ -112,14 +123,26 @@ export default function SplitPane({
           event.preventDefault();
           const available = horizontal ? container.current?.clientWidth ?? 1000 : container.current?.clientHeight ?? 800;
           const upper = Math.min(maxSize, available - 80);
-          setSize((current) => event.key === "Home" ? minSize : event.key === "End" ? upper : Math.max(minSize, Math.min(upper, current + (increasing ? 1 : -1) * (event.shiftKey ? 32 : 8))));
+          // The handle sits between the panes, so growing the docked pane moves it
+          // the other way when it is the second child.
+          const step = (increasing ? 1 : -1) * (event.shiftKey ? 32 : 8) * (dockedSecond ? -1 : 1);
+          setSize((current) => event.key === "Home" ? minSize : event.key === "End" ? upper : Math.max(minSize, Math.min(upper, current + step)));
           requestAnimationFrame(persist);
         }}
         className={separatorHidden
           ? "hidden"
           : `${horizontal ? "w-px cursor-col-resize after:inset-y-0 after:-inset-x-1" : "h-px cursor-row-resize after:inset-x-0 after:-inset-y-1"} relative z-20 shrink-0 bg-line transition-colors duration-150 after:absolute after:content-[''] hover:bg-accent focus-visible:bg-accent`}
       />
-      <div className={collapseSecond ? "hidden" : `min-h-0 min-w-0 flex-1 overflow-hidden ${horizontal ? "h-full" : "w-full"}`}>{second}</div>
+      <div
+        className={collapseSecond
+          ? "hidden"
+          : `min-h-0 min-w-0 overflow-hidden ${horizontal ? "h-full" : "w-full"} ${dockedSecond ? "" : "flex-1"}`}
+        style={collapseSecond || !dockedSecond ? undefined : {
+          [horizontal ? "width" : "height"]: size,
+          [horizontal ? "maxWidth" : "maxHeight"]: "calc(100% - 80px)",
+          flexShrink: 0,
+        }}
+      >{second}</div>
     </div>
   );
 }
