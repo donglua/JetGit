@@ -15,7 +15,7 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { buildBlameMeta } from "../../utils/blameFormat";
 import { openPathHistory } from "../../utils/openHistory";
 import { blameGutter } from "./blameGutter";
-import { darculaTheme } from "./darculaTheme";
+import { createEditorTheme, useResolvedTheme } from "./darculaTheme";
 import { loadLanguageExtension } from "./languages";
 
 export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
@@ -28,6 +28,10 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const blameCompartment = useRef(new Compartment());
+  const themeCompartment = useRef(new Compartment());
+  const resolvedTheme = useResolvedTheme();
+  const resolvedThemeRef = useRef(resolvedTheme);
+  resolvedThemeRef.current = resolvedTheme;
   const [file, setFile] = useState<TextFileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [blameOn, setBlameOn] = useState(false);
@@ -74,7 +78,7 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
           extensions: [
             blameCompartment.current.of([]),
             lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(), history(), bracketMatching(),
-            highlightSelectionMatches(), darculaTheme, language, EditorView.lineWrapping,
+            highlightSelectionMatches(), themeCompartment.current.of(createEditorTheme(resolvedThemeRef.current === "dark")), language, EditorView.lineWrapping,
             keymap.of([
               { key: "Mod-s", preventDefault: true, run: () => { void saveActiveTab(); return true; } },
               indentWithTab, ...defaultKeymap, ...historyKeymap, ...searchKeymap,
@@ -102,6 +106,12 @@ export default function SourceEditor({ tab }: { tab: WorkbenchTab }) {
       useStatusStore.getState().setLineEnding(null);
     };
   }, [file, tab.id, tab.path, saveActiveTab, setDirtyContent]);
+
+  useEffect(() => {
+    view.current?.dispatch({
+      effects: themeCompartment.current.reconfigure(createEditorTheme(resolvedTheme === "dark")),
+    });
+  }, [resolvedTheme, viewVersion]);
 
   // Toggle the blame gutter through a Compartment so the editor is never rebuilt
   // and the cursor/undo history survive.

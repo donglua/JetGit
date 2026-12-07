@@ -2,7 +2,7 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching } from "@codemirror/language";
 import { goToNextChunk, goToPreviousChunk, MergeView, unifiedMergeView } from "@codemirror/merge";
 import { searchKeymap } from "@codemirror/search";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 import { ArrowDown, ArrowUp, Columns2, FileCode, RotateCcw, Rows3 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -13,7 +13,7 @@ import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
 import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { reconcileSelectionAfterEdit } from "../../utils/diffSelection";
-import { darculaTheme } from "../editor/darculaTheme";
+import { createEditorTheme, useResolvedTheme } from "../editor/darculaTheme";
 import { loadLanguageExtension } from "../editor/languages";
 import BinaryDiffCard from "./BinaryDiffCard";
 import { commitCheckboxGutter } from "./commitCheckboxGutter";
@@ -28,6 +28,10 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
   const merge = useRef<MergeView | null>(null);
+  const themeCompartment = useRef(new Compartment());
+  const resolvedTheme = useResolvedTheme();
+  const resolvedThemeRef = useRef(resolvedTheme);
+  resolvedThemeRef.current = resolvedTheme;
   const historical = tab.type === "commit-diff" || tab.type === "stash-diff" || tab.type === "range-diff";
   const loadRequest = useRef(0);
 
@@ -79,7 +83,8 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
         if (event.docChanged && !readOnly) setDirtyContent(tab.id, event.state.doc.toString());
       });
       const common = [
-        lineNumbers(), highlightActiveLine(), history(), bracketMatching(), darculaTheme, language,
+        lineNumbers(), highlightActiveLine(), history(), bracketMatching(),
+        themeCompartment.current.of(createEditorTheme(resolvedThemeRef.current === "dark")), language,
         EditorView.lineWrapping, EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly),
         keymap.of([
           { key: "Mod-s", preventDefault: true, run: save },
@@ -120,6 +125,16 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
     });
     return () => { disposed = true; editor.current?.destroy(); merge.current?.destroy(); editor.current = null; merge.current = null; };
   }, [diff, mode, tab.id, tab.path, historical, repo, load, saveActiveTab, setDirtyContent]);
+
+  useEffect(() => {
+    const effect = themeCompartment.current.reconfigure(createEditorTheme(resolvedTheme === "dark"));
+    if (merge.current) {
+      merge.current.a.dispatch({ effects: effect });
+      merge.current.b.dispatch({ effects: effect });
+    } else {
+      editor.current?.dispatch({ effects: effect });
+    }
+  }, [resolvedTheme]);
 
   const rollbackFile = async () => {
     if (!(await confirmAction({ title: "Rollback file?", message: `All local changes in ${tab.path} will be lost.`, confirmLabel: "Rollback", danger: true }))) return;

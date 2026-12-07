@@ -1,7 +1,7 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching } from "@codemirror/language";
 import { searchKeymap } from "@codemirror/search";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { Decoration, EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 import { Check, Columns3, GitMerge, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -12,7 +12,7 @@ import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
 import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { acceptAllNonConflictingText, assembleResolvedText, countRemainingConflicts, createMergeState, resolveConflict, type ConflictChoice, type MergeState } from "../../utils/mergeState";
-import { darculaTheme } from "../editor/darculaTheme";
+import { createEditorTheme, useResolvedTheme } from "../editor/darculaTheme";
 import { loadLanguageExtension } from "../editor/languages";
 
 function conflictDecorations(ranges: [number, number][]) {
@@ -46,6 +46,10 @@ export default function ThreeWayMergeView({ tab }: { tab: WorkbenchTab }) {
   const center = useRef<EditorView | null>(null);
   const right = useRef<EditorView | null>(null);
   const programmatic = useRef(false);
+  const themeCompartment = useRef(new Compartment());
+  const resolvedTheme = useResolvedTheme();
+  const resolvedThemeRef = useRef(resolvedTheme);
+  resolvedThemeRef.current = resolvedTheme;
 
   useEffect(() => {
     const request = ++loadRequest.current;
@@ -67,7 +71,7 @@ export default function ThreeWayMergeView({ tab }: { tab: WorkbenchTab }) {
     void loadLanguageExtension(tab.path).then((language) => {
       if (disposed) return;
       const conflicts = data.regions.flatMap((region) => "conflict" in region ? [region.conflict] : []);
-      const common = [lineNumbers(), highlightActiveLine(), history(), bracketMatching(), darculaTheme, language, EditorView.lineWrapping, keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap])];
+      const common = [lineNumbers(), highlightActiveLine(), history(), bracketMatching(), themeCompartment.current.of(createEditorTheme(resolvedThemeRef.current === "dark")), language, EditorView.lineWrapping, keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap])];
       left.current = new EditorView({ parent: leftHost.current!, state: EditorState.create({ doc: data.ours, extensions: [common, EditorState.readOnly.of(true), conflictDecorations(conflicts.map((item) => [item.oursStartLine + 1, item.oursEndLine]))] }) });
       right.current = new EditorView({ parent: rightHost.current!, state: EditorState.create({ doc: data.theirs, extensions: [common, EditorState.readOnly.of(true), conflictDecorations(conflicts.map((item) => [item.theirsStartLine + 1, item.theirsEndLine]))] }) });
       center.current = new EditorView({ parent: centerHost.current!, state: EditorState.create({ doc: result, extensions: [common, EditorView.updateListener.of((update) => { if (update.docChanged) { const nextText = update.state.doc.toString(); setResult(nextText); if (!programmatic.current) { setManualEdited(true); setDirtyContent(tab.id, nextText); } } })] }) });
@@ -86,6 +90,13 @@ export default function ThreeWayMergeView({ tab }: { tab: WorkbenchTab }) {
     });
     return () => { disposed = true; scrollCleanups.forEach((cleanup) => cleanup()); left.current?.destroy(); center.current?.destroy(); right.current?.destroy(); left.current = null; center.current = null; right.current = null; };
   }, [data, mergeState === null]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const effect = themeCompartment.current.reconfigure(createEditorTheme(resolvedTheme === "dark"));
+    left.current?.dispatch({ effects: effect });
+    center.current?.dispatch({ effects: effect });
+    right.current?.dispatch({ effects: effect });
+  }, [resolvedTheme]);
 
   const replaceCenter = (text: string, markDirty = true) => {
     programmatic.current = true;

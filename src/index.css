@@ -84,6 +84,17 @@
   --editor-active-line: #27292e;
   --editor-selection: #294b7c;
   --merge-conflict-line: rgb(117 54 64 / 0.35);
+  --diff-added-line: rgb(131 189 139 / 0.11);
+  --diff-added-text: rgb(131 189 139 / 0.26);
+  --diff-added-gutter: #5a9a65;
+  --diff-deleted-line: rgb(240 131 142 / 0.11);
+  --diff-deleted-text: rgb(240 131 142 / 0.26);
+  --diff-deleted-gutter: #d06b76;
+  --diff-modified-line: rgb(130 170 255 / 0.11);
+  --diff-inline-modified-gutter: #6a8fd8;
+  --diff-collapsed-bg: #26282d;
+  --diff-collapsed-fg: #949aa4;
+  --diff-spacer-bg: rgb(255 255 255 / 0.02);
   --scrollbar-thumb: #494d55;
   --scrollbar-thumb-hover: #616772;
   --file-code: #82aaff;
@@ -144,6 +155,17 @@
   --editor-active-line: #f2f5f8;
   --editor-selection: #cfe1f8;
   --merge-conflict-line: rgb(184 60 75 / 0.12);
+  --diff-added-line: rgb(54 120 68 / 0.09);
+  --diff-added-text: rgb(54 120 68 / 0.22);
+  --diff-added-gutter: #489458;
+  --diff-deleted-line: rgb(184 60 75 / 0.08);
+  --diff-deleted-text: rgb(184 60 75 / 0.20);
+  --diff-deleted-gutter: #c95663;
+  --diff-modified-line: rgb(52 109 178 / 0.09);
+  --diff-inline-modified-gutter: #4a7ac4;
+  --diff-collapsed-bg: #f3f5f8;
+  --diff-collapsed-fg: #5f6670;
+  --diff-spacer-bg: rgb(0 0 0 / 0.02);
   --scrollbar-thumb: #bcc4cd;
   --scrollbar-thumb-hover: #929ca8;
   --file-code: #2f5fc4;
@@ -219,6 +241,7 @@
 .cm-mergeView { height: 100%; }
 .cm-mergeViewEditors { height: 100%; }
 .cm-mergeViewEditor { overflow: hidden; }
+.cm-mergeViewEditor + .cm-mergeViewEditor { border-left: 1px solid var(--border-subtle); }
 .cm-commitCheckboxGutter { width: 34px; padding-left: 3px; }
 .cm-merge-conflict-line { background-color: var(--merge-conflict-line); }
 [data-theme="light"] .cm-editor { color-scheme: light; }
