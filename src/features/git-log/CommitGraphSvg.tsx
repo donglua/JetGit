@@ -24,7 +24,7 @@ const CommitGraphSvg = memo(function CommitGraphSvg({
   const strokeFor = (colorIndex: number) => colors[colorIndex % colors.length];
 
   return (
-    <svg width={width} height={ROW_HEIGHT} className="shrink-0 overflow-visible" aria-hidden="true">
+    <svg width={width} height={ROW_HEIGHT} className="shrink-0" aria-hidden="true">
       {row.passingLanes.map((lane) => (
         <line key={`pass-${lane}`} x1={x(lane)} y1={0} x2={x(lane)} y2={ROW_HEIGHT} stroke={strokeFor(lane)} strokeWidth={1.5} />
       ))}

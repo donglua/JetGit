@@ -13,13 +13,79 @@ import type { CommitLogItem, ResetMode } from "../../types/ipc";
 import { validateBranchName } from "../../utils/branchGroups";
 import { computeGraphLayout, getRowLaneCount, type GraphRow } from "../../utils/graphLayout";
 import { formatDateTime, formatRelativeTime } from "../../utils/time";
-import { computeVisibleRange, scrollTopToReveal, shouldLoadMore } from "../../utils/virtualList";
+import { computeChunkedRange, scrollTopToReveal, shouldLoadMore, type ChunkRange } from "../../utils/virtualList";
 import CommitDetailPane from "./CommitDetailPane";
 import CommitGraphSvg from "./CommitGraphSvg";
 
 const ROW_HEIGHT = 36;
-const OVERSCAN = 16;
+const CHUNK_SIZE = 10;
+const OVERSCAN_CHUNKS = 2;
 const refTone = (ref: string) => ref.includes("HEAD") ? "success" : ref.startsWith("tag:") ? "warning" : "accent";
+
+interface CommitLogChunkProps {
+  startIndex: number;
+  endIndex: number;
+  logItems: CommitLogItem[];
+  rows: GraphRow[];
+  laneStep: number;
+  selectedHashInChunk: string | null;
+  onSelect: (index: number) => void;
+  onOpenMenu: (event: MouseEvent, commit: CommitLogItem, index: number) => void;
+}
+
+const CommitLogChunk = memo(function CommitLogChunk({
+  startIndex,
+  endIndex,
+  logItems,
+  rows,
+  laneStep,
+  selectedHashInChunk,
+  onSelect,
+  onOpenMenu,
+}: CommitLogChunkProps) {
+  return (
+    <div
+      style={{
+        position: "absolute",
+        top: 0,
+        left: 0,
+        right: 0,
+        height: (endIndex - startIndex) * ROW_HEIGHT,
+        transform: `translate3d(0, ${startIndex * ROW_HEIGHT}px, 0)`,
+        contain: "layout style paint",
+      }}
+    >
+      {logItems.slice(startIndex, endIndex).map((commit, offset) => {
+        const index = startIndex + offset;
+        const selected = commit.hash === selectedHashInChunk;
+        return (
+          <div
+            key={commit.hash}
+            id={`commit-${commit.hash}`}
+            role="option"
+            aria-selected={selected}
+            style={{ height: ROW_HEIGHT }}
+            onClick={() => onSelect(index)}
+            onContextMenu={(event) => onOpenMenu(event, commit, index)}
+            className={`flex cursor-pointer items-center border-b border-line/50 pr-3 text-ui hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
+          >
+            <CommitGraphSvg row={rows[index]} laneStep={laneStep} />
+            <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 pr-2">
+              <span className="min-w-0 truncate text-primary" title={commit.subject}>{commit.subject}</span>
+              {commit.refs.length > 0 && (
+                <div className="flex max-w-[45%] shrink-0 items-center gap-1 overflow-hidden">
+                  {commit.refs.slice(0, 3).map((ref) => <Badge key={ref} tone={refTone(ref)} className="font-normal">{ref}</Badge>)}
+                </div>
+              )}
+            </div>
+            <span className="w-28 shrink-0 truncate text-xs text-muted">{commit.authorName}</span>
+            <span className="w-20 shrink-0 text-right text-[11px] text-muted" title={formatDateTime(commit.timestamp)}>{formatRelativeTime(commit.timestamp)}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+});
 
 interface CommitLogListProps {
   repo: string | null;
@@ -55,24 +121,43 @@ const CommitLogList = memo(function CommitLogList({
   const listRef = useRef<HTMLDivElement>(null);
   const viewportHeightRef = useRef(400);
   const prevQueryKeyRef = useRef(queryKey);
-  const [range, setRange] = useState(() => computeVisibleRange(0, 400, ROW_HEIGHT, logItems.length, OVERSCAN));
+  const repoRef = useRef(repo);
+  repoRef.current = repo;
+  const logItemsRef = useRef(logItems);
+  logItemsRef.current = logItems;
 
-  const syncRange = useCallback((count: number) => {
+  const [range, setRange] = useState<ChunkRange>(() => computeChunkedRange(0, 400, ROW_HEIGHT, logItems.length, CHUNK_SIZE, OVERSCAN_CHUNKS));
+  const rangeRef = useRef<ChunkRange | null>(range);
+
+  const syncRange = useCallback((count: number, forceReset = false) => {
     const element = listRef.current;
     const scrollTop = element?.scrollTop ?? 0;
     const height = element && element.clientHeight > 0 ? element.clientHeight : viewportHeightRef.current;
     viewportHeightRef.current = height;
-    const next = computeVisibleRange(scrollTop, height, ROW_HEIGHT, count, OVERSCAN);
-    setRange((prev) => (prev.start === next.start && prev.end === next.end ? prev : next));
+    const prev = forceReset ? null : rangeRef.current;
+    const next = computeChunkedRange(scrollTop, height, ROW_HEIGHT, count, CHUNK_SIZE, OVERSCAN_CHUNKS, prev);
+    if (
+      rangeRef.current &&
+      next.startChunk === rangeRef.current.startChunk &&
+      next.endChunk === rangeRef.current.endChunk &&
+      next.start === rangeRef.current.start &&
+      next.end === rangeRef.current.end
+    ) {
+      return;
+    }
+    rangeRef.current = next;
+    setRange(next);
   }, []);
 
   useLayoutEffect(() => {
     const element = listRef.current;
+    let queryChanged = false;
     if (element && prevQueryKeyRef.current !== queryKey) {
       prevQueryKeyRef.current = queryKey;
       element.scrollTop = 0;
+      queryChanged = true;
     }
-    syncRange(logItems.length);
+    syncRange(logItems.length, queryChanged);
   }, [queryKey, logItems.length, syncRange]);
 
   useEffect(() => {
@@ -80,11 +165,11 @@ const CommitLogList = memo(function CommitLogList({
     if (!element) return;
     const observer = new ResizeObserver(() => {
       if (element.clientHeight > 0) viewportHeightRef.current = element.clientHeight;
-      syncRange(logItems.length);
+      syncRange(logItemsRef.current.length);
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [logItems.length, syncRange]);
+  }, [syncRange]);
 
   useEffect(() => {
     if (repo && logHasMore && !logLoading && shouldLoadMore(range.end, logItems.length)) {
@@ -92,21 +177,31 @@ const CommitLogList = memo(function CommitLogList({
     }
   }, [repo, logHasMore, logLoading, range.end, logItems.length, loadLog]);
 
-  const selectedIndex = selectedHash ? logItems.findIndex((commit) => commit.hash === selectedHash) : -1;
+  const selectedIndex = useMemo(
+    () => (selectedHash ? logItems.findIndex((commit) => commit.hash === selectedHash) : -1),
+    [logItems, selectedHash],
+  );
 
-  const selectAt = (index: number) => {
-    const commit = logItems[index];
-    if (!repo || !commit) return;
-    void selectCommit(repo, commit.hash);
+  const selectAt = useCallback((index: number) => {
+    const currentRepo = repoRef.current;
+    const items = logItemsRef.current;
+    const commit = items[index];
+    if (!currentRepo || !commit) return;
+    void selectCommit(currentRepo, commit.hash);
     const element = listRef.current;
     if (element) {
       const nextTop = scrollTopToReveal(index, ROW_HEIGHT, element.scrollTop, element.clientHeight);
       if (nextTop !== element.scrollTop) {
         element.scrollTop = nextTop;
-        syncRange(logItems.length);
+        syncRange(items.length);
       }
     }
-  };
+  }, [selectCommit, syncRange]);
+
+  const handleOpenRowMenu = useCallback((event: MouseEvent, commit: CommitLogItem, index: number) => {
+    selectAt(index);
+    onOpenMenu(event, commit);
+  }, [selectAt, onOpenMenu]);
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (!logItems.length) return;
@@ -126,6 +221,11 @@ const CommitLogList = memo(function CommitLogList({
     }
   };
 
+  const chunks: number[] = [];
+  for (let chunkIndex = range.startChunk; chunkIndex < range.endChunk; chunkIndex++) {
+    if (chunkIndex * CHUNK_SIZE < logItems.length) chunks.push(chunkIndex);
+  }
+
   return (
     <div
       ref={listRef}
@@ -134,40 +234,30 @@ const CommitLogList = memo(function CommitLogList({
       tabIndex={0}
       aria-activedescendant={selectedHash ? `commit-${selectedHash}` : undefined}
       onKeyDown={onKeyDown}
-      onScroll={() => syncRange(logItems.length)}
-      className="h-full overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent/50"
+      onScroll={() => syncRange(logItemsRef.current.length)}
+      style={{ overflowAnchor: "none", contain: "layout paint" }}
+      className="h-full overflow-y-auto overflow-x-hidden outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent/50"
     >
       {logItems.length > 0 && (
-        <div style={{ height: logItems.length * ROW_HEIGHT, position: "relative" }}>
-          <div style={{ position: "absolute", top: range.start * ROW_HEIGHT, left: 0, right: 0 }}>
-            {logItems.slice(range.start, range.end).map((commit, offset) => {
-              const index = range.start + offset;
-              const selected = commit.hash === selectedHash;
-              return (
-                <div
-                  key={commit.hash}
-                  id={`commit-${commit.hash}`}
-                  role="option"
-                  aria-selected={selected}
-                  onClick={() => selectAt(index)}
-                  onContextMenu={(event) => { selectAt(index); onOpenMenu(event, commit); }}
-                  className={`flex h-9 cursor-pointer items-center border-b border-line/50 pr-3 text-ui hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
-                >
-                  <CommitGraphSvg row={rows[index]} laneStep={laneStep} />
-                  <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 pr-2">
-                    <span className="min-w-0 truncate text-primary" title={commit.subject}>{commit.subject}</span>
-                    {commit.refs.length > 0 && (
-                      <div className="flex max-w-[45%] shrink-0 items-center gap-1 overflow-hidden">
-                        {commit.refs.slice(0, 3).map((ref) => <Badge key={ref} tone={refTone(ref)} className="font-normal">{ref}</Badge>)}
-                      </div>
-                    )}
-                  </div>
-                  <span className="w-28 shrink-0 truncate text-xs text-muted">{commit.authorName}</span>
-                  <span className="w-20 shrink-0 text-right text-[11px] text-muted" title={formatDateTime(commit.timestamp)}>{formatRelativeTime(commit.timestamp)}</span>
-                </div>
-              );
-            })}
-          </div>
+        <div style={{ height: logItems.length * ROW_HEIGHT, position: "relative", isolation: "isolate" }}>
+          {chunks.map((chunkIndex) => {
+            const startIndex = chunkIndex * CHUNK_SIZE;
+            const endIndex = Math.min(logItems.length, startIndex + CHUNK_SIZE);
+            const selectedHashInChunk = selectedIndex >= startIndex && selectedIndex < endIndex ? selectedHash : null;
+            return (
+              <CommitLogChunk
+                key={chunkIndex}
+                startIndex={startIndex}
+                endIndex={endIndex}
+                logItems={logItems}
+                rows={rows}
+                laneStep={laneStep}
+                selectedHashInChunk={selectedHashInChunk}
+                onSelect={selectAt}
+                onOpenMenu={handleOpenRowMenu}
+              />
+            );
+          })}
         </div>
       )}
       {logLoading && !logItems.length && (

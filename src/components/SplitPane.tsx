@@ -51,7 +51,7 @@ export default function SplitPane({ direction = "horizontal", initialSize = 300,
   return (
     <div ref={container} className={`flex min-h-0 min-w-0 ${horizontal ? "flex-row" : "flex-col"} ${className}`}>
       <div
-        className="min-h-0 min-w-0 overflow-hidden"
+        className={`min-h-0 min-w-0 overflow-hidden ${horizontal ? "h-full" : "w-full"}`}
         style={{
           [horizontal ? "width" : "height"]: size,
           [horizontal ? "maxWidth" : "maxHeight"]: "calc(100% - 80px)",
@@ -81,7 +81,7 @@ export default function SplitPane({ direction = "horizontal", initialSize = 300,
         }}
         className={`${horizontal ? "w-px cursor-col-resize after:inset-y-0 after:-inset-x-1" : "h-px cursor-row-resize after:inset-x-0 after:-inset-y-1"} relative z-20 shrink-0 bg-line transition-colors duration-150 after:absolute after:content-[''] hover:bg-accent focus-visible:bg-accent`}
       />
-      <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{second}</div>
+      <div className={`min-h-0 min-w-0 flex-1 overflow-hidden ${horizontal ? "h-full" : "w-full"}`}>{second}</div>
     </div>
   );
 }
