@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{Emitter, State};
 
 use crate::error::AppResult;
 use crate::fs::file::TextFileContent;
@@ -9,8 +10,16 @@ use crate::fs::search::SearchFilesResponse;
 use crate::fs::tree::DirEntry;
 use crate::fs::watcher::RepoWatcher;
 
+/// One [`RepoWatcher`] per window label so each window only reacts to its own repository.
 #[derive(Default)]
-pub struct WatcherState(pub tokio::sync::Mutex<Option<RepoWatcher>>);
+pub struct WatcherState(pub tokio::sync::Mutex<HashMap<String, RepoWatcher>>);
+
+impl WatcherState {
+    /// Drops the watcher owned by `label`, releasing the system file handles immediately.
+    pub async fn unwatch(&self, label: &str) {
+        self.0.lock().await.remove(label);
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,15 +67,16 @@ pub async fn write_text_file(
 }
 #[tauri::command]
 pub async fn watch_repo(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, WatcherState>,
     repo_path: String,
 ) -> AppResult<()> {
-    let mut slot = state.0.lock().await;
+    let label = window.label().to_string();
     let watcher = RepoWatcher::watch(
         Path::new(&repo_path),
         move |fs_changed, git_changed, paths| {
-            let _ = app.emit(
+            let _ = window.emit_to(
+                window.label(),
                 "repo:changed",
                 RepoChangedPayload {
                     fs_changed,
@@ -77,7 +87,8 @@ pub async fn watch_repo(
         },
     )
     .await?;
-    *slot = Some(watcher);
+    // Replacing the entry drops the previous watcher for this window only.
+    state.0.lock().await.insert(label, watcher);
     Ok(())
 }
 #[tauri::command]

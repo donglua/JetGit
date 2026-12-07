@@ -1,46 +1,97 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID},
-    Emitter, Manager, RunEvent, WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent,
 };
 
+pub mod cli;
 pub mod commands;
 pub mod error;
 pub mod fs;
 pub mod git;
+pub mod window;
 
 const MENU_CLOSE_ACTIVE_ID: &str = "close-active";
 const MENU_CLOSE_WINDOW_ID: &str = "close-window";
 const MENU_QUIT_APP_ID: &str = "quit-app";
+const MENU_NEW_WINDOW_ID: &str = "new-window";
 
-#[derive(Default)]
-struct CloseGuardState {
-    frontend_ready: AtomicBool,
-    allow_close: AtomicBool,
+/// The window that currently has keyboard focus, used to route `CmdOrCtrl+W`
+/// and `Window -> Close Window` to exactly one window instead of broadcasting
+/// them to every window.
+fn focused_window<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
+    let mut windows = app.webview_windows();
+    if windows.is_empty() {
+        return None;
+    }
+    if let Some((_, window)) = windows
+        .iter()
+        .find(|(_, candidate)| candidate.is_focused().unwrap_or(false))
+    {
+        return Some(window.clone());
+    }
+    windows
+        .remove(window::MAIN_WINDOW_LABEL)
+        .or_else(|| windows.into_values().next())
 }
 
-impl CloseGuardState {
-    fn should_intercept(&self) -> bool {
-        self.frontend_ready.load(Ordering::SeqCst) && !self.allow_close.load(Ordering::SeqCst)
+#[tauri::command]
+fn get_window_bootstrap(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> window::WindowBootstrap {
+    window::registry(&app).get_bootstrap(window.label())
+}
+
+#[tauri::command]
+fn mark_frontend_ready(app: AppHandle, window: tauri::WebviewWindow) {
+    window::registry(&app).set_frontend_ready(window.label());
+}
+
+#[tauri::command]
+fn register_window_repo(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    repo_path: String,
+) -> window::RegisterWindowRepoResult {
+    window::register_window_repo(&app, window.label(), &repo_path)
+}
+
+#[tauri::command]
+fn open_new_window(app: AppHandle, repo_path: Option<String>) -> error::AppResult<()> {
+    match repo_path.map(|raw| raw.trim().to_string()).filter(|raw| !raw.is_empty()) {
+        Some(path) => window::open_target(
+            &app,
+            window::OpenTarget {
+                repo_path: std::path::PathBuf::from(path),
+                file_path: None,
+                prefer_new_window: true,
+            },
+        ),
+        None => window::spawn_window(&app, None, None).map(|_| ()),
     }
 }
 
 #[tauri::command]
-fn mark_frontend_ready(state: tauri::State<'_, CloseGuardState>) {
-    state.frontend_ready.store(true, Ordering::SeqCst);
+fn respond_window_close(app: AppHandle, window: tauri::WebviewWindow, allow: bool) {
+    window::resolve_close_response(&app, window.label(), allow);
 }
 
 #[tauri::command]
-fn confirm_app_close(app: tauri::AppHandle, state: tauri::State<'_, CloseGuardState>) {
-    state.allow_close.store(true, Ordering::SeqCst);
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.close();
-    } else {
-        app.exit(0);
-    }
+fn get_cli_status() -> error::AppResult<cli::CliStatus> {
+    cli::status()
 }
 
-fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
+#[tauri::command]
+fn install_cli() -> error::AppResult<cli::CliStatus> {
+    cli::install()
+}
+
+#[tauri::command]
+fn uninstall_cli() -> error::AppResult<cli::CliStatus> {
+    cli::uninstall()
+}
+
+fn build_app_menu<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
     let pkg_info = app.package_info();
     let config = app.config();
     let about_metadata = AboutMetadata {
@@ -51,6 +102,13 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
         ..Default::default()
     };
 
+    let new_window = MenuItem::with_id(
+        app,
+        MENU_NEW_WINDOW_ID,
+        "New Window",
+        true,
+        Some("CmdOrCtrl+N"),
+    )?;
     let close_active = MenuItem::with_id(
         app,
         MENU_CLOSE_ACTIVE_ID,
@@ -126,6 +184,7 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
                 "File",
                 true,
                 &[
+                    &new_window,
                     &close_active,
                     #[cfg(not(target_os = "macos"))]
                     &quit_app,
@@ -158,42 +217,171 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
     )
 }
 
+/// Routes menu clicks to exactly one window. `Close Tab` and `Close Window`
+/// never broadcast, so a dirty buffer in another window cannot be prompted.
+fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    match id {
+        MENU_NEW_WINDOW_ID => {
+            if let Err(error) = window::spawn_window(app, None, None) {
+                eprintln!("JetGit: {error}");
+            }
+        }
+        MENU_CLOSE_ACTIVE_ID => {
+            if let Some(window) = focused_window(app) {
+                let _ = window.emit_to(window.label(), "menu:close-active", ());
+            }
+        }
+        MENU_CLOSE_WINDOW_ID => {
+            if let Some(window) = focused_window(app) {
+                window::request_window_close(app, window.label());
+            }
+        }
+        MENU_QUIT_APP_ID => window::request_app_quit(app),
+        _ => {}
+    }
+}
+
+/// Applies `windows.json` plus CLI arguments at startup.
+///
+/// An explicit CLI target wins: it opens in the `main` window and the restored
+/// repositories fill the remaining windows, still capped at
+/// [`window::MAX_RESTORED_WINDOWS`].
+fn apply_startup_targets(app: &AppHandle) {
+    let saved = window::load_saved_repos(app);
+    let cli_target = window::parse_cli_target_args(
+        std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()),
+    );
+    let explicit = cli_target
+        .as_deref()
+        .and_then(|raw| window::resolve_open_target(raw).ok());
+
+    let mut repos: Vec<String> = Vec::new();
+    let mut first_file: Option<String> = None;
+    if let Some(target) = explicit {
+        let repo = window::normalize_repo_path(&target.repo_path)
+            .to_string_lossy()
+            .into_owned();
+        first_file = target.file_path.as_deref().map(window::relative_to_string);
+        repos.push(repo);
+    }
+    for repo in saved {
+        if repos.len() >= window::MAX_RESTORED_WINDOWS {
+            break;
+        }
+        if !repos.iter().any(|existing| existing == &repo) {
+            repos.push(repo);
+        }
+    }
+
+    let registry = window::registry(app);
+    let main_window = app.get_webview_window(window::MAIN_WINDOW_LABEL);
+    if let Some(window) = main_window {
+        match repos.first() {
+            Some(repo) => {
+                registry.register_window(
+                    window::MAIN_WINDOW_LABEL,
+                    Some(repo.clone()),
+                    first_file.clone(),
+                );
+                let _ = window.set_title(&window::window_title(Some(repo)));
+            }
+            None => registry.register_window(window::MAIN_WINDOW_LABEL, None, None),
+        }
+    }
+    for repo in repos.iter().skip(1) {
+        if let Err(error) = window::spawn_window(app, Some(repo.clone()), None) {
+            eprintln!("JetGit: cannot restore window for {repo}: {error}");
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .menu(build_app_menu)
-        .on_menu_event(|app, event| {
-            let id = event.id();
-            if id == MENU_CLOSE_ACTIVE_ID {
-                let _ = app.emit("menu:close-active", ());
-            } else if id == MENU_CLOSE_WINDOW_ID || id == MENU_QUIT_APP_ID {
-                let guard = app.state::<CloseGuardState>();
-                if guard.should_intercept() {
-                    let _ = app.emit("app:close-requested", ());
-                } else if id == MENU_QUIT_APP_ID {
-                    app.exit(0);
-                } else if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.close();
-                }
-            }
-        })
+        .on_menu_event(|app, event| handle_menu_event(app, event.id().as_ref()))
         .on_window_event(|window, event| {
-            if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    let guard = window.state::<CloseGuardState>();
-                    if guard.should_intercept() {
+            let app = window.app_handle();
+            let label = window.label().to_string();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    let registry = window.state::<window::WindowRegistry>();
+                    if registry.is_quit_in_progress() {
                         api.prevent_close();
-                        let _ = window.app_handle().emit("app:close-requested", ());
+                        if let Some(pending) = registry.current_pending_quit_window() {
+                            window::focus_window(app, &pending, None);
+                        }
+                    } else if registry.should_intercept_window_close(&label) {
+                        api.prevent_close();
+                        window::ask_window(app, &label, "window");
+                    } else {
+                        registry.begin_window_close(&label);
                     }
                 }
+                WindowEvent::Destroyed => {
+                    // Release the file handles and the registry slot right away.
+                    // Everything is re-derived from an owned `AppHandle` so the
+                    // `State` borrow does not escape this closure.
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        app.state::<commands::fs::WatcherState>().unwatch(&label).await;
+                        let registry = app.state::<window::WindowRegistry>();
+                        registry.remove_window(&label);
+                        let _ = registry.save_persisted_repos_if_non_empty();
+                    });
+                }
+                WindowEvent::DragDrop(tauri::DragDropEvent::Enter { .. })
+                | WindowEvent::DragDrop(tauri::DragDropEvent::Over { .. }) => {
+                    let _ = window.emit_to(
+                        window.label(),
+                        "window:drag-hover",
+                        window::DragHoverPayload { active: true },
+                    );
+                }
+                WindowEvent::DragDrop(tauri::DragDropEvent::Leave) => {
+                    let _ = window.emit_to(
+                        window.label(),
+                        "window:drag-hover",
+                        window::DragHoverPayload { active: false },
+                    );
+                }
+                WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                    let _ = window.emit_to(
+                        window.label(),
+                        "window:drag-hover",
+                        window::DragHoverPayload { active: false },
+                    );
+                    let webview = window.get_webview_window(window.label());
+                    if let (Some(path), Some(webview)) = (paths.first(), webview) {
+                        if let Err(error) = window::handle_dropped_path(app, &webview, path) {
+                            eprintln!("JetGit: cannot open dropped path: {error}");
+                        }
+                    }
+                }
+                _ => {}
             }
         })
         .plugin(tauri_plugin_dialog::init())
-        .manage(CloseGuardState::default())
-        .manage(commands::fs::WatcherState::default())
+        .setup(|app| {
+            let config_path = app
+                .path()
+                .app_config_dir()
+                .map(|dir| dir.join(window::PERSISTED_WINDOWS_FILE))
+                .unwrap_or_else(|_| std::path::PathBuf::from(window::PERSISTED_WINDOWS_FILE));
+            app.manage(window::WindowRegistry::new(config_path));
+            app.manage(commands::fs::WatcherState::default());
+            apply_startup_targets(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            get_window_bootstrap,
             mark_frontend_ready,
-            confirm_app_close,
+            register_window_repo,
+            open_new_window,
+            respond_window_close,
+            get_cli_status,
+            install_cli,
+            uninstall_cli,
             commands::fs::list_directory,
             commands::fs::create_entry,
             commands::fs::rename_entry,
@@ -254,13 +442,55 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building JetGit");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::ExitRequested { api, .. } = event {
-            let guard = app_handle.state::<CloseGuardState>();
-            if guard.should_intercept() {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, code, .. } => {
+            let registry = app_handle.state::<window::WindowRegistry>();
+            if registry.should_prevent_exit_on_macos() {
+                // macOS keeps the process in the Dock after the last window
+                // closes; only an explicit quit may end it.
+                #[cfg(target_os = "macos")]
+                if code.is_none() {
+                    api.prevent_exit();
+                    return;
+                }
+            }
+            // Any window that still has to confirm keeps the exit pending; the
+            // registry asks them one at a time.
+            if let Some(label) = registry.begin_app_quit() {
                 api.prevent_exit();
-                let _ = app_handle.emit("app:close-requested", ());
+                window::ask_window(app_handle, &label, "quit");
             }
         }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } => {
+            if !has_visible_windows {
+                let repos = window::load_saved_repos(app_handle);
+                match repos.first() {
+                    Some(repo) => {
+                        if let Err(error) =
+                            window::spawn_window(app_handle, Some(repo.clone()), None)
+                        {
+                            eprintln!("JetGit: cannot reopen window: {error}");
+                        }
+                    }
+                    None => {
+                        if let Err(error) = window::spawn_window(app_handle, None, None) {
+                            eprintln!("JetGit: cannot open window: {error}");
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            let urls: Vec<String> = urls.iter().map(|url| url.to_string()).collect();
+            if let Err(error) = window::handle_opened_urls(app_handle, &urls) {
+                eprintln!("JetGit: cannot open {urls:?}: {error}");
+            }
+        }
+        _ => {}
     });
 }
