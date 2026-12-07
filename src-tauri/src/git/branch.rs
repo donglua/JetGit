@@ -186,13 +186,13 @@ pub async fn list_branches(repo: &Path) -> AppResult<Vec<BranchInfo>> {
         });
     }
 
-    branches.sort_by(|left, right| {
-        right
-            .is_current
-            .cmp(&left.is_current)
-            .then_with(|| left.is_remote.cmp(&right.is_remote))
-            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-            .then_with(|| left.name.cmp(&right.name))
+    branches.sort_by_cached_key(|branch| {
+        (
+            !branch.is_current,
+            branch.is_remote,
+            branch.name.to_lowercase(),
+            branch.name.clone(),
+        )
     });
     Ok(branches)
 }
@@ -400,10 +400,25 @@ pub async fn list_remotes(repo: &Path) -> AppResult<Vec<String>> {
 }
 
 pub async fn get_push_preview(repo: &Path, remote: Option<&str>) -> AppResult<PushPreview> {
-    let repo_status = status::get_status(repo).await?;
-    let branch = repo_status
+    let status_out = GitRunner::run(
+        repo,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--untracked-files=no",
+        ],
+        GitRunOptions {
+            read_only: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let parsed = status::parse_porcelain_v2_z(&status_out.stdout);
+    let branch = parsed
         .branch
-        .filter(|_| !repo_status.is_detached && !repo_status.is_unborn_head)
+        .filter(|_| !parsed.is_detached && !parsed.is_unborn_head)
         .ok_or_else(|| invalid_argument("Cannot preview push on detached or unborn HEAD"))?;
 
     let remote = match remote.map(str::trim).filter(|s| !s.is_empty()) {
@@ -411,14 +426,17 @@ pub async fn get_push_preview(repo: &Path, remote: Option<&str>) -> AppResult<Pu
             validate_revision(value, "Remote name")?;
             value.to_string()
         }
-        None => repo_status
+        None => match parsed
             .upstream
             .as_deref()
             .and_then(|up| up.split_once('/').map(|(r, _)| r.to_string()))
-            .unwrap_or(default_remote(repo).await),
+        {
+            Some(r) => r,
+            None => default_remote(repo).await,
+        },
     };
 
-    let (has_upstream, remote_branch, compare_base) = match repo_status.upstream.as_deref() {
+    let (has_upstream, remote_branch, compare_base) = match parsed.upstream.as_deref() {
         Some(up) if up.starts_with(&format!("{remote}/")) => {
             let rest = up.trim_start_matches(&format!("{remote}/"));
             (true, rest.to_string(), Some(up.to_string()))
@@ -434,15 +452,18 @@ pub async fn get_push_preview(repo: &Path, remote: Option<&str>) -> AppResult<Pu
     };
 
     let (ahead, behind, commits) = if let Some(base) = compare_base {
-        let counts = GitRunner::run(
-            repo,
-            &["rev-list", "--count", "--left-right", &format!("{base}...HEAD"), "--"],
-            GitRunOptions {
-                read_only: true,
-                ..Default::default()
-            },
-        )
-        .await?;
+        let count_range = format!("{base}...HEAD");
+        let log_range = format!("{base}..HEAD");
+        let read_only = GitRunOptions {
+            read_only: true,
+            ..Default::default()
+        };
+        let count_args = ["rev-list", "--count", "--left-right", &count_range, "--"];
+        let log_args = ["log", "-n", "100", LOG_FORMAT, &log_range, "--"];
+        let (counts, log_out) = tokio::try_join!(
+            GitRunner::run(repo, &count_args, read_only.clone()),
+            GitRunner::run(repo, &log_args, read_only),
+        )?;
         let count_str = counts.stdout_lossy();
         let mut parts = count_str.split_whitespace();
         let behind = parts
@@ -454,15 +475,6 @@ pub async fn get_push_preview(repo: &Path, remote: Option<&str>) -> AppResult<Pu
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(0);
 
-        let log_out = GitRunner::run(
-            repo,
-            &["log", "-n", "100", LOG_FORMAT, &format!("{base}..HEAD"), "--"],
-            GitRunOptions {
-                read_only: true,
-                ..Default::default()
-            },
-        )
-        .await?;
         let commits = log::parse_log_page(&log_out.stdout)?;
         (ahead, behind, commits)
     } else {

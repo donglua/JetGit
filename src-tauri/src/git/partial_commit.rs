@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -9,6 +9,9 @@ use crate::error::{AppError, AppResult};
 use crate::fs::file::{read_repo_file, resolve_safe_path};
 use crate::git::runner::{GitRunOptions, GitRunner};
 use crate::git::status::{get_status, RepoState};
+
+const ZERO_OID: &str = "0000000000000000000000000000000000000000";
+const LS_FILES_BATCH_SIZE: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,40 +111,114 @@ async fn base_text(repo: &Path, path: &str, unborn: bool) -> AppResult<String> {
     String::from_utf8(output.stdout).map_err(|_| AppError::InvalidUtf8(path.into()))
 }
 
-async fn stage_file(
-    repo: &Path,
-    index: &Path,
-    path: &str,
-    mode: &str,
-    bytes: Vec<u8>,
-) -> AppResult<()> {
+fn ensure_existing_parent_sync(canonical_repo: &Path, target: &Path) -> AppResult<()> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| AppError::InvalidRequest("Invalid target path".into()))?;
+    let mut ancestor = parent;
+    loop {
+        match std::fs::canonicalize(ancestor) {
+            Ok(canonical) => {
+                if !canonical.starts_with(canonical_repo) {
+                    return Err(AppError::InvalidRequest(
+                        "Target escapes repository through a symlink".into(),
+                    ));
+                }
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ancestor = ancestor.parent().ok_or_else(|| {
+                    AppError::InvalidRequest("Target has no existing parent".into())
+                })?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn can_batch_stdin_paths(rel_path: &str) -> bool {
+    !rel_path
+        .chars()
+        .any(|c| matches!(c, '\n' | '\r' | '"' | '\\'))
+}
+
+enum FullInspection {
+    Deleted,
+    BatchPath { mode: &'static str },
+    FallbackStdin { mode: &'static str, bytes: Vec<u8> },
+}
+
+enum PreparedSelection {
+    Delete,
+    BatchPath { index: usize, mode: &'static str },
+    Staged { mode: &'static str, oid: String },
+}
+
+async fn hash_stdin_bytes(repo: &Path, bytes: Vec<u8>) -> AppResult<String> {
     let oid_output = GitRunner::run(
         repo,
         &["hash-object", "-w", "--stdin"],
         options(None, Some(bytes), false),
     )
     .await?;
-    let oid = String::from_utf8_lossy(&oid_output.stdout)
+    Ok(String::from_utf8_lossy(&oid_output.stdout)
         .trim()
-        .to_string();
-    stage_oid(repo, Some(index), path, mode, &oid).await
+        .to_string())
 }
 
-async fn stage_oid(
-    repo: &Path,
-    index: Option<&Path>,
-    path: &str,
-    mode: &str,
-    oid: &str,
-) -> AppResult<()> {
-    let entry = format!("{mode} {oid}\t{path}\0").into_bytes();
+async fn hash_stdin_paths(repo: &Path, paths: &[&str]) -> AppResult<Vec<String>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let total_bytes: usize = paths.iter().map(|p| p.len() + 1).sum();
+    let mut stdin = Vec::with_capacity(total_bytes);
+    for path in paths {
+        stdin.extend_from_slice(path.as_bytes());
+        stdin.push(b'\n');
+    }
+    let output = GitRunner::run(
+        repo,
+        &["hash-object", "-w", "--stdin-paths"],
+        options(None, Some(stdin), false),
+    )
+    .await?;
+    let stdout = String::from_utf8(output.stdout)
+        .map_err(|_| AppError::InvalidRequest("Invalid UTF-8 OID from Git".into()))?;
+    let oids: Vec<String> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    if oids.len() != paths.len() {
+        return Err(AppError::InvalidRequest(format!(
+            "git hash-object --stdin-paths returned {} OIDs for {} paths",
+            oids.len(),
+            paths.len()
+        )));
+    }
+    Ok(oids)
+}
+
+async fn apply_index_info(repo: &Path, index: Option<&Path>, buf: Vec<u8>) -> AppResult<()> {
+    if buf.is_empty() {
+        return Ok(());
+    }
     GitRunner::run(
         repo,
         &["update-index", "-z", "--index-info"],
-        options(index, Some(entry), false),
+        options(index, Some(buf), false),
     )
     .await?;
     Ok(())
+}
+
+fn push_index_delete(buf: &mut Vec<u8>, path: &str) {
+    buf.extend_from_slice(format!("0 {ZERO_OID}\t{path}\0").as_bytes());
+}
+
+fn push_index_entry(buf: &mut Vec<u8>, mode: &str, oid: &str, path: &str) {
+    buf.extend_from_slice(format!("{mode} {oid}\t{path}\0").as_bytes());
 }
 
 async fn commit_result(repo: &Path) -> AppResult<CommitResult> {
@@ -164,33 +241,77 @@ async fn sync_selected_paths_to_real_index(
     committed_index: &Path,
     selections: &[FileCommitSelection],
 ) -> AppResult<()> {
+    let mut seen = HashSet::new();
+    let mut query_paths = Vec::new();
     for selection in selections {
-        if let Some(old) = selection.old_path.as_deref().filter(|old| *old != selection.path) {
-            run(repo, &["update-index", "--force-remove", "--", old], None).await?;
+        if let Some(old) = selection
+            .old_path
+            .as_deref()
+            .filter(|old| *old != selection.path)
+        {
+            if seen.insert(old) {
+                query_paths.push(format!(":(literal){old}"));
+            }
         }
-        let literal_path = format!(":(literal){}", selection.path);
-        let entries = run(
-            repo,
-            &["ls-files", "--stage", "-z", "--", &literal_path],
-            Some(committed_index),
-        )
-        .await?;
-        let entry = entries.split(|byte| *byte == 0).find(|record| !record.is_empty());
-        if let Some(entry) = entry {
-            let metadata = entry
-                .split(|byte| *byte == b'\t')
-                .next()
-                .ok_or_else(|| AppError::InvalidRequest("Malformed committed index entry".into()))?;
-            let fields = String::from_utf8_lossy(metadata);
-            let mut fields = fields.split_whitespace();
-            let mode = fields.next().ok_or_else(|| AppError::InvalidRequest("Missing committed mode".into()))?;
-            let oid = fields.next().ok_or_else(|| AppError::InvalidRequest("Missing committed object".into()))?;
-            stage_oid(repo, None, &selection.path, mode, oid).await?;
-        } else {
-            run(repo, &["update-index", "--force-remove", "--", &selection.path], None).await?;
+        if seen.insert(selection.path.as_str()) {
+            query_paths.push(format!(":(literal){}", selection.path));
         }
     }
-    Ok(())
+    if query_paths.is_empty() {
+        return Ok(());
+    }
+
+    let mut committed_entries: HashMap<String, (String, String)> = HashMap::new();
+    for chunk in query_paths.chunks(LS_FILES_BATCH_SIZE) {
+        let mut args = Vec::with_capacity(4 + chunk.len());
+        args.extend_from_slice(&["ls-files", "--stage", "-z", "--"]);
+        for pathspec in chunk {
+            args.push(pathspec.as_str());
+        }
+        let entries = run(repo, &args, Some(committed_index)).await?;
+        for record in entries.split(|byte| *byte == 0).filter(|r| !r.is_empty()) {
+            let tab = record
+                .iter()
+                .position(|byte| *byte == b'\t')
+                .ok_or_else(|| {
+                    AppError::InvalidRequest("Malformed committed index entry".into())
+                })?;
+            let metadata = String::from_utf8_lossy(&record[..tab]);
+            let mut fields = metadata.split_whitespace();
+            let mode = fields
+                .next()
+                .ok_or_else(|| AppError::InvalidRequest("Missing committed mode".into()))?;
+            let oid = fields
+                .next()
+                .ok_or_else(|| AppError::InvalidRequest("Missing committed object".into()))?;
+            let path = String::from_utf8(record[tab + 1..].to_vec()).map_err(|_| {
+                AppError::InvalidRequest("Invalid UTF-8 path in committed index".into())
+            })?;
+            committed_entries.insert(path, (mode.to_string(), oid.to_string()));
+        }
+    }
+
+    let mut buf = Vec::new();
+    for selection in selections {
+        if let Some(old) = selection
+            .old_path
+            .as_deref()
+            .filter(|old| *old != selection.path)
+        {
+            if let Some((mode, oid)) = committed_entries.get(old) {
+                push_index_entry(&mut buf, mode, oid, old);
+            } else {
+                push_index_delete(&mut buf, old);
+            }
+        }
+        if let Some((mode, oid)) = committed_entries.get(&selection.path) {
+            push_index_entry(&mut buf, mode, oid, &selection.path);
+        } else {
+            push_index_delete(&mut buf, &selection.path);
+        }
+    }
+
+    apply_index_info(repo, None, buf).await
 }
 
 pub async fn execute_commit(repo: &Path, req: CommitRequest) -> AppResult<CommitResult> {
@@ -232,6 +353,17 @@ pub async fn execute_commit(repo: &Path, req: CommitRequest) -> AppResult<Commit
         return Err(AppError::NothingToCommit);
     }
 
+    for selection in &req.selections {
+        if let Some(old) = selection
+            .old_path
+            .as_deref()
+            .filter(|old| *old != selection.path)
+        {
+            resolve_safe_path(repo, old)?;
+        }
+        resolve_safe_path(repo, &selection.path)?;
+    }
+
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -242,73 +374,190 @@ pub async fn execute_commit(repo: &Path, req: CommitRequest) -> AppResult<Commit
         run(repo, &["read-tree", "HEAD"], Some(&index)).await?;
     }
 
-    for selection in &req.selections {
-        if let Some(old) = selection
-            .old_path
-            .as_deref()
-            .filter(|old| *old != selection.path)
-        {
-            resolve_safe_path(repo, old)?;
-            run(
-                repo,
-                &["update-index", "--force-remove", "--", old],
-                Some(&index),
-            )
-            .await?;
-        }
-        let base_path = selection.old_path.as_deref().unwrap_or(&selection.path);
-        let file = match read_repo_file(repo, &selection.path).await? {
-            Some(file) => file,
-            None => {
-                if let FileSelectionMode::Partial {
-                    selected_line_indices,
-                } = &selection.mode
-                {
-                    let base = base_text(repo, base_path, status.is_unborn_head).await?;
-                    let synthesized = synthesize_partial_content(
-                        &base,
-                        "",
-                        &selected_line_indices.iter().copied().collect(),
-                    );
-                    if !synthesized.is_empty() {
-                        stage_file(repo, &index, &selection.path, "100644", synthesized.into_bytes())
-                            .await?;
+    let full_paths: Vec<(usize, String)> = req
+        .selections
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, selection)| match selection.mode {
+            FileSelectionMode::Full => Some((idx, selection.path.clone())),
+            FileSelectionMode::Partial { .. } => None,
+        })
+        .collect();
+
+    let repo_owned = repo.to_path_buf();
+    let full_inspections = if full_paths.is_empty() {
+        Vec::new()
+    } else {
+        tokio::task::spawn_blocking(move || -> AppResult<Vec<(usize, FullInspection)>> {
+            let canonical_repo = std::fs::canonicalize(&repo_owned)?;
+            let mut results = Vec::with_capacity(full_paths.len());
+            for (idx, rel_path) in full_paths {
+                let target = resolve_safe_path(&repo_owned, &rel_path)?;
+                ensure_existing_parent_sync(&canonical_repo, &target)?;
+                let metadata = match std::fs::symlink_metadata(&target) {
+                    Ok(metadata) => metadata,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        results.push((idx, FullInspection::Deleted));
                         continue;
                     }
+                    Err(error) => return Err(error.into()),
+                };
+                if metadata.file_type().is_symlink() {
+                    let link_target = std::fs::read_link(&target)?;
+                    #[cfg(unix)]
+                    let bytes = {
+                        use std::os::unix::ffi::OsStrExt;
+                        link_target.as_os_str().as_bytes().to_vec()
+                    };
+                    #[cfg(not(unix))]
+                    let bytes = link_target.to_string_lossy().into_owned().into_bytes();
+                    results.push((
+                        idx,
+                        FullInspection::FallbackStdin {
+                            mode: "120000",
+                            bytes,
+                        },
+                    ));
+                    continue;
                 }
-                run(
-                    repo,
-                    &["update-index", "--force-remove", "--", &selection.path],
-                    Some(&index),
-                )
-                .await?;
-                continue;
+
+                let canonical = std::fs::canonicalize(&target)?;
+                if !canonical.starts_with(&canonical_repo) {
+                    return Err(AppError::InvalidRequest(
+                        "Target escapes repository through a symlink".into(),
+                    ));
+                }
+                let canonical_meta = std::fs::metadata(&canonical)?;
+                #[cfg(unix)]
+                let mode = {
+                    use std::os::unix::fs::PermissionsExt;
+                    if canonical_meta.permissions().mode() & 0o111 != 0 {
+                        "100755"
+                    } else {
+                        "100644"
+                    }
+                };
+                #[cfg(not(unix))]
+                let mode = "100644";
+
+                if can_batch_stdin_paths(&rel_path) && canonical_meta.is_file() {
+                    results.push((idx, FullInspection::BatchPath { mode }));
+                } else {
+                    let bytes = std::fs::read(&canonical)?;
+                    results.push((idx, FullInspection::FallbackStdin { mode, bytes }));
+                }
             }
+            Ok(results)
+        })
+        .await
+        .map_err(|e| AppError::InvalidRequest(format!("File inspection task failed: {e}")))??
+    };
+
+    let mut prepared: Vec<Option<PreparedSelection>> =
+        (0..req.selections.len()).map(|_| None).collect();
+    let mut batch_paths: Vec<&str> = Vec::new();
+
+    for (idx, inspection) in full_inspections {
+        match inspection {
+            FullInspection::Deleted => {
+                prepared[idx] = Some(PreparedSelection::Delete);
+            }
+            FullInspection::BatchPath { mode } => {
+                let batch_index = batch_paths.len();
+                batch_paths.push(req.selections[idx].path.as_str());
+                prepared[idx] = Some(PreparedSelection::BatchPath {
+                    index: batch_index,
+                    mode,
+                });
+            }
+            FullInspection::FallbackStdin { mode, bytes } => {
+                let oid = hash_stdin_bytes(repo, bytes).await?;
+                prepared[idx] = Some(PreparedSelection::Staged { mode, oid });
+            }
+        }
+    }
+
+    let batch_oids = hash_stdin_paths(repo, &batch_paths).await?;
+
+    for (idx, selection) in req.selections.iter().enumerate() {
+        let FileSelectionMode::Partial {
+            selected_line_indices,
+        } = &selection.mode
+        else {
+            continue;
         };
-        let bytes = match &selection.mode {
-            FileSelectionMode::Full => file.bytes,
-            FileSelectionMode::Partial {
-                selected_line_indices,
-            } => {
+        let base_path = selection.old_path.as_deref().unwrap_or(&selection.path);
+        let (base, file) = tokio::try_join!(
+            base_text(repo, base_path, status.is_unborn_head),
+            read_repo_file(repo, &selection.path),
+        )?;
+        let selected_set: HashSet<usize> = selected_line_indices.iter().copied().collect();
+        match file {
+            None => {
+                let synthesized = tokio::task::spawn_blocking(move || {
+                    synthesize_partial_content(&base, "", &selected_set)
+                })
+                .await
+                .map_err(|e| {
+                    AppError::InvalidRequest(format!("Partial content synthesis failed: {e}"))
+                })?;
+                if !synthesized.is_empty() {
+                    let oid = hash_stdin_bytes(repo, synthesized.into_bytes()).await?;
+                    prepared[idx] = Some(PreparedSelection::Staged {
+                        mode: "100644",
+                        oid,
+                    });
+                } else {
+                    prepared[idx] = Some(PreparedSelection::Delete);
+                }
+            }
+            Some(file) => {
                 if file.mode == "120000" {
                     return Err(AppError::InvalidRequest(format!(
                         "Cannot partially select a symbolic link: {}",
                         selection.path
                     )));
                 }
-                let base = base_text(repo, base_path, status.is_unborn_head).await?;
                 let working = String::from_utf8(file.bytes)
                     .map_err(|_| AppError::InvalidUtf8(selection.path.clone()))?;
-                synthesize_partial_content(
-                    &base,
-                    &working,
-                    &selected_line_indices.iter().copied().collect(),
-                )
-                .into_bytes()
+                let synthesized = tokio::task::spawn_blocking(move || {
+                    synthesize_partial_content(&base, &working, &selected_set)
+                })
+                .await
+                .map_err(|e| {
+                    AppError::InvalidRequest(format!("Partial content synthesis failed: {e}"))
+                })?;
+                let oid = hash_stdin_bytes(repo, synthesized.into_bytes()).await?;
+                prepared[idx] = Some(PreparedSelection::Staged {
+                    mode: file.mode,
+                    oid,
+                });
             }
-        };
-        stage_file(repo, &index, &selection.path, file.mode, bytes).await?;
+        }
     }
+
+    let mut index_info_buf = Vec::new();
+    for (idx, selection) in req.selections.iter().enumerate() {
+        if let Some(old) = selection
+            .old_path
+            .as_deref()
+            .filter(|old| *old != selection.path)
+        {
+            push_index_delete(&mut index_info_buf, old);
+        }
+        match prepared[idx].as_ref() {
+            Some(PreparedSelection::Delete) | None => {
+                push_index_delete(&mut index_info_buf, &selection.path);
+            }
+            Some(PreparedSelection::BatchPath { index, mode }) => {
+                push_index_entry(&mut index_info_buf, mode, &batch_oids[*index], &selection.path);
+            }
+            Some(PreparedSelection::Staged { mode, oid }) => {
+                push_index_entry(&mut index_info_buf, mode, oid, &selection.path);
+            }
+        }
+    }
+    apply_index_info(repo, Some(&index), index_info_buf).await?;
 
     if status.is_unborn_head {
         let staged = run(repo, &["ls-files", "-z"], Some(&index)).await?;
@@ -316,12 +565,25 @@ pub async fn execute_commit(repo: &Path, req: CommitRequest) -> AppResult<Commit
             return Err(AppError::NothingToCommit);
         }
     } else if !req.amend {
-        let tree = String::from_utf8(run(repo, &["write-tree"], Some(&index)).await?)
+        let (tree_out, head_tree_out) = tokio::try_join!(
+            run(repo, &["write-tree"], Some(&index)),
+            GitRunner::run(
+                repo,
+                &["rev-parse", "HEAD^{tree}"],
+                GitRunOptions {
+                    read_only: true,
+                    ..Default::default()
+                },
+            ),
+        )?;
+        let tree = String::from_utf8(tree_out)
             .map_err(|_| AppError::InvalidRequest("Invalid UTF-8 tree hash from Git".into()))?
             .trim()
             .to_string();
-        let head_tree = String::from_utf8(run(repo, &["rev-parse", "HEAD^{tree}"], None).await?)
-            .map_err(|_| AppError::InvalidRequest("Invalid UTF-8 HEAD tree hash from Git".into()))?
+        let head_tree = String::from_utf8(head_tree_out.stdout)
+            .map_err(|_| {
+                AppError::InvalidRequest("Invalid UTF-8 HEAD tree hash from Git".into())
+            })?
             .trim()
             .to_string();
         if tree == head_tree {
@@ -687,5 +949,190 @@ mod tests {
         );
         let tree = text(git(temp.path(), &["ls-tree", "HEAD"]).await);
         assert!(!tree.contains("old,name.txt"));
+    }
+
+    #[tokio::test]
+    async fn batched_partial_commit_handles_many_files_renames_deletes_and_partial_lines() {
+        let temp = init().await;
+        let repo = temp.path();
+
+        for i in 0..15 {
+            let name = if i == 0 {
+                "mod_00, 中文.txt".to_string()
+            } else {
+                format!("mod_{i:02}.txt")
+            };
+            tokio::fs::write(repo.join(name), format!("base {i}\n"))
+                .await
+                .unwrap();
+        }
+        tokio::fs::write(repo.join("old_rename.txt"), "rename body\n")
+            .await
+            .unwrap();
+        tokio::fs::write(repo.join("to_delete.txt"), "gone soon\n")
+            .await
+            .unwrap();
+        let partial_base =
+            "zero\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\n";
+        tokio::fs::write(repo.join("partial.txt"), partial_base)
+            .await
+            .unwrap();
+        tokio::fs::write(repo.join("pre_staged.txt"), "pre0\n")
+            .await
+            .unwrap();
+
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "--quiet", "-m", "base"]).await;
+
+        let mut selections = Vec::new();
+        for i in 0..15 {
+            let name = if i == 0 {
+                "mod_00, 中文.txt".to_string()
+            } else {
+                format!("mod_{i:02}.txt")
+            };
+            tokio::fs::write(repo.join(&name), format!("modified {i}\n"))
+                .await
+                .unwrap();
+            selections.push(FileCommitSelection {
+                path: name,
+                old_path: None,
+                mode: FileSelectionMode::Full,
+            });
+        }
+        for i in 0..15 {
+            let name = if i == 0 {
+                "new_00, 新增文件.txt".to_string()
+            } else {
+                format!("new_{i:02}.txt")
+            };
+            tokio::fs::write(repo.join(&name), format!("created {i}\n"))
+                .await
+                .unwrap();
+            selections.push(FileCommitSelection {
+                path: name,
+                old_path: None,
+                mode: FileSelectionMode::Full,
+            });
+        }
+
+        tokio::fs::write(repo.join("run_30.sh"), "#!/bin/sh\necho 30\n")
+            .await
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                repo.join("run_30.sh"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        selections.push(FileCommitSelection {
+            path: "run_30.sh".into(),
+            old_path: None,
+            mode: FileSelectionMode::Full,
+        });
+
+        git(repo, &["mv", "old_rename.txt", "new rename,中文.txt"]).await;
+        tokio::fs::write(repo.join("new rename,中文.txt"), "renamed body\n")
+            .await
+            .unwrap();
+        selections.push(FileCommitSelection {
+            path: "new rename,中文.txt".into(),
+            old_path: Some("old_rename.txt".into()),
+            mode: FileSelectionMode::Full,
+        });
+
+        tokio::fs::remove_file(repo.join("to_delete.txt"))
+            .await
+            .unwrap();
+        selections.push(FileCommitSelection {
+            path: "to_delete.txt".into(),
+            old_path: None,
+            mode: FileSelectionMode::Full,
+        });
+
+        let partial_work = partial_base
+            .replace("zero\n", "ZERO\n")
+            .replace("eleven\n", "ELEVEN\n");
+        tokio::fs::write(repo.join("partial.txt"), &partial_work)
+            .await
+            .unwrap();
+        let first_hunk_indices: Vec<usize> = compute_hunks(partial_base, &partial_work)[0]
+            .lines
+            .iter()
+            .filter(|line| line.tag != crate::git::diff::DiffLineTag::Equal)
+            .map(|line| line.line_index)
+            .collect();
+        selections.push(FileCommitSelection {
+            path: "partial.txt".into(),
+            old_path: None,
+            mode: FileSelectionMode::Partial {
+                selected_line_indices: first_hunk_indices,
+            },
+        });
+
+        // Unselected pre-staged file must survive in the real index.
+        tokio::fs::write(repo.join("pre_staged.txt"), "pre1\n")
+            .await
+            .unwrap();
+        git(repo, &["add", "pre_staged.txt"]).await;
+
+        execute_commit(
+            repo,
+            CommitRequest {
+                message: "batched commit".into(),
+                amend: false,
+                selections,
+            },
+        )
+        .await
+        .unwrap();
+
+        for i in 0..15 {
+            let mod_name = if i == 0 {
+                "mod_00, 中文.txt".to_string()
+            } else {
+                format!("mod_{i:02}.txt")
+            };
+            let new_name = if i == 0 {
+                "new_00, 新增文件.txt".to_string()
+            } else {
+                format!("new_{i:02}.txt")
+            };
+            assert_eq!(
+                text(git(repo, &["show", &format!("HEAD:{mod_name}")]).await),
+                format!("modified {i}\n")
+            );
+            assert_eq!(
+                text(git(repo, &["show", &format!("HEAD:{new_name}")]).await),
+                format!("created {i}\n")
+            );
+        }
+
+        let tree = text(git(repo, &["ls-tree", "-z", "HEAD"]).await);
+        assert!(tree.contains("100755"));
+        assert!(!tree.contains("old_rename.txt"));
+        assert!(!tree.contains("to_delete.txt"));
+        assert_eq!(
+            text(git(repo, &["show", "HEAD:new rename,中文.txt"]).await),
+            "renamed body\n"
+        );
+        assert_eq!(
+            text(git(repo, &["show", "HEAD:partial.txt"]).await),
+            partial_base.replace("zero\n", "ZERO\n")
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(repo.join("partial.txt"))
+                .await
+                .unwrap(),
+            partial_work
+        );
+
+        let cached = text(git(repo, &["diff", "--cached", "--name-only"]).await);
+        assert_eq!(cached.lines().collect::<Vec<_>>(), vec!["pre_staged.txt"]);
+        let unstaged = text(git(repo, &["diff", "--name-only"]).await);
+        assert_eq!(unstaged.lines().collect::<Vec<_>>(), vec!["partial.txt"]);
     }
 }

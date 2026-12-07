@@ -75,46 +75,26 @@ pub struct FileDiff {
 /// which are outside every displayed hunk. Partial commits rely on this invariant.
 pub fn compute_hunks(base: &str, modified: &str) -> Vec<DiffHunk> {
     let diff = TextDiff::from_lines(base, modified);
-    let changes: Vec<DiffLine> = diff
-        .iter_all_changes()
-        .enumerate()
-        .map(|(line_index, change)| DiffLine {
-            line_index,
-            tag: match change.tag() {
-                ChangeTag::Equal => DiffLineTag::Equal,
-                ChangeTag::Delete => DiffLineTag::Delete,
-                ChangeTag::Insert => DiffLineTag::Insert,
-            },
-            old_line: change.old_index().map(|index| index + 1),
-            new_line: change.new_index().map(|index| index + 1),
-            text: change.value().to_string(),
-        })
-        .collect();
+    compute_hunks_from_diff(&diff)
+}
 
-    // Map source line numbers back to their global iter_all_changes indices.
-    // This avoids trying to infer indices from hunk-local line numbers.
-    let mut equal_by_old = vec![None; base.lines().count() + 1];
-    let mut delete_by_old = vec![None; base.lines().count() + 1];
-    let mut insert_by_new = vec![None; modified.lines().count() + 1];
-    for change in &changes {
-        match change.tag {
-            DiffLineTag::Equal => {
-                if let Some(old) = change.old_line {
-                    equal_by_old[old - 1] = Some(change.line_index);
-                }
-            }
-            DiffLineTag::Delete => {
-                if let Some(old) = change.old_line {
-                    delete_by_old[old - 1] = Some(change.line_index);
-                }
-            }
-            DiffLineTag::Insert => {
-                if let Some(new) = change.new_line {
-                    insert_by_new[new - 1] = Some(change.line_index);
-                }
-            }
-        }
+fn compute_hunks_from_diff(diff: &TextDiff<'_, '_, '_, str>) -> Vec<DiffHunk> {
+    let ops = diff.ops();
+    let mut op_global_starts = Vec::with_capacity(ops.len());
+    let mut global_idx = 0usize;
+    for op in ops {
+        op_global_starts.push(global_idx);
+        let (tag, old_range, new_range) = op.as_tag_tuple();
+        global_idx += match tag {
+            DiffTag::Equal | DiffTag::Delete => old_range.len(),
+            DiffTag::Insert => new_range.len(),
+            DiffTag::Replace => old_range.len() + new_range.len(),
+        };
     }
+
+    let old_slices = diff.old_slices();
+    let new_slices = diff.new_slices();
+    let mut op_idx = 0usize;
 
     diff.grouped_ops(3)
         .into_iter()
@@ -133,20 +113,83 @@ pub fn compute_hunks(base: &str, modified: &str) -> Vec<DiffHunk> {
                 old_count += old_range.len();
                 new_count += new_range.len();
 
+                if old_range.is_empty() && new_range.is_empty() {
+                    continue;
+                }
+
+                while op_idx < ops.len() {
+                    let (t, o, n) = ops[op_idx].as_tag_tuple();
+                    if t == tag
+                        && o.start <= old_range.start
+                        && old_range.end <= o.end
+                        && n.start <= new_range.start
+                        && new_range.end <= n.end
+                    {
+                        break;
+                    }
+                    op_idx += 1;
+                }
+
+                let (_, op_old, op_new) = ops[op_idx].as_tag_tuple();
+                let op_global_start = op_global_starts[op_idx];
+
                 match tag {
                     DiffTag::Equal => {
-                        push_lines(&changes, &equal_by_old, old_range, &mut lines);
+                        for offset in 0..old_range.len() {
+                            let old_idx = old_range.start + offset;
+                            let new_idx = new_range.start + offset;
+                            lines.push(DiffLine {
+                                line_index: op_global_start + (old_idx - op_old.start),
+                                tag: DiffLineTag::Equal,
+                                old_line: Some(old_idx + 1),
+                                new_line: Some(new_idx + 1),
+                                text: old_slices[old_idx].to_string(),
+                            });
+                        }
                     }
                     DiffTag::Delete => {
-                        push_lines(&changes, &delete_by_old, old_range, &mut lines);
+                        for old_idx in old_range {
+                            lines.push(DiffLine {
+                                line_index: op_global_start + (old_idx - op_old.start),
+                                tag: DiffLineTag::Delete,
+                                old_line: Some(old_idx + 1),
+                                new_line: None,
+                                text: old_slices[old_idx].to_string(),
+                            });
+                        }
                     }
                     DiffTag::Insert => {
-                        push_lines(&changes, &insert_by_new, new_range, &mut lines);
+                        for new_idx in new_range {
+                            lines.push(DiffLine {
+                                line_index: op_global_start + (new_idx - op_new.start),
+                                tag: DiffLineTag::Insert,
+                                old_line: None,
+                                new_line: Some(new_idx + 1),
+                                text: new_slices[new_idx].to_string(),
+                            });
+                        }
                     }
                     DiffTag::Replace => {
                         // similar emits all deletions before all insertions for Replace.
-                        push_lines(&changes, &delete_by_old, old_range.clone(), &mut lines);
-                        push_lines(&changes, &insert_by_new, new_range, &mut lines);
+                        for old_idx in old_range.clone() {
+                            lines.push(DiffLine {
+                                line_index: op_global_start + (old_idx - op_old.start),
+                                tag: DiffLineTag::Delete,
+                                old_line: Some(old_idx + 1),
+                                new_line: None,
+                                text: old_slices[old_idx].to_string(),
+                            });
+                        }
+                        let insert_base = op_global_start + op_old.len();
+                        for new_idx in new_range {
+                            lines.push(DiffLine {
+                                line_index: insert_base + (new_idx - op_new.start),
+                                tag: DiffLineTag::Insert,
+                                old_line: None,
+                                new_line: Some(new_idx + 1),
+                                text: new_slices[new_idx].to_string(),
+                            });
+                        }
                     }
                 }
             }
@@ -161,19 +204,6 @@ pub fn compute_hunks(base: &str, modified: &str) -> Vec<DiffHunk> {
             }
         })
         .collect()
-}
-
-fn push_lines(
-    changes: &[DiffLine],
-    indices: &[Option<usize>],
-    range: std::ops::Range<usize>,
-    out: &mut Vec<DiffLine>,
-) {
-    for line in range {
-        if let Some(Some(index)) = indices.get(line) {
-            out.push(changes[*index].clone());
-        }
-    }
 }
 
 fn read_only_options(allow_nonzero: bool) -> GitRunOptions {
@@ -226,13 +256,6 @@ async fn blob_size(repo: &Path, revision: &str, path: &str) -> AppResult<Option<
         .parse::<u64>()
         .map_err(|_| AppError::InvalidRequest("Invalid blob size from Git".into()))?;
     Ok(Some(size))
-}
-
-async fn read_head_blob(repo: &Path, path: &str) -> AppResult<Vec<u8>> {
-    if !head_exists(repo).await? {
-        return Ok(Vec::new());
-    }
-    Ok(read_blob(repo, "HEAD", path).await?.unwrap_or_default())
 }
 
 async fn first_parent(repo: &Path, commit_hash: &str) -> AppResult<Option<String>> {
@@ -304,6 +327,40 @@ fn make_file_diff(
     result
 }
 
+async fn build_file_diff(
+    path: &str,
+    old_path: Option<&str>,
+    base: Vec<u8>,
+    modified: Vec<u8>,
+    modified_mtime_ms: Option<u64>,
+    is_read_only: bool,
+) -> AppResult<FileDiff> {
+    if base.len() > MAX_TEXT_FILE_BYTES || modified.len() > MAX_TEXT_FILE_BYTES {
+        return Ok(too_large_diff(
+            path,
+            old_path,
+            base.len() as u64,
+            modified.len() as u64,
+            modified_mtime_ms,
+            is_read_only,
+        ));
+    }
+    let path_owned = path.to_string();
+    let old_path_owned = old_path.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        make_file_diff(
+            &path_owned,
+            old_path_owned.as_deref(),
+            base,
+            modified,
+            modified_mtime_ms,
+            is_read_only,
+        )
+    })
+    .await
+    .map_err(|e| AppError::InvalidRequest(format!("Diff computation task failed: {e}")))
+}
+
 fn too_large_diff(
     path: &str,
     old_path: Option<&str>,
@@ -328,41 +385,71 @@ fn too_large_diff(
     }
 }
 
+async fn read_working_diff_inputs(
+    repo: &Path,
+    path: &str,
+    old_path: Option<&str>,
+) -> AppResult<(u64, u64, Option<u64>, Option<(Vec<u8>, Vec<u8>)>)> {
+    let safe_path = resolve_safe_path(repo, path)?;
+    let base_path = old_path.unwrap_or(path);
+    let (has_head, metadata) = tokio::try_join!(head_exists(repo), async {
+        match tokio::fs::symlink_metadata(&safe_path).await {
+            Ok(metadata) => Ok(Some(metadata)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(AppError::Io(error)),
+        }
+    })?;
+    let base_size = if has_head {
+        blob_size(repo, "HEAD", base_path).await?.unwrap_or(0)
+    } else {
+        0
+    };
+    let modified_size = metadata.as_ref().map(|value| value.len()).unwrap_or(0);
+    let modified_mtime_ms = metadata
+        .as_ref()
+        .and_then(|value| value.modified().ok())
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as u64);
+    if base_size > MAX_TEXT_FILE_BYTES as u64 || modified_size > MAX_TEXT_FILE_BYTES as u64 {
+        return Ok((base_size, modified_size, modified_mtime_ms, None));
+    }
+
+    let (base, modified) = tokio::try_join!(
+        async {
+            if has_head {
+                Ok(read_blob(repo, "HEAD", base_path).await?.unwrap_or_default())
+            } else {
+                Ok(Vec::new())
+            }
+        },
+        read_repo_file(repo, path),
+    )?;
+    Ok((
+        base_size,
+        modified_size,
+        modified_mtime_ms,
+        Some((base, modified.map(|file| file.bytes).unwrap_or_default())),
+    ))
+}
+
 pub async fn get_working_diff(
     repo: &Path,
     path: &str,
     old_path: Option<&str>,
 ) -> AppResult<FileDiff> {
-    let safe_path = resolve_safe_path(repo, path)?;
-    let base_path = old_path.unwrap_or(path);
-    let base_size = if head_exists(repo).await? {
-        blob_size(repo, "HEAD", base_path).await?.unwrap_or(0)
-    } else {
-        0
+    let (base_size, modified_size, modified_mtime_ms, contents) =
+        read_working_diff_inputs(repo, path, old_path).await?;
+    let Some((base, modified)) = contents else {
+        return Ok(too_large_diff(
+            path,
+            old_path,
+            base_size,
+            modified_size,
+            modified_mtime_ms,
+            false,
+        ));
     };
-    let metadata = match tokio::fs::symlink_metadata(&safe_path).await {
-        Ok(metadata) => Some(metadata),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    let modified_size = metadata.as_ref().map(|value| value.len()).unwrap_or(0);
-    let modified_mtime_ms = metadata.as_ref().and_then(|value| value.modified().ok())
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis() as u64);
-    if base_size > MAX_TEXT_FILE_BYTES as u64 || modified_size > MAX_TEXT_FILE_BYTES as u64 {
-        return Ok(too_large_diff(path, old_path, base_size, modified_size, modified_mtime_ms, false));
-    }
-
-    let base = read_head_blob(repo, base_path).await?;
-    let modified = read_repo_file(repo, path).await?;
-    Ok(make_file_diff(
-        path,
-        old_path,
-        base,
-        modified.map(|file| file.bytes).unwrap_or_default(),
-        modified_mtime_ms,
-        false,
-    ))
+    build_file_diff(path, old_path, base, modified, modified_mtime_ms, false).await
 }
 
 pub async fn get_commit_diff(
@@ -374,35 +461,44 @@ pub async fn get_commit_diff(
     // Validate the revision first: an absent blob in a deleted file is normal,
     // but an absent/invalid commit must not silently become an empty diff.
     let object = format!("{commit_hash}^{{commit}}");
-    GitRunner::run(
-        repo,
-        &["rev-parse", "--verify", &object],
-        read_only_options(false),
-    )
-    .await?;
+    let verify_args = ["rev-parse", "--verify", &object];
+    let (_, parent) = tokio::try_join!(
+        GitRunner::run(repo, &verify_args, read_only_options(false)),
+        first_parent(repo, commit_hash),
+    )?;
 
-    let parent = first_parent(repo, commit_hash).await?;
     let base_path = old_path.unwrap_or(path);
-    let base_size = match parent.as_deref() {
-        Some(parent) => blob_size(repo, parent, base_path).await?.unwrap_or(0),
-        None => 0,
-    };
-    let modified_size = blob_size(repo, commit_hash, path).await?.unwrap_or(0);
+    let (base_size, modified_size) = tokio::try_join!(
+        async {
+            match parent.as_deref() {
+                Some(parent) => Ok::<u64, AppError>(blob_size(repo, parent, base_path).await?.unwrap_or(0)),
+                None => Ok(0),
+            }
+        },
+        async { Ok::<u64, AppError>(blob_size(repo, commit_hash, path).await?.unwrap_or(0)) },
+    )?;
     if base_size > MAX_TEXT_FILE_BYTES as u64 || modified_size > MAX_TEXT_FILE_BYTES as u64 {
-        return Ok(too_large_diff(path, old_path, base_size, modified_size, None, true));
+        return Ok(too_large_diff(
+            path,
+            old_path,
+            base_size,
+            modified_size,
+            None,
+            true,
+        ));
     }
 
-    let base = match parent {
-        Some(parent) => read_blob(repo, &parent, base_path)
-            .await?
-            .unwrap_or_default(),
-        None => Vec::new(),
-    };
-    let modified = read_blob(repo, commit_hash, path)
-        .await?
-        .unwrap_or_default();
+    let (base, modified) = tokio::try_join!(
+        async {
+            match parent.as_deref() {
+                Some(parent) => Ok::<Vec<u8>, AppError>(read_blob(repo, parent, base_path).await?.unwrap_or_default()),
+                None => Ok(Vec::new()),
+            }
+        },
+        async { Ok::<Vec<u8>, AppError>(read_blob(repo, commit_hash, path).await?.unwrap_or_default()) },
+    )?;
 
-    Ok(make_file_diff(path, old_path, base, modified, None, true))
+    build_file_diff(path, old_path, base, modified, None, true).await
 }
 
 pub async fn get_stash_diff(
@@ -422,8 +518,10 @@ pub async fn get_stash_diff(
 
     let base_ref = format!("{reference}^1");
     let base_path = old_path.unwrap_or(path);
-    let base_size = blob_size(repo, &base_ref, base_path).await?;
-    let tracked_size = blob_size(repo, reference, path).await?;
+    let (base_size, tracked_size) = tokio::try_join!(
+        blob_size(repo, &base_ref, base_path),
+        blob_size(repo, reference, path),
+    )?;
 
     // Files saved via `--include-untracked` live in the stash's 3rd parent (`^3`).
     let (resolved_base_ref, resolved_mod_ref, mod_size) =
@@ -447,15 +545,23 @@ pub async fn get_stash_diff(
         ));
     }
 
-    let base = match resolved_base_ref.as_deref() {
-        Some(parent) => read_blob(repo, parent, base_path).await?.unwrap_or_default(),
-        None => Vec::new(),
-    };
-    let modified = read_blob(repo, &resolved_mod_ref, path)
-        .await?
-        .unwrap_or_default();
+    let (base, modified) = tokio::try_join!(
+        async {
+            match resolved_base_ref.as_deref() {
+                Some(parent) => Ok::<Vec<u8>, AppError>(read_blob(repo, parent, base_path).await?.unwrap_or_default()),
+                None => Ok(Vec::new()),
+            }
+        },
+        async {
+            Ok::<Vec<u8>, AppError>(
+                read_blob(repo, &resolved_mod_ref, path)
+                    .await?
+                    .unwrap_or_default(),
+            )
+        },
+    )?;
 
-    Ok(make_file_diff(path, old_path, base, modified, None, true))
+    build_file_diff(path, old_path, base, modified, None, true).await
 }
 
 pub async fn get_range_diff(
@@ -474,31 +580,33 @@ pub async fn get_range_diff(
         {
             return Err(AppError::InvalidRequest(format!("Invalid {label} revision")));
         }
-        GitRunner::run(
-            repo,
-            &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
-            read_only_options(false),
-        )
-        .await?;
     }
+    let base_commit_obj = format!("{base_ref}^{{commit}}");
+    let target_commit_obj = format!("{target_ref}^{{commit}}");
+    let base_verify_args = ["rev-parse", "--verify", &base_commit_obj];
+    let target_verify_args = ["rev-parse", "--verify", &target_commit_obj];
+    tokio::try_join!(
+        GitRunner::run(repo, &base_verify_args, read_only_options(false)),
+        GitRunner::run(repo, &target_verify_args, read_only_options(false)),
+    )?;
 
     let base_path = old_path.unwrap_or(path);
-    let base_size = blob_size(repo, base_ref, base_path).await?.unwrap_or(0);
-    let mod_size = blob_size(repo, target_ref, path).await?.unwrap_or(0);
+    let (base_size, mod_size) = tokio::try_join!(
+        async { Ok::<u64, AppError>(blob_size(repo, base_ref, base_path).await?.unwrap_or(0)) },
+        async { Ok::<u64, AppError>(blob_size(repo, target_ref, path).await?.unwrap_or(0)) },
+    )?;
     if base_size > MAX_TEXT_FILE_BYTES as u64 || mod_size > MAX_TEXT_FILE_BYTES as u64 {
         return Ok(too_large_diff(
             path, old_path, base_size, mod_size, None, true,
         ));
     }
 
-    let base = read_blob(repo, base_ref, base_path)
-        .await?
-        .unwrap_or_default();
-    let modified = read_blob(repo, target_ref, path)
-        .await?
-        .unwrap_or_default();
+    let (base, modified) = tokio::try_join!(
+        async { Ok::<Vec<u8>, AppError>(read_blob(repo, base_ref, base_path).await?.unwrap_or_default()) },
+        async { Ok::<Vec<u8>, AppError>(read_blob(repo, target_ref, path).await?.unwrap_or_default()) },
+    )?;
 
-    Ok(make_file_diff(path, old_path, base, modified, None, true))
+    build_file_diff(path, old_path, base, modified, None, true).await
 }
 
 pub async fn rollback_file(repo: &Path, path: &str, is_untracked: bool) -> AppResult<()> {
@@ -539,41 +647,51 @@ pub async fn rollback_file(repo: &Path, path: &str, is_untracked: bool) -> AppRe
 }
 
 pub async fn rollback_hunk(repo: &Path, path: &str, hunk_id: usize) -> AppResult<String> {
-    let diff = get_working_diff(repo, path, None).await?;
-    match diff.kind {
-        FileDiffKind::Text => {}
-        FileDiffKind::InvalidUtf8 => return Err(AppError::InvalidUtf8(path.to_string())),
-        FileDiffKind::Binary | FileDiffKind::TooLarge => {
-            return Err(AppError::BinaryOrLargeFile(path.to_string()))
-        }
-        FileDiffKind::Image => {
-            return Err(AppError::InvalidRequest(format!(
-                "Cannot rollback a text hunk in image: {path}"
-            )))
-        }
+    let (_, _, _, contents) = read_working_diff_inputs(repo, path, None).await?;
+    let Some((base_bytes, working_bytes)) = contents else {
+        return Err(AppError::BinaryOrLargeFile(path.to_string()));
+    };
+    if base_bytes.len() > MAX_TEXT_FILE_BYTES || working_bytes.len() > MAX_TEXT_FILE_BYTES {
+        return Err(AppError::BinaryOrLargeFile(path.to_string()));
     }
-
-    let base = diff.base_content.as_deref().unwrap_or_default();
-    let working = diff.modified_content.as_deref().unwrap_or_default();
-    let hunk = diff
-        .hunks
-        .iter()
-        .find(|hunk| hunk.id == hunk_id)
-        .ok_or_else(|| AppError::InvalidRequest(format!("Unknown diff hunk: {hunk_id}")))?;
-    let rollback_indices: HashSet<usize> = hunk.lines.iter().map(|line| line.line_index).collect();
-
-    let text_diff = TextDiff::from_lines(base, working);
-    let mut updated = String::with_capacity(working.len());
-    for (index, change) in text_diff.iter_all_changes().enumerate() {
-        let selected = rollback_indices.contains(&index);
-        match change.tag() {
-            ChangeTag::Equal => updated.push_str(change.value()),
-            ChangeTag::Delete if selected => updated.push_str(change.value()),
-            ChangeTag::Delete => {}
-            ChangeTag::Insert if selected => {}
-            ChangeTag::Insert => updated.push_str(change.value()),
-        }
+    if is_image_extension(path) {
+        return Err(AppError::InvalidRequest(format!(
+            "Cannot rollback a text hunk in image: {path}"
+        )));
     }
+    if is_binary_bytes(&base_bytes) || is_binary_bytes(&working_bytes) {
+        return Err(AppError::BinaryOrLargeFile(path.to_string()));
+    }
+    let base = String::from_utf8(base_bytes)
+        .map_err(|_| AppError::InvalidUtf8(path.to_string()))?;
+    let working = String::from_utf8(working_bytes)
+        .map_err(|_| AppError::InvalidUtf8(path.to_string()))?;
+
+    let updated = tokio::task::spawn_blocking(move || -> AppResult<String> {
+        let text_diff = TextDiff::from_lines(&base, &working);
+        let hunks = compute_hunks_from_diff(&text_diff);
+        let hunk = hunks
+            .iter()
+            .find(|hunk| hunk.id == hunk_id)
+            .ok_or_else(|| AppError::InvalidRequest(format!("Unknown diff hunk: {hunk_id}")))?;
+        let rollback_indices: HashSet<usize> =
+            hunk.lines.iter().map(|line| line.line_index).collect();
+
+        let mut updated = String::with_capacity(working.len());
+        for (index, change) in text_diff.iter_all_changes().enumerate() {
+            let selected = rollback_indices.contains(&index);
+            match change.tag() {
+                ChangeTag::Equal => updated.push_str(change.value()),
+                ChangeTag::Delete if selected => updated.push_str(change.value()),
+                ChangeTag::Delete => {}
+                ChangeTag::Insert if selected => {}
+                ChangeTag::Insert => updated.push_str(change.value()),
+            }
+        }
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| AppError::InvalidRequest(format!("Hunk rollback task failed: {e}")))??;
 
     write_text_file(repo, path, &updated).await?;
     Ok(updated)
@@ -923,5 +1041,123 @@ mod tests {
         assert_eq!(diff.base_content.as_deref(), Some("base\n"));
         assert_eq!(diff.modified_content.as_deref(), Some("line1\n"));
         assert!(diff.is_read_only);
+    }
+
+    fn reference_compute_hunks(base: &str, modified: &str) -> Vec<DiffHunk> {
+        let diff = TextDiff::from_lines(base, modified);
+        let changes: Vec<DiffLine> = diff
+            .iter_all_changes()
+            .enumerate()
+            .map(|(line_index, change)| DiffLine {
+                line_index,
+                tag: match change.tag() {
+                    ChangeTag::Equal => DiffLineTag::Equal,
+                    ChangeTag::Delete => DiffLineTag::Delete,
+                    ChangeTag::Insert => DiffLineTag::Insert,
+                },
+                old_line: change.old_index().map(|index| index + 1),
+                new_line: change.new_index().map(|index| index + 1),
+                text: change.value().to_string(),
+            })
+            .collect();
+
+        let mut equal_by_old = vec![None; base.lines().count() + 1];
+        let mut delete_by_old = vec![None; base.lines().count() + 1];
+        let mut insert_by_new = vec![None; modified.lines().count() + 1];
+        for change in &changes {
+            match change.tag {
+                DiffLineTag::Equal => {
+                    if let Some(old) = change.old_line {
+                        equal_by_old[old - 1] = Some(change.line_index);
+                    }
+                }
+                DiffLineTag::Delete => {
+                    if let Some(old) = change.old_line {
+                        delete_by_old[old - 1] = Some(change.line_index);
+                    }
+                }
+                DiffLineTag::Insert => {
+                    if let Some(new) = change.new_line {
+                        insert_by_new[new - 1] = Some(change.line_index);
+                    }
+                }
+            }
+        }
+
+        diff.grouped_ops(3)
+            .into_iter()
+            .enumerate()
+            .map(|(id, group)| {
+                let mut lines = Vec::new();
+                let mut old_start = None;
+                let mut old_count = 0;
+                let mut new_start = None;
+                let mut new_count = 0;
+
+                for op in &group {
+                    let (tag, old_range, new_range) = op.as_tag_tuple();
+                    old_start.get_or_insert(old_range.start + 1);
+                    new_start.get_or_insert(new_range.start + 1);
+                    old_count += old_range.len();
+                    new_count += new_range.len();
+
+                    let push_slice = |indices: &[Option<usize>],
+                                      range: std::ops::Range<usize>,
+                                      out: &mut Vec<DiffLine>| {
+                        for line in range {
+                            if let Some(Some(index)) = indices.get(line) {
+                                out.push(changes[*index].clone());
+                            }
+                        }
+                    };
+
+                    match tag {
+                        DiffTag::Equal => push_slice(&equal_by_old, old_range, &mut lines),
+                        DiffTag::Delete => push_slice(&delete_by_old, old_range, &mut lines),
+                        DiffTag::Insert => push_slice(&insert_by_new, new_range, &mut lines),
+                        DiffTag::Replace => {
+                            push_slice(&delete_by_old, old_range.clone(), &mut lines);
+                            push_slice(&insert_by_new, new_range, &mut lines);
+                        }
+                    }
+                }
+
+                DiffHunk {
+                    id,
+                    old_start: old_start.unwrap_or(1),
+                    old_count,
+                    new_start: new_start.unwrap_or(1),
+                    new_count,
+                    lines,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn compute_hunks_matches_reference_across_multi_hunk_replace_and_context() {
+        let middle: String = (0..200).map(|i| format!("eq_{i}\n")).collect();
+        let multi_base = format!(
+            "head0\nhead1\nold_a\nold_b\n{middle}mid_old\na1\na2\na3\na4\na5\na6\nsep_old\nb1\nb2\nb3\nb4\nb5\nb6\nb7\ntail_old\nend"
+        );
+        let multi_mod = format!(
+            "head0\nhead1\nnew_a1\nnew_a2\nnew_a3\n{middle}a1\na2\na3\na4\na5\na6\nsep_new\nb1\nb2\nb3\nb4\nb5\nb6\nb7\ntail_new_1\ntail_new_2\nend\nextra"
+        );
+
+        let cases = [
+            ("", ""),
+            ("", "added1\nadded2\n"),
+            ("del1\ndel2\n", ""),
+            ("same\nlines\n", "same\nlines\n"),
+            ("a\r\nb\r\nc", "a\r\nB\r\nC\r\nc"),
+            (&multi_base, &multi_mod),
+        ];
+
+        for (base, modified) in cases {
+            assert_eq!(
+                compute_hunks(base, modified),
+                reference_compute_hunks(base, modified)
+            );
+        }
     }
 }

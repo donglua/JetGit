@@ -363,9 +363,27 @@ async fn read_stage(repo: &Path, path: &str, stage: usize, present: bool) -> App
         return Ok(String::new());
     }
     let object = format!(":{stage}:{path}");
+    let size_out = GitRunner::run(
+        repo,
+        &["cat-file", "-s", &object],
+        GitRunOptions {
+            read_only: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let size = size_out
+        .stdout_lossy()
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| AppError::InvalidRequest("Invalid stage blob size from Git".into()))?;
+    if size > MAX_TEXT_FILE_BYTES as u64 {
+        return Err(AppError::BinaryOrLargeFile(path.to_string()));
+    }
+
     let output = GitRunner::run(
         repo,
-        &["show", &object],
+        &["cat-file", "blob", &object],
         GitRunOptions {
             read_only: true,
             ..Default::default()
@@ -379,10 +397,17 @@ pub async fn get_merge_conflict(repo: &Path, path: &str) -> AppResult<MergeConfl
     validate_relative_path(path)?;
     let repo = GitRunner::resolve_repo_root(repo).await?;
     let stages = unmerged_stages(&repo, path).await?;
-    let base = read_stage(&repo, path, 1, stages[1]).await?;
-    let ours = read_stage(&repo, path, 2, stages[2]).await?;
-    let theirs = read_stage(&repo, path, 3, stages[3]).await?;
-    let regions = build_three_way_regions(&base, &ours, &theirs);
+    let (base, ours, theirs) = tokio::try_join!(
+        read_stage(&repo, path, 1, stages[1]),
+        read_stage(&repo, path, 2, stages[2]),
+        read_stage(&repo, path, 3, stages[3]),
+    )?;
+    let (base, ours, theirs, regions) = tokio::task::spawn_blocking(move || {
+        let regions = build_three_way_regions(&base, &ours, &theirs);
+        (base, ours, theirs, regions)
+    })
+    .await
+    .map_err(|e| AppError::InvalidRequest(format!("Merge conflict computation failed: {e}")))?;
     Ok(MergeConflictData {
         path: path.to_string(),
         base,

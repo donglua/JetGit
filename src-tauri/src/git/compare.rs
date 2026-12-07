@@ -30,19 +30,6 @@ fn validate_ref(value: &str, label: &str) -> AppResult<()> {
     Ok(())
 }
 
-async fn verify_commit(repo: &Path, reference: &str) -> AppResult<()> {
-    GitRunner::run(
-        repo,
-        &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
-        GitRunOptions {
-            read_only: true,
-            ..Default::default()
-        },
-    )
-    .await?;
-    Ok(())
-}
-
 pub async fn compare_refs(
     repo: &Path,
     base_ref: &str,
@@ -52,8 +39,6 @@ pub async fn compare_refs(
     let target_ref = target_ref.trim();
     validate_ref(base_ref, "base revision")?;
     validate_ref(target_ref, "target revision")?;
-    verify_commit(repo, base_ref).await?;
-    verify_commit(repo, target_ref).await?;
 
     let merge_base_out = GitRunner::run(
         repo,
@@ -66,21 +51,34 @@ pub async fn compare_refs(
     .await?;
     let merge_base = merge_base_out.stdout_lossy().trim().to_string();
 
-    let counts_out = GitRunner::run(
-        repo,
-        &[
-            "rev-list",
-            "--count",
-            "--left-right",
-            &format!("{base_ref}...{target_ref}"),
-            "--",
-        ],
-        GitRunOptions {
-            read_only: true,
-            ..Default::default()
-        },
-    )
-    .await?;
+    let left_right_spec = format!("{base_ref}...{target_ref}");
+    let ahead_spec = format!("{base_ref}..{target_ref}");
+    let behind_spec = format!("{target_ref}..{base_ref}");
+    let read_only = GitRunOptions {
+        read_only: true,
+        ..Default::default()
+    };
+
+    let counts_args = ["rev-list", "--count", "--left-right", &left_right_spec, "--"];
+    let ahead_args = ["log", "-n", "200", LOG_FORMAT, &ahead_spec, "--"];
+    let behind_args = ["log", "-n", "200", LOG_FORMAT, &behind_spec, "--"];
+    let diff_args = [
+        "diff",
+        "-z",
+        "--name-status",
+        "-M",
+        &merge_base,
+        target_ref,
+        "--",
+    ];
+
+    let (counts_out, ahead_out, behind_out, diff_out) = tokio::try_join!(
+        GitRunner::run(repo, &counts_args, read_only.clone()),
+        GitRunner::run(repo, &ahead_args, read_only.clone()),
+        GitRunner::run(repo, &behind_args, read_only.clone()),
+        GitRunner::run(repo, &diff_args, read_only),
+    )?;
+
     let counts_str = counts_out.stdout_lossy();
     let mut parts = counts_str.split_whitespace();
     let behind = parts
@@ -92,59 +90,8 @@ pub async fn compare_refs(
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0);
 
-    let ahead_out = GitRunner::run(
-        repo,
-        &[
-            "log",
-            "-n",
-            "200",
-            LOG_FORMAT,
-            &format!("{base_ref}..{target_ref}"),
-            "--",
-        ],
-        GitRunOptions {
-            read_only: true,
-            ..Default::default()
-        },
-    )
-    .await?;
     let commits_ahead = log::parse_log_page(&ahead_out.stdout)?;
-
-    let behind_out = GitRunner::run(
-        repo,
-        &[
-            "log",
-            "-n",
-            "200",
-            LOG_FORMAT,
-            &format!("{target_ref}..{base_ref}"),
-            "--",
-        ],
-        GitRunOptions {
-            read_only: true,
-            ..Default::default()
-        },
-    )
-    .await?;
     let commits_behind = log::parse_log_page(&behind_out.stdout)?;
-
-    let diff_out = GitRunner::run(
-        repo,
-        &[
-            "diff",
-            "-z",
-            "--name-status",
-            "-M",
-            &merge_base,
-            target_ref,
-            "--",
-        ],
-        GitRunOptions {
-            read_only: true,
-            ..Default::default()
-        },
-    )
-    .await?;
     let files = log::parse_name_status_z(&diff_out.stdout)?;
 
     Ok(BranchCompareResult {

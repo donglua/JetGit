@@ -186,74 +186,47 @@ pub async fn drop_stash(repo: &Path, reference: &str) -> AppResult<()> {
 
 pub async fn get_stash_detail(repo: &Path, reference: &str) -> AppResult<StashDetail> {
     let index = validate_stash_ref(reference)?;
-    let list = list_stashes(repo).await?;
-    let entry = list
-        .into_iter()
-        .find(|item| item.reference == reference)
-        .ok_or_else(|| AppError::InvalidRequest(format!("Stash {reference} not found")))?;
+    let read_only = GitRunOptions {
+        read_only: true,
+        ..Default::default()
+    };
+    let meta_args = ["show", "--no-patch", "--format=%H%x1f%at%x1f%s", reference];
+    let show_args = [
+        "stash",
+        "show",
+        "-M",
+        "--include-untracked",
+        "--name-status",
+        "-z",
+        reference,
+    ];
+    let (meta_out, show_out) = tokio::try_join!(
+        GitRunner::run(repo, &meta_args, read_only.clone()),
+        GitRunner::run(repo, &show_args, read_only),
+    )?;
 
-    let base_ref = format!("{reference}^1");
-    let tracked = GitRunner::run(
-        repo,
-        &[
-            "diff-tree",
-            "--no-commit-id",
-            "--name-status",
-            "-r",
-            "-M",
-            "-z",
-            &base_ref,
-            reference,
-            "--",
-        ],
-        GitRunOptions {
-            read_only: true,
-            ..Default::default()
-        },
-    )
-    .await?;
-    let mut files = parse_name_status_z(&tracked.stdout)?;
-
-    let untracked_tree = format!("{reference}^3^{{tree}}");
-    let has_untracked = GitRunner::run(
-        repo,
-        &["rev-parse", "--verify", "--quiet", &untracked_tree],
-        GitRunOptions {
-            read_only: true,
-            allow_nonzero: true,
-            ..Default::default()
-        },
-    )
-    .await?;
-    if has_untracked.exit_code == 0 {
-        let untracked_ref = format!("{reference}^3");
-        let ls = GitRunner::run(
-            repo,
-            &["ls-tree", "-r", "--name-only", "-z", &untracked_ref],
-            GitRunOptions {
-                read_only: true,
-                ..Default::default()
-            },
-        )
-        .await?;
-        for raw_path in ls.stdout.split(|byte| *byte == 0) {
-            if raw_path.is_empty() {
-                continue;
-            }
-            files.push(CommitFileChange {
-                path: String::from_utf8_lossy(raw_path).into_owned(),
-                old_path: None,
-                status: 'A',
-            });
-        }
-    }
+    let meta = meta_out.stdout_lossy();
+    let meta = meta.trim_end_matches(['\r', '\n']);
+    let mut fields = meta.splitn(3, '\u{1f}');
+    let hash = fields
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::InvalidRequest(format!("Stash {reference} not found")))?
+        .to_string();
+    let timestamp = fields
+        .next()
+        .and_then(|s| s.parse::<i64>().ok())
+        .ok_or_else(|| AppError::InvalidRequest("Invalid stash timestamp".into()))?;
+    let subject = fields.next().unwrap_or_default();
+    let (_, message) = parse_stash_subject(subject);
+    let files = parse_name_status_z(&show_out.stdout)?;
 
     Ok(StashDetail {
         index,
-        reference: entry.reference,
-        hash: entry.hash,
-        message: entry.message,
-        timestamp: entry.timestamp,
+        reference: reference.to_string(),
+        hash,
+        message,
+        timestamp,
         files,
     })
 }
