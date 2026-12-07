@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.3.0] - 2026-12-07
+
+自 `v0.2.0` 发布以来，JetGit 新增多窗口工作区、按仓库会话持久化、拖拽打开与 `jetgit` 命令行启动器，并修复了 Git Log 渲染抖动与快捷键行为问题。
+
+### 新增功能
+
+- **多仓库并行窗口**：支持同时打开多个独立仓库窗口，打开已在其他窗口开启的仓库时直接聚焦目标窗口；支持 `Cmd+N` / `Ctrl+N` 新建窗口，应用重启后最多恢复上次打开的 3 个仓库窗口。
+- **按仓库持久化编辑会话**：每个仓库独立保存与恢复打开的标签页、活动标签、预览标签、目录树展开状态及侧栏 / Git Log 面板布局；切换仓库前自动检查未保存修改并保存旧仓库会话，恢复时自动跳过磁盘中已删除或不可读的源文件（`merge` 冲突标签仅保留实时状态，不持久化）。
+- **拖拽打开与 macOS 系统集成**：支持将文件夹拖入空窗口打开或拖入已有仓库的窗口以新开窗口，支持拖入当前仓库内文件直接打开源码标签；支持将文件夹拖放至 Dock 图标、通过 Finder「打开方式」唤起，并在窗口全部关闭后点击 Dock 图标重新打开窗口。
+- **`jetgit` 命令行启动器**：新增 `jetgit` CLI，可在终端执行 `jetgit`、`jetgit .`、`jetgit /path/to/repo` 或 `jetgit /path/to/file`；设置面板的 Command Line 区块支持一键安装与卸载（默认安装至 `~/.local/bin/jetgit`，无需 `sudo`），并在安装目录未加入 `PATH` 时给出提示。
+- **关闭与退出确认**：macOS 关闭最后一个窗口后进程保留在 Dock，通过 `Cmd+Q`、应用菜单或 Dock 菜单退出；存在未保存修改或进行中的 Git 操作时，关闭与退出前均会弹出确认提示。
+
+### 修复与优化
+
+- **Git Log 稳定性**：消除虚拟列表滚动闪烁、空白行与重复加载问题。
+- **快捷键对齐与交互细节**：调整 `Cmd+Shift+K` 与 `Cmd+Option+K` 快捷键以贴合 IntelliJ 习惯；按下 `Cmd+W` 时优先关闭当前活动弹窗或标签页而非直接退出应用；修正目录树条目的主文本颜色。
+- **文档与截图**：补充多窗口、会话恢复、拖拽打开与命令行启动器说明（中英文 README），并新增工作台截图。
+
+---
+
+## What's New in v0.3.0
+
+- **Parallel Repository Windows**: Open multiple independent repository windows (`Cmd+N` / `Ctrl+N`), focus existing windows when opening an already-open repository, and restore up to 3 previous repository windows on relaunch.
+- **Per-Repository Session Persistence**: Save and restore open tabs, active/preview tabs, expanded directories, and sidebar / Git Log layout per repository; checks for unsaved edits before switching and skips deleted or unreadable source files on restore (`merge` conflict tabs are not persisted).
+- **Drag & Drop and macOS Integration**: Drop a folder onto an empty window to open it (or onto an occupied window to open a new one), drop a file from the current repository to open its tab, drop folders onto the Dock icon, use Finder's "Open With", and reopen a window by clicking the Dock icon when all windows are closed.
+- **`jetgit` CLI Launcher**: Launch JetGit from the terminal via `jetgit`, `jetgit .`, `jetgit /path/to/repo`, or `jetgit /path/to/file`, with one-click install/uninstall to `~/.local/bin/jetgit` (no `sudo` required) and `PATH` diagnostics in Settings -> Command Line.
+- **Quit & Close Guards**: Keeps the macOS process alive in the Dock when the last window closes (`Cmd+Q` or Dock/app Quit to exit), and prompts before closing or quitting when there are unsaved edits or active Git operations.
+- **Fixes & Docs**: Eliminated Git Log virtual-list flicker, blank rows, and duplicate reloads; aligned `Cmd+Shift+K` / `Cmd+Option+K` with IntelliJ; made `Cmd+W` close the active dialog or tab first; fixed directory tree primary text color; and updated READMEs with workbench screenshots.
+
 ## [0.2.0] - 2026-12-04
 
 自 `v0.1.0` 发布以来，JetGit 补齐了 Stash、Rebase、Tag、Push 预览、分支对比、Blame 注解、Quick Open、全局搜索与设置等工作流，并对项目树、标签页、Git Log 与弹窗交互进行了系统打磨。
