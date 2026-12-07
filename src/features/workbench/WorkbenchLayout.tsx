@@ -15,13 +15,17 @@ import { useGitStore } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { shouldRefreshHistory } from "../../utils/repoEvents";
-import { canOpenPushDialog, isCloseShortcut, isNewWindowShortcut, resolveCloseAction, resolveExitConfirmation, resolveKShortcut } from "../../utils/shortcuts";
+import {
+  canOpenPushDialog, isCloseShortcut, isNewWindowShortcut, isRecentFilesShortcut,
+  resolveCloseAction, resolveExitConfirmation, resolveKShortcut,
+} from "../../utils/shortcuts";
 import CommitPanel from "../commit-panel/CommitPanel";
 import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
 import PushDialog from "../push/PushDialog";
 import FindInFilesDialog from "../search/FindInFilesDialog";
 import QuickOpenDialog from "../search/QuickOpenDialog";
+import RecentFilesDialog from "../search/RecentFilesDialog";
 import CreateTagDialog from "../branches/CreateTagDialog";
 import SettingsDialog from "../settings/SettingsDialog";
 import StashPanel from "../stash/StashPanel";
@@ -30,7 +34,7 @@ import TopToolbar from "../toolbar/TopToolbar";
 import EditorArea from "./EditorArea";
 
 export default function WorkbenchLayout() {
-  const { activeRepo, sidebarMode, sidebarVisible, logVisible, toggleSidebar, toggleLog, openRepo, expandedDirs, loadDirectory, setQuickOpenVisible, setFindInFilesVisible } = useWorkspaceStore();
+  const { activeRepo, sidebarMode, sidebarVisible, logVisible, toggleSidebar, toggleLog, openRepo, expandedDirs, loadDirectory, setQuickOpenVisible, setRecentFilesVisible, setFindInFilesVisible } = useWorkspaceStore();
   const { status, refreshStatus, refreshBranches, refreshTags, loadLog, refreshStashes, stashes, commit } = useGitStore();
   const saveActiveTab = useEditorStore((state) => state.saveActiveTab);
   const lastCloseRef = useRef<{ source: "menu" | "keydown"; at: number } | null>(null);
@@ -156,6 +160,16 @@ export default function WorkbenchLayout() {
         return;
       }
       if (isCloseShortcut(event)) { event.preventDefault(); triggerClose("keydown"); return; }
+      if (isRecentFilesShortcut(event)) {
+        // While the dialog is open it handles `Cmd/Ctrl+E` itself (cycling the
+        // highlight) and has already prevented the default action.
+        if (event.defaultPrevented) return;
+        if (activeRepo) {
+          event.preventDefault();
+          setRecentFilesVisible(true);
+        }
+        return;
+      }
       if (key === "1") { event.preventDefault(); toggleSidebar("project"); }
       if (key === "2") { event.preventDefault(); toggleSidebar("stash"); }
       if (key === "0") { event.preventDefault(); toggleSidebar("commit"); }
@@ -184,7 +198,7 @@ export default function WorkbenchLayout() {
       }
     };
     window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler);
-  }, [activeRepo, commit, openRepo, saveActiveTab, setFindInFilesVisible, setQuickOpenVisible, toggleLog, toggleSidebar]);
+  }, [activeRepo, commit, openRepo, saveActiveTab, setFindInFilesVisible, setQuickOpenVisible, setRecentFilesVisible, toggleLog, toggleSidebar]);
 
   const changes = (status?.changes.length ?? 0) + (status?.untracked.length ?? 0);
   const workbench = logVisible
@@ -221,6 +235,7 @@ export default function WorkbenchLayout() {
     <CreateTagDialog />
     <PushDialog />
     <QuickOpenDialog />
+    <RecentFilesDialog />
     <FindInFilesDialog />
     <DialogHost />
     <NotificationHost />

@@ -22,6 +22,7 @@ const SHORTCUTS: ReadonlyArray<{ keys: string; description: string; wide?: boole
   { keys: chordLabel("Mod+1", "Mod+0", "Mod+2"), description: "Toggle Project / Commit / Stashes", wide: true },
   { keys: chordLabel("Mod+9"), description: "Toggle Git Log drawer" },
   { keys: chordLabel("Mod+P", "Shift+Mod+O"), description: "Quick Open file" },
+  { keys: chordLabel("Mod+E"), description: "Recent Files" },
   { keys: chordLabel("Shift+Mod+F"), description: "Find in Files" },
   { keys: chordLabel("Mod+O"), description: "Open repository" },
   { keys: chordLabel("Mod+N"), description: "New Window" },
