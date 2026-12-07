@@ -40,3 +40,24 @@ export function evaluateLargeFilePolicy(content: string): LargeFilePolicy {
   }
   return { lightweight: false, disableSyntax: false, reason: null };
 }
+
+/**
+ * Combines base and modified file policies for diff views, applying the stricter
+ * lightweight/syntax-disabling threshold across both sides.
+ */
+export function evaluateDiffLargeFilePolicy(
+  baseContent: string,
+  modifiedContent: string,
+): LargeFilePolicy {
+  const basePolicy = evaluateLargeFilePolicy(baseContent);
+  const modifiedPolicy = evaluateLargeFilePolicy(modifiedContent);
+  return {
+    lightweight: basePolicy.lightweight || modifiedPolicy.lightweight,
+    disableSyntax: basePolicy.disableSyntax || modifiedPolicy.disableSyntax,
+    reason: basePolicy.disableSyntax
+      ? basePolicy.reason
+      : modifiedPolicy.disableSyntax
+        ? modifiedPolicy.reason
+        : basePolicy.reason ?? modifiedPolicy.reason,
+  };
+}

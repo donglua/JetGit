@@ -1,34 +1,86 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching } from "@codemirror/language";
-import { goToNextChunk, goToPreviousChunk, MergeView, unifiedMergeView } from "@codemirror/merge";
+import {
+  getOriginalDoc,
+  goToNextChunk,
+  goToPreviousChunk,
+  MergeView,
+  originalDocChangeEffect,
+  unifiedMergeView,
+} from "@codemirror/merge";
 import { searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState } from "@codemirror/state";
+import { ChangeSet, Compartment, EditorState, type Extension, type StateEffect } from "@codemirror/state";
 import { EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 import { ArrowDown, ArrowUp, Columns2, FileCode, RotateCcw, Rows3 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
 import { IconButton } from "../../components/ui";
 import { asAppError, type FileDiff } from "../../types/ipc";
-import { useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
+import {
+  flushLiveBuffer,
+  isTabDirty,
+  readDirtyBuffer,
+  registerLiveBuffer,
+  useEditorStore,
+  type WorkbenchTab,
+} from "../../stores/editorStore";
 import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { reconcileSelectionAfterEdit } from "../../utils/diffSelection";
+import {
+  canReuseDiffView,
+  computeIncrementalChange,
+  type DiffViewSignature,
+} from "../../utils/editorIncremental";
+import { evaluateDiffLargeFilePolicy, type LargeFilePolicy } from "../../utils/largeFileMode";
 import { createEditorTheme, useResolvedTheme } from "../editor/darculaTheme";
 import { loadLanguageExtension } from "../editor/languages";
 import BinaryDiffCard from "./BinaryDiffCard";
-import { commitCheckboxGutter } from "./commitCheckboxGutter";
+import { commitCheckboxGutter, refreshCommitGutterEffect } from "./commitCheckboxGutter";
 
-export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
+const DIFF_CONFIG = { scanLimit: 1000 } as const;
+const COLLAPSE_UNCHANGED = { margin: 3, minSize: 8 } as const;
+
+function largeFileDiffExtensions(lightweight: boolean): Extension {
+  return lightweight ? [] : [EditorView.lineWrapping, bracketMatching()];
+}
+
+function buildUnifiedMergeExtension(original: string, disableSyntax: boolean): Extension {
+  return unifiedMergeView({
+    original,
+    highlightChanges: true,
+    mergeControls: false,
+    syntaxHighlightDeletions: !disableSyntax,
+    collapseUnchanged: COLLAPSE_UNCHANGED,
+    diffConfig: DIFF_CONFIG,
+  });
+}
+
+export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab; isActive?: boolean }) {
   const repo = tab.repoPath;
-  const { setDirtyContent, saveActiveTab, openSource } = useEditorStore();
-  const dirty = useEditorStore((state) => state.dirtyContent[tab.id] !== undefined);
+  const dirty = useEditorStore((state) => isTabDirty(state, tab.id));
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [mode, setMode] = useState<"side" | "unified">("side");
+  const [largeFileReason, setLargeFileReason] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [viewVersion, setViewVersion] = useState(0);
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
   const merge = useRef<MergeView | null>(null);
   const themeCompartment = useRef(new Compartment());
+  const languageCompartment = useRef(new Compartment());
+  const largeFileCompartment = useRef(new Compartment());
+  const selectionGutterCompartment = useRef(new Compartment());
+  const unifiedMergeCompartment = useRef(new Compartment());
+  const mountedViewRef = useRef<DiffViewSignature | null>(null);
+  const mountedThemeRef = useRef<"light" | "dark" | null>(null);
+  const policyRef = useRef<LargeFilePolicy>({ lightweight: false, disableSyntax: false, reason: null });
+  const languageRef = useRef<{ path: string; ext: Extension } | null>(null);
+  const suppressDirtyRef = useRef(false);
+  const liveBufferCleanupRef = useRef<(() => void) | null>(null);
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+  const pendingReloadRef = useRef(false);
   const resolvedTheme = useResolvedTheme();
   const resolvedThemeRef = useRef(resolvedTheme);
   resolvedThemeRef.current = resolvedTheme;
@@ -62,30 +114,215 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
     } catch (reason) {
       if (request === loadRequest.current) setError(asAppError(reason).message);
     }
-  }, [repo, tab.id, tab.type, tab.path, tab.oldPath, tab.commitHash, tab.stashRef, tab.baseRef, tab.targetRef, tab.mtimeMs, historical]);
+  }, [repo, tab.type, tab.path, tab.oldPath, tab.commitHash, tab.stashRef, tab.baseRef, tab.targetRef, historical]);
 
-  useEffect(() => { void load(); return () => { loadRequest.current += 1; editor.current?.destroy(); merge.current?.destroy(); }; }, [load]);
-  const wasDirty = useRef(false);
-  useEffect(() => {
-    if (wasDirty.current && !dirty) void load();
-    wasDirty.current = dirty;
-  }, [dirty, load]);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
+  const destroyViews = useCallback(() => {
+    liveBufferCleanupRef.current?.();
+    liveBufferCleanupRef.current = null;
+    editor.current?.destroy();
+    merge.current?.destroy();
+    editor.current = null;
+    merge.current = null;
+    mountedViewRef.current = null;
+    mountedThemeRef.current = null;
+  }, []);
 
   useEffect(() => {
-    if (!diff || diff.kind !== "text" || !host.current) return;
-    let disposed = false;
-    void loadLanguageExtension(tab.path).then((language) => {
-      if (disposed || !host.current) return;
-      const readOnly = historical || diff.isReadOnly;
-      const initialDoc = (!readOnly ? useEditorStore.getState().dirtyContent[tab.id] : undefined) ?? diff.modifiedContent ?? "";
-      const save = () => { void saveActiveTab(); return true; };
+    if (!isActiveRef.current) {
+      pendingReloadRef.current = true;
+      return;
+    }
+    pendingReloadRef.current = false;
+    void load();
+    return () => {
+      loadRequest.current += 1;
+    };
+  }, [load, tab.mtimeMs]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    if (merge.current) {
+      merge.current.a.requestMeasure();
+      merge.current.b.requestMeasure();
+    } else {
+      editor.current?.requestMeasure();
+    }
+    if (pendingReloadRef.current) {
+      pendingReloadRef.current = false;
+      void load();
+    }
+  }, [isActive, load]);
+
+  useEffect(() => () => {
+    loadRequest.current += 1;
+    destroyViews();
+  }, [destroyViews]);
+
+  const buildSelectionGutter = useCallback((nextDiff: FileDiff, readOnly: boolean): Extension => {
+    if (readOnly) return [];
+    return commitCheckboxGutter({
+      diff: nextDiff,
+      getSelection: () => useGitStore.getState().selectionMap[tab.path] ?? { kind: "full" },
+      onToggleLine: (index) => {
+        useGitStore.getState().toggleLine(tab.path, nextDiff, index);
+        editor.current?.dispatch({ effects: refreshCommitGutterEffect.of(undefined) });
+      },
+      onToggleHunk: (id) => {
+        useGitStore.getState().toggleHunk(tab.path, nextDiff, id);
+        editor.current?.dispatch({ effects: refreshCommitGutterEffect.of(undefined) });
+      },
+      onRollbackHunk: (id) => {
+        if (!repo) return;
+        void api.rollbackHunk(repo, tab.path, id).then(() => {
+          useEditorStore.getState().markTabDirty(tab.id, false);
+          void loadRef.current();
+          void useGitStore.getState().refreshStatus(repo);
+        }).catch((reason) => setError(asAppError(reason).message));
+      },
+    });
+  }, [repo, tab.id, tab.path]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (error || !diff || diff.kind !== "text" || !host.current) {
+      destroyViews();
+      setLargeFileReason(null);
+      return () => { cancelled = true; };
+    }
+
+    const readOnly = historical || diff.isReadOnly;
+    const baseContent = diff.baseContent ?? "";
+    const modifiedContent = diff.modifiedContent ?? "";
+    const signature: DiffViewSignature = { tabId: tab.id, path: tab.path, mode, readOnly };
+    const hasLiveView = mode === "side" ? merge.current !== null : editor.current !== null;
+
+    if (hasLiveView && canReuseDiffView(mountedViewRef.current, signature)) {
+      const dirtyNow = !readOnly && isTabDirty(useEditorStore.getState(), tab.id);
+      const currentModified = dirtyNow && editor.current ? editor.current.state.doc.toString() : modifiedContent;
+      const nextPolicy = evaluateDiffLargeFilePolicy(baseContent, currentModified);
+      const prevPolicy = policyRef.current;
+      const lightweightChanged = nextPolicy.lightweight !== prevPolicy.lightweight;
+      const disableSyntaxChanged = nextPolicy.disableSyntax !== prevPolicy.disableSyntax;
+      policyRef.current = nextPolicy;
+      setLargeFileReason(nextPolicy.reason);
+
+      const selectionGutter = buildSelectionGutter(diff, readOnly);
+      const sharedPolicyEffects: StateEffect<unknown>[] = [];
+      if (lightweightChanged) {
+        sharedPolicyEffects.push(largeFileCompartment.current.reconfigure(largeFileDiffExtensions(nextPolicy.lightweight)));
+      }
+      if (disableSyntaxChanged) {
+        if (nextPolicy.disableSyntax) {
+          sharedPolicyEffects.push(languageCompartment.current.reconfigure([]));
+        } else if (languageRef.current?.path === tab.path) {
+          sharedPolicyEffects.push(languageCompartment.current.reconfigure(languageRef.current.ext));
+        } else {
+          void loadLanguageExtension(tab.path).then((language) => {
+            if (cancelled) return;
+            languageRef.current = { path: tab.path, ext: language };
+            if (policyRef.current.disableSyntax) return;
+            const effect = languageCompartment.current.reconfigure(language);
+            if (merge.current) {
+              merge.current.a.dispatch({ effects: effect });
+              merge.current.b.dispatch({ effects: effect });
+            } else {
+              editor.current?.dispatch({ effects: effect });
+            }
+          });
+        }
+      }
+
+      if (mode === "side" && merge.current) {
+        const baseChange = computeIncrementalChange(merge.current.a.state.doc.toString(), baseContent);
+        if (baseChange || sharedPolicyEffects.length > 0) {
+          merge.current.a.dispatch({
+            ...(baseChange ? { changes: baseChange } : {}),
+            ...(sharedPolicyEffects.length > 0 ? { effects: sharedPolicyEffects } : {}),
+          });
+        }
+        const bChange = !dirtyNow
+          ? computeIncrementalChange(merge.current.b.state.doc.toString(), modifiedContent)
+          : null;
+        const bEffects = [selectionGutterCompartment.current.reconfigure(selectionGutter), ...sharedPolicyEffects];
+        suppressDirtyRef.current = true;
+        try {
+          merge.current.b.dispatch({
+            ...(bChange ? { changes: bChange } : {}),
+            effects: bEffects,
+          });
+        } finally {
+          suppressDirtyRef.current = false;
+        }
+      } else if (mode === "unified" && editor.current) {
+        const origDoc = getOriginalDoc(editor.current.state);
+        const origChange = computeIncrementalChange(origDoc.toString(), baseContent);
+        const bChange = !dirtyNow
+          ? computeIncrementalChange(editor.current.state.doc.toString(), modifiedContent)
+          : null;
+        const uEffects: StateEffect<unknown>[] = [
+          selectionGutterCompartment.current.reconfigure(selectionGutter),
+          ...sharedPolicyEffects,
+        ];
+        if (lightweightChanged || disableSyntaxChanged) {
+          uEffects.push(
+            unifiedMergeCompartment.current.reconfigure(
+              buildUnifiedMergeExtension(baseContent, nextPolicy.disableSyntax),
+            ),
+          );
+        } else if (origChange) {
+          uEffects.push(originalDocChangeEffect(editor.current.state, ChangeSet.of(origChange, origDoc.length)));
+        }
+        suppressDirtyRef.current = true;
+        try {
+          editor.current.dispatch({
+            ...(bChange ? { changes: bChange } : {}),
+            effects: uEffects,
+          });
+        } finally {
+          suppressDirtyRef.current = false;
+        }
+      }
+
+      return () => { cancelled = true; };
+    }
+
+    destroyViews();
+    const initialDoc = (!readOnly ? readDirtyBuffer(tab.id) : undefined) ?? modifiedContent;
+    const initialPolicy = evaluateDiffLargeFilePolicy(baseContent, initialDoc);
+    policyRef.current = initialPolicy;
+    setLargeFileReason(initialPolicy.reason);
+
+    const resolveLanguage = initialPolicy.disableSyntax
+      ? Promise.resolve<Extension>([])
+      : languageRef.current?.path === tab.path
+        ? Promise.resolve(languageRef.current.ext)
+        : loadLanguageExtension(tab.path);
+
+    void resolveLanguage.then((language) => {
+      if (cancelled || !host.current) return;
+      if (!initialPolicy.disableSyntax) {
+        languageRef.current = { path: tab.path, ext: language };
+      }
+      const docAtCreate = (!readOnly ? readDirtyBuffer(tab.id) : undefined) ?? modifiedContent;
+      const initialTheme = resolvedThemeRef.current;
+      const save = () => { void useEditorStore.getState().saveActiveTab(); return true; };
       const update = EditorView.updateListener.of((event) => {
-        if (event.docChanged && !readOnly) setDirtyContent(tab.id, event.state.doc.toString());
+        if (event.docChanged && !readOnly && !suppressDirtyRef.current) {
+          useEditorStore.getState().markTabDirty(tab.id, true);
+        }
       });
       const common = [
-        lineNumbers(), highlightActiveLine(), history(), bracketMatching(),
-        themeCompartment.current.of(createEditorTheme(resolvedThemeRef.current === "dark")), language,
-        EditorView.lineWrapping, EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly),
+        lineNumbers(),
+        highlightActiveLine(),
+        history(),
+        themeCompartment.current.of(createEditorTheme(initialTheme === "dark")),
+        languageCompartment.current.of(initialPolicy.disableSyntax ? [] : language),
+        largeFileCompartment.current.of(largeFileDiffExtensions(initialPolicy.lightweight)),
+        EditorState.readOnly.of(readOnly),
+        EditorView.editable.of(!readOnly),
         keymap.of([
           { key: "Mod-s", preventDefault: true, run: save },
           { key: "F7", preventDefault: true, run: () => { if (editor.current) goToNextChunk(editor.current); return true; } },
@@ -93,23 +330,20 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
           ...defaultKeymap, ...historyKeymap, ...searchKeymap,
         ]),
       ];
-      const selectionGutter = !readOnly ? commitCheckboxGutter({
-        diff,
-        getSelection: () => useGitStore.getState().selectionMap[tab.path] ?? { kind: "full" },
-        onToggleLine: (index) => { useGitStore.getState().toggleLine(tab.path, diff, index); editor.current?.dispatch({}); },
-        onToggleHunk: (id) => { useGitStore.getState().toggleHunk(tab.path, diff, id); editor.current?.dispatch({}); },
-        onRollbackHunk: (id) => { if (repo) void api.rollbackHunk(repo, tab.path, id).then(() => { setDirtyContent(tab.id); void load(); void useGitStore.getState().refreshStatus(repo); }).catch((reason) => setError(asAppError(reason).message)); },
-      }) : [];
-      merge.current?.destroy(); editor.current?.destroy(); host.current.replaceChildren();
+      const selectionGutter = selectionGutterCompartment.current.of(buildSelectionGutter(diff, readOnly));
+      host.current.replaceChildren();
       if (mode === "side") {
         merge.current = new MergeView({
           parent: host.current,
-          a: { doc: diff.baseContent ?? "", extensions: [common, EditorState.readOnly.of(true), EditorView.editable.of(false)] },
+          a: { doc: baseContent, extensions: [common, EditorState.readOnly.of(true), EditorView.editable.of(false)] },
           b: {
-            doc: initialDoc,
+            doc: docAtCreate,
             extensions: [common, update, selectionGutter],
           },
-          highlightChanges: true, gutter: true, collapseUnchanged: { margin: 3, minSize: 8 },
+          highlightChanges: true,
+          gutter: true,
+          collapseUnchanged: COLLAPSE_UNCHANGED,
+          diffConfig: DIFF_CONFIG,
         });
         merge.current.dom.style.height = "100%";
         editor.current = merge.current.b;
@@ -117,16 +351,36 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
         editor.current = new EditorView({
           parent: host.current,
           state: EditorState.create({
-            doc: initialDoc,
-            extensions: [common, update, selectionGutter, unifiedMergeView({ original: diff.baseContent ?? "", highlightChanges: true, mergeControls: false, collapseUnchanged: { margin: 3, minSize: 8 } })],
+            doc: docAtCreate,
+            extensions: [
+              common,
+              update,
+              selectionGutter,
+              unifiedMergeCompartment.current.of(
+                buildUnifiedMergeExtension(baseContent, initialPolicy.disableSyntax),
+              ),
+            ],
           }),
         });
       }
+      mountedViewRef.current = signature;
+      mountedThemeRef.current = initialTheme;
+      if (!readOnly) {
+        const unregister = registerLiveBuffer(tab.id, () => editor.current?.state.doc.toString() ?? "");
+        liveBufferCleanupRef.current = () => {
+          flushLiveBuffer(tab.id);
+          unregister();
+        };
+      }
+      setViewVersion((version) => version + 1);
     });
-    return () => { disposed = true; editor.current?.destroy(); merge.current?.destroy(); editor.current = null; merge.current = null; };
-  }, [diff, mode, tab.id, tab.path, historical, repo, load, saveActiveTab, setDirtyContent]);
+    return () => { cancelled = true; };
+  }, [diff, mode, error, tab.id, tab.path, historical, buildSelectionGutter, destroyViews]);
 
   useEffect(() => {
+    if (mountedThemeRef.current === resolvedTheme) return;
+    if (!merge.current && !editor.current) return;
+    mountedThemeRef.current = resolvedTheme;
     const effect = themeCompartment.current.reconfigure(createEditorTheme(resolvedTheme === "dark"));
     if (merge.current) {
       merge.current.a.dispatch({ effects: effect });
@@ -134,20 +388,28 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
     } else {
       editor.current?.dispatch({ effects: effect });
     }
-  }, [resolvedTheme]);
+  }, [resolvedTheme, viewVersion]);
 
   const rollbackFile = async () => {
     if (!(await confirmAction({ title: "Rollback file?", message: `All local changes in ${tab.path} will be lost.`, confirmLabel: "Rollback", danger: true }))) return;
     try {
       await api.rollbackFile(repo, tab.path, false);
-      setDirtyContent(tab.id);
-      await load();
+      useEditorStore.getState().markTabDirty(tab.id, false);
+      await loadRef.current();
       await useGitStore.getState().refreshStatus(repo);
     } catch (reason) { setError(asAppError(reason).message); }
   };
   return <div className="flex h-full min-h-0 flex-col bg-editor">
     <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line bg-chrome px-2.5 text-ui">
       <span className="mr-2 min-w-0 truncate text-secondary" title={tab.path}>{tab.path}{dirty ? <span className="ml-2 text-warning" aria-label="Unsaved changes">●</span> : null}</span>
+      {largeFileReason && (
+        <span
+          className="mr-2 shrink-0 rounded border border-warning/30 bg-warning/10 px-1.5 py-0.5 text-[11px] leading-none text-warning"
+          title={largeFileReason}
+        >
+          Large file mode
+        </span>
+      )}
       <div className="flex items-center gap-0.5 rounded-md border border-line bg-editor p-0.5" aria-label="Diff layout">
         <IconButton label="Side-by-Side" size="sm" selected={mode === "side"} onClick={() => setMode("side")} className="h-6 w-7"><Columns2 size={14} /></IconButton>
         <IconButton label="Unified" size="sm" selected={mode === "unified"} onClick={() => setMode("unified")} className="h-6 w-7"><Rows3 size={14} /></IconButton>
@@ -156,7 +418,7 @@ export default function DiffViewer({ tab }: { tab: WorkbenchTab }) {
       <IconButton label="Previous Change (Shift+F7)" size="sm" onClick={() => editor.current && goToPreviousChunk(editor.current)}><ArrowUp size={14} /></IconButton>
       <IconButton label="Next Change (F7)" size="sm" onClick={() => editor.current && goToNextChunk(editor.current)}><ArrowDown size={14} /></IconButton>
       <div className="ml-auto flex items-center gap-1">
-        {!historical && <IconButton label="Open Source" size="sm" onClick={() => openSource(tab.path)}><FileCode size={14} /></IconButton>}
+        {!historical && <IconButton label="Open Source" size="sm" onClick={() => useEditorStore.getState().openSource(tab.path)}><FileCode size={14} /></IconButton>}
         {!historical && <IconButton label="Rollback File" size="sm" onClick={() => void rollbackFile()} className="text-warning hover:text-warning"><RotateCcw size={14} /></IconButton>}
       </div>
     </div>

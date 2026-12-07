@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  evaluateDiffLargeFilePolicy,
   evaluateLargeFilePolicy,
   LARGE_FILE_BYTES,
   LARGE_FILE_LINES,
@@ -57,5 +58,24 @@ describe("evaluateLargeFilePolicy", () => {
     expect(policy.lightweight).toBe(true);
     expect(policy.disableSyntax).toBe(true);
     expect(policy.reason).toBe("Large file (>1 MB)");
+  });
+});
+
+describe("evaluateDiffLargeFilePolicy", () => {
+  it("picks the stricter policy when either diff side is over 1 MB", () => {
+    const policy = evaluateDiffLargeFilePolicy("a".repeat(2500), "x".repeat(NO_HIGHLIGHT_BYTES + 1));
+    expect(policy).toEqual({
+      lightweight: true,
+      disableSyntax: true,
+      reason: "Large file (>1 MB)",
+    });
+  });
+
+  it("keeps full features when both diff sides are small", () => {
+    expect(evaluateDiffLargeFilePolicy("old\n", "new\n")).toEqual({
+      lightweight: false,
+      disableSyntax: false,
+      reason: null,
+    });
   });
 });
