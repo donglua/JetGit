@@ -228,3 +228,33 @@ export function asAppError(error: unknown): AppErrorPayload {
   }
   return { code: "UNKNOWN", message: String(error) };
 }
+
+export interface WindowBootstrap {
+  label: string;
+  initialRepo: string | null;
+  initialFile: string | null;
+}
+export interface RegisterWindowRepoResult {
+  redirected: boolean;
+}
+export type WindowCloseReason = "window" | "quit";
+export interface WindowCloseRequest {
+  reason: WindowCloseReason;
+}
+export interface OpenRepoPayload {
+  repoPath: string;
+  filePath: string | null;
+}
+export interface OpenFilePayload {
+  relPath: string;
+}
+export interface DragHoverPayload {
+  active: boolean;
+}
+export interface CliStatus {
+  supported: boolean;
+  installed: boolean;
+  installPath: string | null;
+  inPath: boolean;
+  pathHint: string | null;
+}

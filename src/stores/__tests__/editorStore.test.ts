@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/tauri";
+import { memoryStorage } from "../../test/memoryStorage";
+import { loadRepoSession, saveRepoSession, type PersistedTab } from "../../utils/repoSessionStore";
 import { useDialogStore } from "../dialogStore";
 import { resetSaveQueuesForTests, useEditorStore } from "../editorStore";
 import { useWorkspaceStore } from "../workspaceStore";
@@ -189,5 +191,197 @@ describe("editorStore bulk close and reorder", () => {
     expect(tabs[1].baseRef).toBe("abc123");
     expect(tabs[1].targetRef).toBe("feature/login");
     expect(useEditorStore.getState().previewTabId).toBe(tabs[1].id);
+  });
+});
+
+/** Persisted session shape used by the restore tests below. */
+const persistedSource: PersistedTab = { type: "source", path: "a.txt", title: "a.txt" };
+const persistedCommitDiff: PersistedTab = { type: "commit-diff", path: "b.txt", title: "b.txt", commitHash: "abc123" };
+const persistedStashDiff: PersistedTab = { type: "stash-diff", path: "c.txt", title: "c.txt", stashRef: "stash@{0}" };
+
+describe("editorStore session persistence", () => {
+  beforeEach(() => {
+    resetStores();
+    // `exportSessionTabs` reads `activeRepo` from the workspace store; the tab
+    // payloads themselves stay in memory, so a stub is only needed when a test
+    // touches the repo session store.
+    vi.stubGlobal("localStorage", memoryStorage());
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("exports only persistable tabs and drops volatile fields", () => {
+    useEditorStore.getState().openSource("a.txt");
+    useEditorStore.getState().openSourceAtLine("b.txt", 7);
+    useEditorStore.getState().openCommitDiff("abc123", "c.txt", "c-old.txt");
+    useEditorStore.getState().openStashDiff("stash@{0}", "d.txt");
+    useEditorStore.getState().openCompare("main", "feature/x");
+    useEditorStore.getState().openRangeDiff("abc123", "feature/x", "e.txt", null, true);
+    useEditorStore.getState().openMerge("conflict.txt");
+
+    // Prime volatile state that must never reach storage.
+    useEditorStore.setState({
+      tabs: useEditorStore.getState().tabs.map((tab) => tab.type === "source"
+        ? { ...tab, mtimeMs: 1234, revealLine: { line: 7, token: 99 } }
+        : tab),
+    });
+
+    const exported = useEditorStore.getState().exportSessionTabs();
+
+    expect(exported.map((tab) => tab.type)).toEqual([
+      "source", "source", "commit-diff", "stash-diff", "compare", "range-diff",
+    ]);
+    expect(exported.some((tab) => tab.type === "merge")).toBe(false);
+    expect(exported.map((tab) => tab.path)).toEqual(["a.txt", "b.txt", "c.txt", "d.txt", "main..feature/x", "e.txt"]);
+    for (const tab of exported) {
+      expect(tab).not.toHaveProperty("mtimeMs");
+      expect(tab).not.toHaveProperty("revealLine");
+    }
+    expect(exported).toEqual([
+      { type: "source", path: "a.txt", title: "a.txt" },
+      { type: "source", path: "b.txt", title: "b.txt" },
+      {
+        type: "commit-diff", path: "c.txt", title: "c.txt",
+        oldPath: "c-old.txt", commitHash: "abc123",
+      },
+      {
+        type: "stash-diff", path: "d.txt", title: "d.txt",
+        oldPath: null, stashRef: "stash@{0}",
+      },
+      {
+        type: "compare", path: "main..feature/x", title: "main ↔ feature/x",
+        baseRef: "main", targetRef: "feature/x",
+      },
+      {
+        type: "range-diff", path: "e.txt", title: "e.txt",
+        oldPath: null, baseRef: "abc123", targetRef: "feature/x",
+      },
+    ]);
+  });
+
+  it("exports only the tabs belonging to the active repository", () => {
+    useWorkspaceStore.setState({ activeRepo: "/repo-a" });
+    useEditorStore.getState().openTab({ type: "source", path: "a.txt" });
+    useEditorStore.getState().openTab({ type: "source", path: "b.txt", repoPath: "/repo-b" });
+
+    const exported = useEditorStore.getState().exportSessionTabs();
+    expect(exported.map((tab) => tab.path)).toEqual(["a.txt"]);
+
+    useWorkspaceStore.setState({ activeRepo: "/repo-b" });
+    expect(useEditorStore.getState().exportSessionTabs().map((tab) => tab.path)).toEqual(["b.txt"]);
+  });
+
+  it("exports nothing when no repository is active", () => {
+    useEditorStore.getState().openSource("a.txt");
+    useWorkspaceStore.setState({ activeRepo: null });
+    expect(useEditorStore.getState().exportSessionTabs()).toEqual([]);
+  });
+
+  it("round-trips exported tabs through storage into a restored session", () => {
+    useWorkspaceStore.setState({ activeRepo: "/repo-a" });
+    useEditorStore.getState().openSource("a.txt");
+    useEditorStore.getState().openStashDiff("stash@{0}", "b.txt", "b-old.txt");
+    const exported = useEditorStore.getState().exportSessionTabs();
+    saveRepoSession({
+      repoPath: "/repo-a", updatedAt: Date.now(), tabs: exported,
+      activeTabId: null, previewTabId: null,
+      expandedDirs: [], showIgnored: false,
+      sidebarMode: "project", sidebarVisible: true, logVisible: false,
+    });
+
+    const stored = loadRepoSession("/repo-a");
+    expect(stored?.tabs).toEqual(exported);
+
+    useEditorStore.getState().clearAllTabs();
+    useEditorStore.getState().restoreSession("/repo-a", stored!.tabs, null, null);
+    expect(useEditorStore.getState().tabs.map((tab) => tab.path)).toEqual(["a.txt", "b.txt"]);
+    expect(useEditorStore.getState().tabs[1]).toMatchObject({
+      type: "stash-diff", repoPath: "/repo-a", stashRef: "stash@{0}", oldPath: "b-old.txt",
+    });
+  });
+
+  it("restores tab order, the active tab and the preview tab", () => {
+    useEditorStore.getState().restoreSession(
+      "/repo-a",
+      [persistedSource, persistedCommitDiff, persistedStashDiff],
+      null,
+      null,
+    );
+    const restored = useEditorStore.getState().tabs;
+    expect(restored).toHaveLength(3);
+    expect(restored.map((tab) => tab.path)).toEqual(["a.txt", "b.txt", "c.txt"]);
+    expect(restored.map((tab) => tab.repoPath)).toEqual(["/repo-a", "/repo-a", "/repo-a"]);
+    expect(restored.map((tab) => tab.type)).toEqual(["source", "commit-diff", "stash-diff"]);
+    expect(restored[1]).toMatchObject({ commitHash: "abc123", title: "b.txt" });
+    expect(restored[2]).toMatchObject({ stashRef: "stash@{0}" });
+
+    // Ids are derived by tabId(); assert through the restored tabs, not literals.
+    const ids = restored.map((tab) => tab.id);
+    expect(new Set(ids).size).toBe(3);
+
+    useEditorStore.getState().restoreSession("/repo-a", [persistedSource, persistedCommitDiff, persistedStashDiff], ids[1], ids[2]);
+    expect(useEditorStore.getState().activeTabId).toBe(useEditorStore.getState().tabs[1].id);
+    expect(useEditorStore.getState().previewTabId).toBe(useEditorStore.getState().tabs[2].id);
+  });
+
+  it("derives restored tab ids the same way as freshly opened tabs", () => {
+    useEditorStore.getState().openSource("a.txt");
+    useEditorStore.getState().openStashDiff("stash@{0}", "c.txt");
+    const openedIds = useEditorStore.getState().tabs.map((tab) => tab.id);
+
+    useEditorStore.getState().restoreSession("/repo-a", [persistedSource, persistedStashDiff], null, null);
+    expect(useEditorStore.getState().tabs.map((tab) => tab.id)).toEqual(openedIds);
+  });
+
+  it("falls back to the first tab when the active tab is gone", () => {
+    useEditorStore.getState().restoreSession(
+      "/repo-a",
+      [persistedSource, persistedCommitDiff],
+      "source:/repo-a::missing.txt",
+      "commit-diff:/repo-a:abc123:missing.txt",
+    );
+    const state = useEditorStore.getState();
+    expect(state.activeTabId).toBe(state.tabs[0].id);
+    // An unknown preview id simply drops the preview instead of guessing.
+    expect(state.previewTabId).toBeNull();
+  });
+
+  it("falls back to an empty editor when nothing is restored", () => {
+    useEditorStore.getState().openSource("stale.txt");
+    useEditorStore.getState().restoreSession("/repo-a", [], "source:/repo-a::stale.txt", "source:/repo-a::stale.txt");
+    const state = useEditorStore.getState();
+    expect(state.tabs).toEqual([]);
+    expect(state.activeTabId).toBeNull();
+    expect(state.previewTabId).toBeNull();
+  });
+
+  it("clears dirty buffers and external conflicts when restoring", () => {
+    useEditorStore.getState().openSource("stale.txt");
+    const stale = useEditorStore.getState().activeTabId!;
+    useEditorStore.getState().setDirtyContent(stale, "unsaved");
+    useEditorStore.getState().setExternalConflict(stale, 4242);
+
+    useEditorStore.getState().restoreSession("/repo-a", [persistedSource], null, null);
+
+    const state = useEditorStore.getState();
+    const restoredId = state.tabs[0].id;
+    expect(state.dirtyContent).toEqual({});
+    expect(state.externalConflictMtime).toEqual({});
+    expect(state.dirtyContent[restoredId]).toBeUndefined();
+    expect(state.externalConflictMtime[restoredId]).toBeUndefined();
+  });
+
+  it("clearAllTabs resets every editor slot", () => {
+    useEditorStore.getState().openSource("a.txt", true);
+    const id = useEditorStore.getState().activeTabId!;
+    useEditorStore.getState().setDirtyContent(id, "draft");
+    useEditorStore.getState().setExternalConflict(id, 1717);
+    expect(useEditorStore.getState().previewTabId).toBe(id);
+
+    useEditorStore.getState().clearAllTabs();
+
+    expect(useEditorStore.getState()).toMatchObject({
+      tabs: [], activeTabId: null, previewTabId: null,
+      dirtyContent: {}, externalConflictMtime: {},
+    });
   });
 });

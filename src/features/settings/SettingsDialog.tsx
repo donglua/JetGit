@@ -1,23 +1,37 @@
-import { CheckCircle2, Minus, Monitor, Moon, Plus, RotateCcw, Sun, X } from "lucide-react";
+import { Check, CheckCircle2, Copy, Download, Minus, Monitor, Moon, Plus, RotateCcw, Sun, Terminal, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
-import { Button, fieldClassName, IconButton, Select } from "../../components/ui";
+import { Badge, Button, fieldClassName, IconButton, Select } from "../../components/ui";
 import { MAX_FONT_SIZE, MIN_FONT_SIZE, useSettingsStore, type PullMode, type ThemeMode } from "../../stores/settingsStore";
-import { asAppError } from "../../types/ipc";
+import { asAppError, type CliStatus } from "../../types/ipc";
+import { formatShortcut } from "../../utils/platform";
 
-const SHORTCUTS: Array<[string, string]> = [
-  ["⌘ 1 / ⌘ 0 / ⌘ 2", "Toggle Project / Commit / Stashes"],
-  ["⌘ 9", "Toggle Git Log drawer"],
-  ["⌘ P / ⇧ ⌘ O", "Quick Open file"],
-  ["⇧ ⌘ F", "Find in Files"],
-  ["⌘ O", "Open repository"],
-  ["⌘ S", "Save current file"],
-  ["⌘ W", "Close current tab or dialog"],
-  ["⌘ K / ⌥ ⌘ K", "Commit / Commit & Push"],
-  ["⇧ ⌘ K", "Push commits"],
-  ["F7 / ⇧ F7", "Next / Previous change in Diff"],
-  ["⌘ F", "Find in Editor or Diff"],
-  ["⌘ ,", "Open Settings"],
+/**
+ * Joins accelerator chords into one display label. Chords are platform-neutral
+ * (`Mod`), so macOS renders `⌘N` / `⇧⌘K` while other platforms render `Ctrl+N` /
+ * `Ctrl+Shift+K`; key-only chords such as `F7` pass through unchanged.
+ */
+const chordLabel = (...chords: string[]) => chords.map((chord) => formatShortcut(chord)).join(" / ");
+
+/**
+ * Rendered in the Keyboard Shortcuts section. Rows combining three chords are
+ * flagged `wide` so they take the full grid width instead of squeezing their
+ * description next to an oversized key badge.
+ */
+const SHORTCUTS: ReadonlyArray<{ keys: string; description: string; wide?: boolean }> = [
+  { keys: chordLabel("Mod+1", "Mod+0", "Mod+2"), description: "Toggle Project / Commit / Stashes", wide: true },
+  { keys: chordLabel("Mod+9"), description: "Toggle Git Log drawer" },
+  { keys: chordLabel("Mod+P", "Shift+Mod+O"), description: "Quick Open file" },
+  { keys: chordLabel("Shift+Mod+F"), description: "Find in Files" },
+  { keys: chordLabel("Mod+O"), description: "Open repository" },
+  { keys: chordLabel("Mod+N"), description: "New Window" },
+  { keys: chordLabel("Mod+S"), description: "Save current file" },
+  { keys: chordLabel("Mod+W"), description: "Close current tab or dialog" },
+  { keys: chordLabel("Mod+K", "Alt+Mod+K"), description: "Commit / Commit & Push" },
+  { keys: chordLabel("Shift+Mod+K"), description: "Push commits" },
+  { keys: chordLabel("F7", "Shift+F7"), description: "Next / Previous change in Diff" },
+  { keys: chordLabel("Mod+F"), description: "Find in Editor or Diff" },
+  { keys: chordLabel("Mod+,"), description: "Open Settings" },
 ];
 
 function FontStepper({ label, value, onChange }: { label: string; value: number; onChange: (next: number) => void }) {
@@ -34,6 +48,108 @@ function FontStepper({ label, value, onChange }: { label: string; value: number;
         </IconButton>
       </div>
     </div>
+  );
+}
+
+/**
+ * Command line launcher (`jetgit`) install state. Renders nothing while the
+ * status is loading or when the platform has no launcher support, so Linux and
+ * Windows simply do not see the section. Every mutation replaces the local
+ * status with the one the backend reports, which keeps the Install / Reinstall
+ * wording honest after an install or uninstall.
+ */
+function CliSection() {
+  const [cliStatus, setCliStatus] = useState<CliStatus | null>(null);
+  const [pending, setPending] = useState<"install" | "uninstall" | null>(null);
+  const [cliError, setCliError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api.getCliStatus().then((next) => { if (!cancelled) setCliStatus(next); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1200);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  if (!cliStatus?.supported) return null;
+
+  const run = async (action: "install" | "uninstall") => {
+    setPending(action);
+    setCliError(null);
+    try {
+      const next = action === "install" ? await api.installCli() : await api.uninstallCli();
+      setCliStatus(next);
+      setCopied(false);
+    } catch (error) {
+      setCliError(asAppError(error).message);
+    } finally {
+      setPending(null);
+    }
+  };
+
+  const copyPathHint = async () => {
+    const hint = cliStatus.pathHint;
+    if (!hint) return;
+    try {
+      await navigator.clipboard.writeText(hint);
+      setCopied(true);
+    } catch (error) {
+      setCliError(asAppError(error).message);
+    }
+  };
+
+  const busy = pending !== null;
+  const installLabel = pending === "install" ? "Installing…" : cliStatus.installed ? "Reinstall" : "Install";
+
+  return (
+    <section className="space-y-3 rounded-lg border border-line bg-panel p-3.5">
+      <div className="flex items-center gap-2">
+        <Terminal size={13} aria-hidden="true" className="shrink-0 text-muted" />
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Command Line (jetgit)</h3>
+        <Badge tone={cliStatus.installed ? "success" : "neutral"} className="ml-auto">
+          {cliStatus.installed ? "Installed" : "Not installed"}
+        </Badge>
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <span className="shrink-0 text-ui text-secondary">Install Path</span>
+        <code
+          title={cliStatus.installPath ?? undefined}
+          className="min-w-0 truncate rounded-md border border-line bg-editor px-2 py-1 font-mono text-[11px] text-primary select-text"
+        >
+          {cliStatus.installPath ?? "Unavailable"}
+        </code>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="primary" size="sm" disabled={busy} onClick={() => void run("install")}>
+          <Download size={13} />{installLabel}
+        </Button>
+        {cliStatus.installed && (
+          <Button variant="danger" size="sm" disabled={busy} onClick={() => void run("uninstall")}>
+            <Trash2 size={13} />{pending === "uninstall" ? "Removing…" : "Uninstall"}
+          </Button>
+        )}
+      </div>
+      {!cliStatus.inPath && cliStatus.pathHint && (
+        <div className="space-y-1.5">
+          <div className="text-xs text-warning">Add the install directory to PATH to run `jetgit` from a terminal:</div>
+          <div className="flex items-start gap-2">
+            <code className="min-w-0 flex-1 overflow-x-auto rounded-md border border-line bg-editor px-2.5 py-2 font-mono text-[11px] leading-5 text-secondary select-text">
+              {cliStatus.pathHint}
+            </code>
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => void copyPathHint()} className="shrink-0">
+              {copied ? <Check size={12} className="text-success" /> : <Copy size={12} />}
+              {copied ? "Copied" : "Copy"}
+            </Button>
+          </div>
+        </div>
+      )}
+      {cliError && <div className="text-xs text-danger">{cliError}</div>}
+    </section>
   );
 }
 
@@ -194,12 +310,17 @@ function SettingsBody({
           </div>
         </section>
 
+        <CliSection />
+
         <section className="space-y-2 rounded-lg border border-line bg-panel p-3.5">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Keyboard Shortcuts</h3>
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-            {SHORTCUTS.map(([keys, desc]) => (
-              <div key={keys} className="flex items-center justify-between gap-2 rounded px-1.5 py-1 text-xs">
-                <span className="truncate text-secondary">{desc}</span>
+            {SHORTCUTS.map(({ keys, description, wide }) => (
+              <div
+                key={description}
+                className={`flex items-center justify-between gap-2 rounded px-1.5 py-1 text-xs ${wide ? "sm:col-span-2" : ""}`}
+              >
+                <span className="truncate text-secondary">{description}</span>
                 <kbd className="kbd shrink-0 font-mono text-[10px]">{keys}</kbd>
               </div>
             ))}

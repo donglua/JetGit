@@ -3,6 +3,12 @@ import { api } from "../api/tauri";
 import { asAppError, type DirEntry } from "../types/ipc";
 import { ancestorDirs } from "../utils/paths";
 import { isBoolean, isRecord, readJson, writeJson } from "../utils/persist";
+import {
+  loadRepoSession, saveRepoSession, serializeSessionTabs,
+  type PersistedTab, type RepoSessionSnapshot,
+} from "../utils/repoSessionStore";
+import { confirmAction } from "./dialogStore";
+import { useEditorStore, type WorkbenchTab } from "./editorStore";
 import { useGitStore } from "./gitStore";
 import { activateRepo, currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
 
@@ -21,7 +27,11 @@ interface WorkspaceState {
   tagDialogOpen: boolean;
   tagDialogTarget: string | null;
   pushDialogOpen: boolean;
-  openRepo: (path: string) => Promise<void>;
+  openRepo: (path: string, options?: { force?: boolean }) => Promise<boolean>;
+  bootstrapWindow: () => Promise<void>;
+  openRepoInNewWindow: (path?: string | null) => Promise<void>;
+  saveCurrentSession: () => void;
+  scheduleSaveSession: () => void;
   loadDirectory: (relDir?: string) => Promise<void>;
   toggleDirectory: (relDir: string) => Promise<void>;
   setShowIgnored: (show: boolean) => void;
@@ -38,6 +48,10 @@ interface WorkspaceState {
 }
 
 const LAYOUT_KEY = "jetgit.layout";
+// `merge` tabs hold live conflict state and are never restored from a session.
+const SESSION_TAB_TYPES = new Set<WorkbenchTab["type"]>([
+  "source", "working-diff", "commit-diff", "stash-diff", "compare", "range-diff",
+]);
 export function loadLayout(): { sidebarMode: SidebarMode; sidebarVisible: boolean; logVisible: boolean } {
   const raw = readJson<Record<string, unknown>>(LAYOUT_KEY, {}, isRecord);
   return {
@@ -54,11 +68,51 @@ const readRecent = () => {
   catch { return []; }
 };
 const initialRecent = typeof localStorage === "undefined" ? [] : readRecent();
-const initialActive = typeof localStorage === "undefined" ? null : localStorage.getItem("jetgit.activeRepo");
 const directoryRequests = new Map<string, number>();
+let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+const sessionTabTypeIs = (type: string): type is WorkbenchTab["type"] =>
+  SESSION_TAB_TYPES.has(type as WorkbenchTab["type"]);
+
+/**
+ * Projects a live tab onto its persisted shape. `serializeSessionTabs` owns the
+ * filtering rules (no `merge` tabs, no `mtimeMs` / `revealLine`).
+ */
+function serializeTabForSession(tab: WorkbenchTab): PersistedTab[] {
+  return serializeSessionTabs([tab]);
+}
+
+/**
+ * Restores a repository's saved tabs, dropping source files that disappeared
+ * from disk while the app was closed so the workbench never opens a dead tab.
+ */
+async function restoreSessionTabs(
+  repoPath: string,
+  session: RepoSessionSnapshot,
+  generation: number,
+): Promise<void> {
+  const restored = session.tabs.filter((tab) => sessionTabTypeIs(tab.type));
+  const checked = await Promise.all(
+    restored.map(async (tab): Promise<PersistedTab | null> => {
+      if (tab.type !== "source") return tab;
+      try {
+        await api.readTextFile(repoPath, tab.path);
+        return tab;
+      } catch {
+        // Deleted, renamed or unreadable since the session was saved.
+        return null;
+      }
+    }),
+  );
+  if (!isCurrentRepoRequest(repoPath, generation)) return;
+  // Do not overwrite tabs the user already opened while restoration was running.
+  if (useEditorStore.getState().tabs.length > 0) return;
+  const alive = checked.filter((tab): tab is PersistedTab => tab !== null);
+  useEditorStore.getState().restoreSession(repoPath, alive, session.activeTabId, session.previewTabId);
+}
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
-  activeRepo: initialActive,
+  activeRepo: null,
   recentRepos: initialRecent,
   directoryChildren: {},
   expandedDirs: [],
@@ -69,27 +123,134 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   tagDialogTarget: null,
   pushDialogOpen: false,
   ...loadLayout(),
-  openRepo: async (path) => {
-    const switched = get().activeRepo !== path;
+  openRepo: async (path, options = {}) => {
+    const previous = get().activeRepo;
+    // Re-opening the repository this window already shows is a no-op refresh.
+    if (previous === path) return true;
+
+    if (previous && !options.force) {
+      const { tabs, dirtyContent } = useEditorStore.getState();
+      const dirty = tabs.filter((tab) => tab.repoPath === previous && dirtyContent[tab.id] !== undefined);
+      if (dirty.length) {
+        const ok = await confirmAction({
+          title: "Discard unsaved changes?",
+          message: dirty.length === 1
+            ? `${dirty[0].path} has unsaved changes and will be discarded if you switch repositories.`
+            : `${dirty.length} files have unsaved changes and will be discarded if you switch repositories.`,
+          confirmLabel: "Discard & Switch",
+          danger: true,
+        });
+        if (!ok) return false;
+      }
+      // Keep the outgoing repository's session before its tabs are cleared.
+      get().saveCurrentSession();
+    }
+
+    // The backend focuses the other window and reports a redirect instead of
+    // letting two windows show the same repository.
+    try {
+      const result = await api.registerWindowRepo(path);
+      if (result.redirected) return false;
+    } catch (error) {
+      useGitStore.setState({ errorToast: asAppError(error) });
+      return false;
+    }
+
     const generation = activateRepo(path);
     const recentRepos = [path, ...get().recentRepos.filter((repo) => repo !== path)].slice(0, 10);
     localStorage.setItem("jetgit.activeRepo", path);
     localStorage.setItem("jetgit.recentRepos", JSON.stringify(recentRepos));
-    set({ activeRepo: path, recentRepos, directoryChildren: {}, expandedDirs: [] });
-    if (switched) {
-      useGitStore.setState({
-        status: null, branches: [], tags: [], logItems: [], selectedCommit: null, selectedHash: null, selectionMap: {},
-        commitMessage: "", amend: false, recentMessages: [], busyAction: null, errorToast: null,
-        logLoading: false, logHasMore: true, logBranch: null, logSearch: "", logQueryKey: null, logStale: false,
-        stashes: [], selectedStash: null, logPath: null,
-      });
-    }
+
+    const session = loadRepoSession(path);
+    set({
+      activeRepo: path,
+      recentRepos,
+      directoryChildren: {},
+      expandedDirs: session?.expandedDirs ?? [],
+      showIgnored: session?.showIgnored ?? false,
+      ...(session
+        ? { sidebarMode: session.sidebarMode, sidebarVisible: session.sidebarVisible, logVisible: session.logVisible }
+        : {}),
+    });
+
+    useEditorStore.getState().clearAllTabs();
+    useGitStore.setState({
+      status: null, branches: [], tags: [], logItems: [], selectedCommit: null, selectedHash: null, selectionMap: {},
+      commitMessage: "", amend: false, recentMessages: [], busyAction: null, errorToast: null,
+      logLoading: false, logHasMore: true, logBranch: null, logSearch: "", logQueryKey: null, logStale: false,
+      stashes: [], selectedStash: null, logPath: null,
+    });
+
     try {
       await api.watchRepo(path);
-      if (!isCurrentRepoRequest(path, generation)) return;
+      if (!isCurrentRepoRequest(path, generation)) return false;
       await Promise.all([get().loadDirectory(""), useGitStore.getState().refreshAll(path)]);
+      if (!isCurrentRepoRequest(path, generation)) return false;
+      if (session) await restoreSessionTabs(path, session, generation);
+      // Re-expand the restored directories now that the tree exists.
+      for (const dir of get().expandedDirs) await get().loadDirectory(dir);
     } catch (error) {
       if (isCurrentRepoRequest(path, generation)) useGitStore.setState({ errorToast: asAppError(error) });
+      return false;
+    }
+    return isCurrentRepoRequest(path, generation);
+  },
+  saveCurrentSession: () => {
+    if (sessionSaveTimer !== null) {
+      clearTimeout(sessionSaveTimer);
+      sessionSaveTimer = null;
+    }
+    const repoPath = get().activeRepo;
+    if (!repoPath) return;
+    const { sidebarMode, sidebarVisible, logVisible, expandedDirs, showIgnored } = get();
+    const { tabs, activeTabId, previewTabId } = useEditorStore.getState();
+    saveRepoSession({
+      repoPath,
+      updatedAt: Date.now(),
+      tabs: tabs.filter((tab) => tab.repoPath === repoPath).flatMap((tab) => serializeTabForSession(tab)),
+      activeTabId,
+      previewTabId,
+      expandedDirs,
+      showIgnored,
+      sidebarMode,
+      sidebarVisible,
+      logVisible,
+    });
+  },
+  scheduleSaveSession: () => {
+    if (!get().activeRepo) return;
+    if (sessionSaveTimer !== null) clearTimeout(sessionSaveTimer);
+    sessionSaveTimer = setTimeout(() => {
+      sessionSaveTimer = null;
+      get().saveCurrentSession();
+    }, 150);
+  },
+  bootstrapWindow: async () => {
+    let bootstrap = null;
+    try {
+      bootstrap = await api.getWindowBootstrap();
+    } catch {
+      // Not running inside Tauri (e.g. `vite dev` in a browser): fall back to
+      // the repository remembered in localStorage.
+      const remembered = typeof localStorage === "undefined" ? null : localStorage.getItem("jetgit.activeRepo");
+      if (remembered) await get().openRepo(remembered);
+      return;
+    }
+    // Only fall back to localStorage on the initial `main` window (e.g. upgrade
+    // before `windows.json` exists). Explicit blank windows (`repo-*`) stay empty.
+    const repoPath = bootstrap.initialRepo
+      ?? (bootstrap.label === "main" && typeof localStorage !== "undefined"
+        ? localStorage.getItem("jetgit.activeRepo")
+        : null);
+    if (!repoPath) return;
+    const opened = await get().openRepo(repoPath);
+    if (opened && bootstrap.initialFile) useEditorStore.getState().openSource(bootstrap.initialFile);
+  },
+  openRepoInNewWindow: async (path = null) => {
+    try {
+      await api.openNewWindow(path);
+    } catch (error) {
+      useGitStore.setState({ errorToast: asAppError(error) });
     }
   },
   loadDirectory: async (relDir = "") => {
@@ -115,18 +276,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({ expandedDirs: expanded
       ? state.expandedDirs.filter((path) => path !== relDir && !path.startsWith(`${relDir}/`))
       : [...state.expandedDirs, relDir] }));
+    get().scheduleSaveSession();
     if (!expanded && !get().directoryChildren[relDir]) await get().loadDirectory(relDir);
   },
   setShowIgnored: (showIgnored) => {
     set({ showIgnored, directoryChildren: {}, expandedDirs: [] });
+    get().scheduleSaveSession();
     void get().loadDirectory("");
   },
-  setSidebarMode: (sidebarMode) => { set({ sidebarMode, sidebarVisible: true }); saveLayout(get()); },
+  setSidebarMode: (sidebarMode) => { set({ sidebarMode, sidebarVisible: true }); saveLayout(get()); get().scheduleSaveSession(); },
   toggleSidebar: (mode) => {
     set((state) => ({ sidebarMode: mode, sidebarVisible: state.sidebarMode === mode ? !state.sidebarVisible : true }));
     saveLayout(get());
+    get().scheduleSaveSession();
   },
-  toggleLog: () => { set((state) => ({ logVisible: !state.logVisible })); saveLayout(get()); },
+  toggleLog: () => { set((state) => ({ logVisible: !state.logVisible })); saveLayout(get()); get().scheduleSaveSession(); },
   setQuickOpenVisible: (quickOpenVisible) => set({ quickOpenVisible }),
   setFindInFilesVisible: (findInFilesVisible) => set({ findInFilesVisible }),
   openTagDialog: (target = null) => set({ tagDialogOpen: true, tagDialogTarget: target }),

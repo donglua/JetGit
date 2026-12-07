@@ -1,14 +1,22 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type {
-  BlameLine, BranchCompareResult, BranchInfo, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
-  DirEntry, FileDiff, MergeConflictData, PushPreview, RepoChangedEvent, RepoStatus,
-  ResetMode, SearchFilesResponse, StashDetail, StashEntry, SyncResult, TagInfo, TextFileContent,
+  BlameLine, BranchCompareResult, BranchInfo, CliStatus, CommitDetail, CommitLogItem, CommitRequest, CommitResult,
+  DirEntry, DragHoverPayload, FileDiff, MergeConflictData, OpenFilePayload, OpenRepoPayload, PushPreview,
+  RegisterWindowRepoResult, RepoChangedEvent, RepoStatus, ResetMode, SearchFilesResponse, StashDetail,
+  StashEntry, SyncResult, TagInfo, TextFileContent, WindowBootstrap, WindowCloseRequest,
 } from "../types/ipc";
 
 export const api = {
+  getWindowBootstrap: () => invoke<WindowBootstrap>("get_window_bootstrap"),
   markFrontendReady: () => invoke<void>("mark_frontend_ready"),
-  confirmAppClose: () => invoke<void>("confirm_app_close"),
+  registerWindowRepo: (repoPath: string) => invoke<RegisterWindowRepoResult>("register_window_repo", { repoPath }),
+  openNewWindow: (repoPath: string | null = null) => invoke<void>("open_new_window", { repoPath }),
+  respondWindowClose: (allow: boolean) => invoke<void>("respond_window_close", { allow }),
+  getCliStatus: () => invoke<CliStatus>("get_cli_status"),
+  installCli: () => invoke<CliStatus>("install_cli"),
+  uninstallCli: () => invoke<CliStatus>("uninstall_cli"),
   getGitVersion: () => invoke<string>("get_git_version"),
   setGitExecutable: (path: string | null) => invoke<string>("set_git_executable", { path }),
   getStatus: (repoPath: string) => invoke<RepoStatus>("get_status", { repoPath }),
@@ -110,14 +118,33 @@ export const api = {
     invoke<void>("add_to_gitignore", { repoPath, pattern }),
 };
 
+function listenCurrentWindow<T>(event: string, callback: (payload: T) => void): Promise<UnlistenFn> {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    return Promise.resolve(() => {});
+  }
+  return getCurrentWebviewWindow().listen<T>(event, (received) => callback(received.payload));
+}
+
 export function onRepoChanged(callback: (event: RepoChangedEvent) => void): Promise<UnlistenFn> {
-  return listen<RepoChangedEvent>("repo:changed", (event) => callback(event.payload));
+  return listenCurrentWindow<RepoChangedEvent>("repo:changed", callback);
 }
 
 export function onCloseActiveRequested(callback: () => void): Promise<UnlistenFn> {
-  return listen("menu:close-active", () => callback());
+  return listenCurrentWindow("menu:close-active", () => callback());
 }
 
-export function onAppCloseRequested(callback: () => void): Promise<UnlistenFn> {
-  return listen("app:close-requested", () => callback());
+export function onWindowCloseRequested(callback: (request: WindowCloseRequest) => void): Promise<UnlistenFn> {
+  return listenCurrentWindow<WindowCloseRequest>("window:close-requested", callback);
+}
+
+export function onWindowOpenRepo(callback: (payload: OpenRepoPayload) => void): Promise<UnlistenFn> {
+  return listenCurrentWindow<OpenRepoPayload>("window:open-repo", callback);
+}
+
+export function onWindowOpenFile(callback: (payload: OpenFilePayload) => void): Promise<UnlistenFn> {
+  return listenCurrentWindow<OpenFilePayload>("window:open-file", callback);
+}
+
+export function onWindowDragHover(callback: (payload: DragHoverPayload) => void): Promise<UnlistenFn> {
+  return listenCurrentWindow<DragHoverPayload>("window:drag-hover", callback);
 }

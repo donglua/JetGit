@@ -1,7 +1,10 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { Archive, Folder, GitCommitHorizontal, History, Settings } from "lucide-react";
-import { useEffect, useRef } from "react";
-import { api, onAppCloseRequested, onCloseActiveRequested, onRepoChanged } from "../../api/tauri";
+import { useEffect, useRef, useState } from "react";
+import {
+  api, onCloseActiveRequested, onRepoChanged,
+  onWindowCloseRequested, onWindowDragHover, onWindowOpenFile, onWindowOpenRepo,
+} from "../../api/tauri";
 import DialogHost from "../../components/DialogHost";
 import NotificationHost from "../../components/NotificationHost";
 import SplitPane from "../../components/SplitPane";
@@ -12,7 +15,7 @@ import { useGitStore } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { shouldRefreshHistory } from "../../utils/repoEvents";
-import { canOpenPushDialog, isCloseShortcut, resolveCloseAction, resolveExitConfirmation, resolveKShortcut } from "../../utils/shortcuts";
+import { canOpenPushDialog, isCloseShortcut, isNewWindowShortcut, resolveCloseAction, resolveExitConfirmation, resolveKShortcut } from "../../utils/shortcuts";
 import CommitPanel from "../commit-panel/CommitPanel";
 import GitLogDrawer from "../git-log/GitLogDrawer";
 import ProjectTree from "../project-tree/ProjectTree";
@@ -32,6 +35,7 @@ export default function WorkbenchLayout() {
   const saveActiveTab = useEditorStore((state) => state.saveActiveTab);
   const lastCloseRef = useRef<{ source: "menu" | "keydown"; at: number } | null>(null);
   const exitPromptOpenRef = useRef(false);
+  const [dragActive, setDragActive] = useState(false);
 
   const triggerClose = (source: "menu" | "keydown") => {
     const now = Date.now();
@@ -50,7 +54,60 @@ export default function WorkbenchLayout() {
     }
   };
 
-  useEffect(() => { if (activeRepo && !status) void openRepo(activeRepo); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Ask this window whether it is safe to close, then let the backend decide
+  // whether the window closes or an application quit continues.
+  const answerWindowClose = async (reason: "window" | "quit") => {
+    if (exitPromptOpenRef.current) return;
+    const { tabs, dirtyContent } = useEditorStore.getState();
+    const dirtyPaths = tabs.filter((tab) => dirtyContent[tab.id] !== undefined).map((tab) => tab.path);
+    const { busyAction } = useGitStore.getState();
+    const confirmation = resolveExitConfirmation({ dirtyPaths, busyAction, scope: reason === "quit" ? "quit" : "window" });
+    if (!confirmation) {
+      useWorkspaceStore.getState().saveCurrentSession();
+      void api.respondWindowClose(true).catch(() => undefined);
+      return;
+    }
+    exitPromptOpenRef.current = true;
+    try {
+      const ok = await confirmAction(confirmation);
+      if (ok) useWorkspaceStore.getState().saveCurrentSession();
+      void api.respondWindowClose(ok).catch(() => undefined);
+    } finally {
+      exitPromptOpenRef.current = false;
+    }
+  };
+
+  // Register window-scoped listeners and restore this window's repository
+  // before announcing readiness so no early close/open event can be missed.
+  useEffect(() => {
+    let disposed = false;
+    const cleanups: Array<() => void> = [];
+    const register = (promise: Promise<() => void>) =>
+      promise.then((cleanup) => { if (disposed) cleanup(); else cleanups.push(cleanup); }).catch(() => undefined);
+
+    const listenersReady = Promise.all([
+      register(onCloseActiveRequested(() => { if (!disposed) triggerClose("menu"); })),
+      register(onWindowCloseRequested((request) => { if (!disposed) void answerWindowClose(request.reason); })),
+      register(onWindowOpenRepo((payload) => {
+        if (disposed) return;
+        void useWorkspaceStore.getState().openRepo(payload.repoPath, { force: true }).then((opened) => {
+          if (opened && payload.filePath) useEditorStore.getState().openSource(payload.filePath);
+        });
+      })),
+      register(onWindowOpenFile((payload) => { if (!disposed) useEditorStore.getState().openSource(payload.relPath); })),
+      register(onWindowDragHover((payload) => { if (!disposed) setDragActive(payload.active); })),
+    ]);
+
+    void Promise.all([
+      listenersReady,
+      useWorkspaceStore.getState().bootstrapWindow().catch(() => undefined),
+    ]).finally(() => {
+      if (!disposed) void api.markFrontendReady().catch(() => undefined);
+    });
+
+    return () => { disposed = true; for (const cleanup of cleanups) cleanup(); };
+  }, []);
+
   useEffect(() => {
     if (!activeRepo) return;
     let disposed = false;
@@ -88,51 +145,16 @@ export default function WorkbenchLayout() {
   }, [activeRepo, refreshStatus, refreshBranches, refreshTags, loadLog, refreshStashes, loadDirectory]);
 
   useEffect(() => {
-    let disposed = false;
-    let unlistenCloseActive: (() => void) | undefined;
-    let unlistenAppClose: (() => void) | undefined;
-
-    void onCloseActiveRequested(() => {
-      if (!disposed) triggerClose("menu");
-    }).then((cleanup) => { if (disposed) cleanup(); else unlistenCloseActive = cleanup; }).catch(() => undefined);
-
-    void onAppCloseRequested(async () => {
-      if (disposed || exitPromptOpenRef.current) return;
-      const { tabs, dirtyContent } = useEditorStore.getState();
-      const dirtyPaths = tabs.filter((tab) => dirtyContent[tab.id] !== undefined).map((tab) => tab.path);
-      const { busyAction } = useGitStore.getState();
-      const confirmation = resolveExitConfirmation({ dirtyPaths, busyAction });
-      if (!confirmation) {
-        void api.confirmAppClose().catch(() => undefined);
-        return;
-      }
-      exitPromptOpenRef.current = true;
-      try {
-        const ok = await confirmAction(confirmation);
-        if (ok) void api.confirmAppClose().catch(() => undefined);
-      } finally {
-        exitPromptOpenRef.current = false;
-      }
-    }).then((cleanup) => {
-      if (disposed) {
-        cleanup();
-        return;
-      }
-      unlistenAppClose = cleanup;
-      void api.markFrontendReady().catch(() => undefined);
-    }).catch(() => undefined);
-
-    return () => {
-      disposed = true;
-      unlistenCloseActive?.();
-      unlistenAppClose?.();
-    };
-  }, []);
-
-  useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey)) return;
       const key = event.key.toLowerCase();
+      if (isNewWindowShortcut(event)) {
+        event.preventDefault();
+        if (!("__TAURI_INTERNALS__" in window)) {
+          void useWorkspaceStore.getState().openRepoInNewWindow(null);
+        }
+        return;
+      }
       if (isCloseShortcut(event)) { event.preventDefault(); triggerClose("keydown"); return; }
       if (key === "1") { event.preventDefault(); toggleSidebar("project"); }
       if (key === "2") { event.preventDefault(); toggleSidebar("stash"); }
@@ -202,5 +224,13 @@ export default function WorkbenchLayout() {
     <FindInFilesDialog />
     <DialogHost />
     <NotificationHost />
+    {dragActive && <div
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center border-2 border-dashed border-accent bg-editor/70"
+    >
+      <div className="rounded-lg border border-line-strong bg-overlay px-4 py-3 text-ui font-medium text-primary shadow-overlay">
+        {activeRepo ? "Drop folder to open in new window" : "Drop folder to open repository"}
+      </div>
+    </div>}
   </div>;
 }

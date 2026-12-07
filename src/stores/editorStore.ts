@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { api } from "../api/tauri";
 import { asAppError } from "../types/ipc";
+import type { PersistedTab } from "../utils/repoSessionStore";
+import { normalizePathKey, serializeSessionTabs } from "../utils/repoSessionStore";
 import { moveItem } from "../utils/tabOps";
 import { confirmAction } from "./dialogStore";
 import { useGitStore } from "./gitStore";
@@ -44,6 +46,9 @@ interface EditorState {
   setDirtyContent: (id: string, content?: string) => void;
   setExternalConflict: (id: string, mtime?: number) => void;
   saveActiveTab: () => Promise<boolean>;
+  exportSessionTabs: () => PersistedTab[];
+  restoreSession: (repoPath: string, tabs: PersistedTab[], activeTabId: string | null, previewTabId: string | null) => void;
+  clearAllTabs: () => void;
 }
 
 const fileName = (path: string) => path.split("/").pop() ?? path;
@@ -60,6 +65,17 @@ function omitKeys<V>(record: Record<string, V>, removed: Set<string>): Record<st
 
 export function resetSaveQueuesForTests() {
   saveQueues.clear();
+}
+
+/**
+ * Rebuilds the persisted tab list for the current repository. `merge` tabs are
+ * live conflict state and are dropped by `serializeSessionTabs`.
+ */
+export function persistedTabsOf(tabs: WorkbenchTab[], repoPath: string): PersistedTab[] {
+  // Compare through the session store's normalized key so a trailing separator
+  // on either side cannot silently drop the whole session.
+  const key = normalizePathKey(repoPath);
+  return serializeSessionTabs(tabs.filter((tab) => normalizePathKey(tab.repoPath) === key));
 }
 
 export const useEditorStore = create<EditorState>((set, get) => ({
@@ -84,6 +100,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
       return { tabs: [...state.tabs, tab], activeTabId: id, previewTabId: preview ? id : state.previewTabId };
     });
+    useWorkspaceStore.getState().scheduleSaveSession();
   },
   openSource: (path, preview = false) => get().openTab({ type: "source", path }, preview),
   openSourceAtLine: (path, line, preview = false) => {
@@ -134,13 +151,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         externalConflictMtime: omitKeys(current.externalConflictMtime, removed),
       };
     });
+    useWorkspaceStore.getState().scheduleSaveSession();
   },
-  moveTab: (fromId, toId) => set((state) => {
-    const tabs = moveItem(state.tabs, state.tabs.findIndex((tab) => tab.id === fromId), state.tabs.findIndex((tab) => tab.id === toId));
-    return tabs === state.tabs ? {} : { tabs };
-  }),
-  setActiveTab: (activeTabId) => set({ activeTabId }),
-  promoteTab: (id) => set((state) => ({ previewTabId: state.previewTabId === id ? null : state.previewTabId })),
+  moveTab: (fromId, toId) => {
+    set((state) => {
+      const tabs = moveItem(state.tabs, state.tabs.findIndex((tab) => tab.id === fromId), state.tabs.findIndex((tab) => tab.id === toId));
+      return tabs === state.tabs ? {} : { tabs };
+    });
+    useWorkspaceStore.getState().scheduleSaveSession();
+  },
+  setActiveTab: (activeTabId) => { set({ activeTabId }); useWorkspaceStore.getState().scheduleSaveSession(); },
+  promoteTab: (id) => {
+    set((state) => ({ previewTabId: state.previewTabId === id ? null : state.previewTabId }));
+    useWorkspaceStore.getState().scheduleSaveSession();
+  },
   setDirtyContent: (id, content) => set((state) => ({
     dirtyContent: content === undefined
       ? Object.fromEntries(Object.entries(state.dirtyContent).filter(([key]) => key !== id))
@@ -182,4 +206,35 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (saveQueues.get(tab.id) === operation) saveQueues.delete(tab.id);
     }
   },
+  exportSessionTabs: () => {
+    const repoPath = useWorkspaceStore.getState().activeRepo;
+    if (!repoPath) return [];
+    return persistedTabsOf(get().tabs, repoPath);
+  },
+  restoreSession: (repoPath, persistedTabs, activeTabId, previewTabId) => {
+    const tabs: WorkbenchTab[] = [];
+    const seen = new Set<string>();
+    for (const entry of persistedTabs) {
+      // `merge` tabs hold live conflict state and are never restorable, even if a
+      // caller hands one over; duplicate entries would otherwise collide on id.
+      if (entry.type === "merge") continue;
+      const id = tabId({ ...entry, repoPath });
+      if (seen.has(id)) continue;
+      seen.add(id);
+      tabs.push({ ...entry, id, repoPath });
+    }
+    // A restored active tab that no longer exists (e.g. its file was deleted)
+    // falls back to the first surviving tab instead of showing an empty pane.
+    const restoredActive = activeTabId && seen.has(activeTabId)
+      ? activeTabId
+      : tabs[0]?.id ?? null;
+    set({
+      tabs,
+      activeTabId: restoredActive,
+      previewTabId: previewTabId && seen.has(previewTabId) ? previewTabId : null,
+      dirtyContent: {},
+      externalConflictMtime: {},
+    });
+  },
+  clearAllTabs: () => set({ tabs: [], activeTabId: null, previewTabId: null, dirtyContent: {}, externalConflictMtime: {} }),
 }));

@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { ChevronDown, Download, FileSearch, FolderOpen, GitBranch, GitPullRequest, LoaderCircle, Play, Search, Settings, Upload } from "lucide-react";
+import { ChevronDown, Download, FileSearch, FolderOpen, GitBranch, GitPullRequest, LoaderCircle, Play, Search, Settings, SquarePlus, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import { Button, IconButton } from "../../components/ui";
@@ -8,11 +8,12 @@ import { useGitStore } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { baseName, parentHint } from "../../utils/paths";
+import { formatShortcut, isMacPlatform } from "../../utils/platform";
 import { canOpenPushDialog } from "../../utils/shortcuts";
 import BranchPopover from "../branches/BranchPopover";
 
 export default function TopToolbar() {
-  const { activeRepo, recentRepos, openRepo, clearRecentRepos, setQuickOpenVisible, setFindInFilesVisible, setPushDialogOpen } = useWorkspaceStore();
+  const { activeRepo, recentRepos, openRepo, openRepoInNewWindow, clearRecentRepos, setQuickOpenVisible, setFindInFilesVisible, setPushDialogOpen } = useWorkspaceStore();
   const { status, busyAction, sync, abortOperation, continueRebase } = useGitStore();
   const { pullMode, setPullMode, setSettingsOpen } = useSettingsStore();
   const [branchesOpen, setBranchesOpen] = useState(false);
@@ -26,10 +27,23 @@ export default function TopToolbar() {
     if (typeof selected === "string") await openRepo(selected);
   };
   const repoName = activeRepo ? baseName(activeRepo) : "Open Repository";
+  // The overlay title bar only exists on macOS; elsewhere the traffic-light
+  // gutter would be wasted space.
+  const titleBarPadding = isMacPlatform() ? "pl-20" : "pl-3";
+  const newWindowShortcut = formatShortcut("Mod+N");
+  const otherRecentRepos = recentRepos.filter((repo) => repo !== activeRepo);
   const repoItems: MenuItem[] = [
-    { id: "open", label: "Open…", icon: FolderOpen, shortcut: "⌘O", onSelect: () => void chooseRepo() },
+    { id: "open", label: "Open…", icon: FolderOpen, shortcut: formatShortcut("Mod+O"), onSelect: () => void chooseRepo() },
+    { id: "new-window", label: "New Window", icon: SquarePlus, shortcut: newWindowShortcut, onSelect: () => void openRepoInNewWindow(null) },
     ...(recentRepos.length ? [{ type: "separator", id: "sep-1" }, { type: "header", id: "recent", label: "Recent Projects" }] as MenuItem[] : []),
     ...recentRepos.map((repo): MenuItem => ({ id: repo, label: baseName(repo), hint: parentHint(repo), checked: repo === activeRepo, onSelect: () => void openRepo(repo) })),
+    ...(otherRecentRepos.length ? [{ type: "separator", id: "sep-new" }, { type: "header", id: "recent-new-window", label: "Open in New Window" }, ...otherRecentRepos.map((repo): MenuItem => ({
+      id: `new-window-${repo}`,
+      label: baseName(repo),
+      hint: parentHint(repo),
+      icon: SquarePlus,
+      onSelect: () => void openRepoInNewWindow(repo),
+    }))] as MenuItem[] : []),
     ...(recentRepos.length > 1 ? [{ type: "separator", id: "sep-2" }, { id: "clear", label: "Clear Recent Projects", onSelect: clearRecentRepos }] as MenuItem[] : []),
   ];
   const SyncButton = ({ action, icon: Icon, label }: { action: "fetch" | "push"; icon: typeof Download; label: string }) => (
@@ -38,7 +52,7 @@ export default function TopToolbar() {
     </Button>
   );
   return (
-    <header className="relative flex h-11 shrink-0 items-center gap-2 border-b border-line bg-chrome pl-20 pr-3" data-tauri-drag-region>
+    <header className={`relative flex h-11 shrink-0 items-center gap-2 border-b border-line bg-chrome ${titleBarPadding} pr-3`} data-tauri-drag-region>
       <button
         type="button"
         ref={repoButtonRef}
