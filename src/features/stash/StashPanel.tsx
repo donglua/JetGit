@@ -75,7 +75,7 @@ function StashFileRow({ node, depth, collapsed, toggleCollapsed }: {
     >
       {node.isDirectory ? (isCollapsed ? <ChevronRight size={12} className="shrink-0 text-muted" /> : <ChevronDown size={12} className="shrink-0 text-muted" />) : <span className="w-3 shrink-0" />}
       {node.isDirectory ? <Folder size={13} strokeWidth={1.7} className="shrink-0 text-secondary" /> : <FileIcon name={node.name} size={13} />}
-      <span className={`truncate ${node.isDirectory ? "text-secondary" : vcsTextClass(node.file?.kind)}`}>{node.name}</span>
+      <span className={`truncate ${node.isDirectory ? "text-primary" : vcsTextClass(node.file?.kind)}`}>{node.name}</span>
       {node.file?.oldPath && <span className="rounded bg-hover px-1 font-mono text-[10px] text-muted">R</span>}
     </div>
     {node.isDirectory && !isCollapsed && <div role="group">{node.children.map((child) => <StashFileRow key={child.path} node={child} depth={depth + 1} collapsed={collapsed} toggleCollapsed={toggleCollapsed} />)}</div>}

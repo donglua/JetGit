@@ -30,7 +30,7 @@ function TreeEntry({ entry, depth, vcs, onContext }: { entry: DirEntry; depth: n
       onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } }}
       onDoubleClick={() => !entry.isDir && promoteTab(sourceId)}
       onContextMenu={(event) => onContext(event, entry)}
-      className={`group flex h-7 cursor-pointer items-center gap-1.5 pr-2 text-ui transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected text-primary shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : entry.isIgnored ? "text-disabled" : "text-secondary"}`}
+      className={`group flex h-7 cursor-pointer items-center gap-1.5 pr-2 text-ui transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected text-primary shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : entry.isIgnored ? "text-disabled" : "text-primary"}`}
       style={{ paddingLeft: 10 + depth * 14 }}
       title={entry.relPath}
       data-path={entry.relPath}
