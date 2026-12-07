@@ -58,6 +58,10 @@ pub async fn read_text_file(repo_path: String, rel_path: String) -> AppResult<Te
     crate::fs::file::read_text_file(Path::new(&repo_path), &rel_path).await
 }
 #[tauri::command]
+pub async fn stat_repo_paths(repo_path: String, rel_paths: Vec<String>) -> AppResult<Vec<bool>> {
+    crate::fs::file::stat_repo_paths(Path::new(&repo_path), &rel_paths).await
+}
+#[tauri::command]
 pub async fn write_text_file(
     repo_path: String,
     rel_path: String,

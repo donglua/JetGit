@@ -61,6 +61,13 @@ const handlers: Record<string, Handler> = {
     if (!file) throw { code: "NOT_FOUND", message: `${relPath} is not part of the demo project` };
     return file;
   },
+  stat_repo_paths: ({ relPaths }) => {
+    if (!Array.isArray(relPaths)) return [];
+    const files = new Set(allFiles());
+    return relPaths.map((relPath) =>
+      typeof relPath === "string" && (files.has(relPath) || readTextFile(relPath) !== null),
+    );
+  },
   write_text_file: () => forbidden("Saving files"),
   watch_repo: () => undefined,
   list_repo_files: () => allFiles(),

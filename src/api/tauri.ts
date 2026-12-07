@@ -33,6 +33,8 @@ export const api = {
     invoke<void>("reveal_in_finder", { repoPath, relPath }),
   readTextFile: (repoPath: string, relPath: string) =>
     invoke<TextFileContent>("read_text_file", { repoPath, relPath }),
+  statRepoPaths: (repoPath: string, relPaths: string[]) =>
+    invoke<boolean[]>("stat_repo_paths", { repoPath, relPaths }),
   writeTextFile: (repoPath: string, relPath: string, content: string) =>
     invoke<number>("write_text_file", { repoPath, relPath, content }),
   watchRepo: (repoPath: string) => invoke<void>("watch_repo", { repoPath }),

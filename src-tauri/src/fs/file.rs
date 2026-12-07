@@ -118,6 +118,31 @@ pub async fn read_text_file(repo: &Path, rel_path: &str) -> AppResult<TextFileCo
     })
 }
 
+pub async fn stat_repo_paths(repo: &Path, rel_paths: &[String]) -> AppResult<Vec<bool>> {
+    if rel_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let repo = repo.to_path_buf();
+    let paths = rel_paths.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let canonical_repo = std::fs::canonicalize(&repo)?;
+        let mut results = Vec::with_capacity(paths.len());
+        for rel in &paths {
+            let ok = match resolve_safe_path(&canonical_repo, rel) {
+                Ok(candidate) => match std::fs::canonicalize(&candidate) {
+                    Ok(resolved) if resolved.starts_with(&canonical_repo) => resolved.is_file(),
+                    _ => false,
+                },
+                Err(_) => false,
+            };
+            results.push(ok);
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(|e| AppError::InvalidRequest(format!("stat_repo_paths task failed: {e}")))?
+}
+
 pub(crate) async fn ensure_existing_parent(repo: &Path, target: &Path) -> AppResult<()> {
     let parent = target
         .parent()
@@ -323,5 +348,58 @@ mod tests {
             read_text_file(&repo, "linked-dir/secret.txt").await,
             Err(AppError::InvalidRequest(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn stat_repo_paths_checks_files_and_rejects_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/a.ts"), "hello").unwrap();
+
+        let results = stat_repo_paths(
+            repo,
+            &[
+                "src/a.ts".into(),
+                "src/missing.ts".into(),
+                "src".into(),
+                "../outside.txt".into(),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(results, vec![true, false, false, false]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stat_repo_paths_rejects_symlink_escapes_and_handles_empty() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TempDir::new().unwrap();
+        let repo = temp.path().join("repo");
+        let outside = temp.path().join("outside");
+        tokio::fs::create_dir_all(&repo).await.unwrap();
+        tokio::fs::create_dir_all(&outside).await.unwrap();
+        tokio::fs::write(repo.join("inside.txt"), "inside").await.unwrap();
+        tokio::fs::write(outside.join("secret.txt"), "secret").await.unwrap();
+        symlink(outside.join("secret.txt"), repo.join("linked-secret.txt")).unwrap();
+        symlink(&outside, repo.join("linked-dir")).unwrap();
+
+        assert_eq!(stat_repo_paths(&repo, &[]).await.unwrap(), Vec::<bool>::new());
+
+        let results = stat_repo_paths(
+            &repo,
+            &[
+                "inside.txt".into(),
+                "linked-secret.txt".into(),
+                "linked-dir/secret.txt".into(),
+                ".git/HEAD".into(),
+                "/etc/passwd".into(),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(results, vec![true, false, false, false, false]);
     }
 }
