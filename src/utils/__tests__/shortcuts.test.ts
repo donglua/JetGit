@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { RepoStatus } from "../../types/ipc";
-import { canOpenPushDialog, isCloseShortcut, isNewWindowShortcut, resolveCloseAction, resolveExitConfirmation, resolveKShortcut } from "../shortcuts";
+import {
+  canOpenPushDialog,
+  isCloseShortcut,
+  isNewWindowShortcut,
+  isRecentFilesShortcut,
+  resolveCloseAction,
+  resolveExitConfirmation,
+  resolveKShortcut,
+} from "../shortcuts";
 
 const baseEvent = {
   metaKey: false,
@@ -87,6 +95,17 @@ describe("isNewWindowShortcut", () => {
     expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "n", code: "KeyN" })).toBe(false);
     expect(isNewWindowShortcut({ ...baseEvent, key: "n", code: "KeyN" })).toBe(false);
     expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, key: "m", code: "KeyM" })).toBe(false);
+  });
+});
+
+describe("isRecentFilesShortcut", () => {
+  it("matches Cmd+E and Ctrl+E without extra modifiers", () => {
+    expect(isRecentFilesShortcut({ ...baseEvent, metaKey: true, key: "e", code: "KeyE" })).toBe(true);
+    expect(isRecentFilesShortcut({ ...baseEvent, ctrlKey: true, key: "E", code: "KeyE" })).toBe(true);
+    expect(isRecentFilesShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "e", code: "KeyE" })).toBe(false);
+    expect(isRecentFilesShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "e", code: "KeyE" })).toBe(false);
+    expect(isRecentFilesShortcut({ ...baseEvent, key: "e", code: "KeyE" })).toBe(false);
+    expect(isRecentFilesShortcut({ ...baseEvent, metaKey: true, key: "p", code: "KeyP" })).toBe(false);
   });
 });
 

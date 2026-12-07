@@ -49,6 +49,15 @@ export function isNewWindowShortcut(event: ShortcutKeyEvent): boolean {
 }
 
 /**
+ * Returns whether the event represents the `Cmd/Ctrl + E` recent-files shortcut.
+ */
+export function isRecentFilesShortcut(event: ShortcutKeyEvent): boolean {
+  if (!(event.metaKey || event.ctrlKey)) return false;
+  if (event.shiftKey || event.altKey) return false;
+  return event.key.toLowerCase() === "e";
+}
+
+/**
  * Picks the target to close on `Cmd/Ctrl + W`, never closing the main application window.
  */
 export function resolveCloseAction(state: { hasOpenDialog: boolean; activeTabId: string | null }): CloseAction {
