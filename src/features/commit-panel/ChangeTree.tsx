@@ -1,82 +1,163 @@
 import { ChevronDown, ChevronRight, FileCode, FileDiff, Folder, History, MoreHorizontal, RotateCcw, Trash2 } from "lucide-react";
-import { useMemo, useState, type MouseEvent } from "react";
+import { memo, useCallback, useMemo, useState, type MouseEvent, type RefObject } from "react";
 import { api } from "../../api/tauri";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import FileIcon from "../../components/FileIcon";
+import VirtualList from "../../components/VirtualList";
 import { Checkbox } from "../../components/ui";
 import { useContextMenu } from "../../components/useContextMenu";
 import { asAppError, type FileChange } from "../../types/ipc";
 import { useEditorStore } from "../../stores/editorStore";
 import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { buildDirectoryTree, collectLeafPaths, getCheckState, type ChangeTreeNode } from "../../utils/commitTree";
+import {
+  buildDirectoryTree,
+  collectLeafPaths,
+  computeCheckStateMap,
+  flattenChangeTree,
+  type ChangeTreeNode,
+  type CheckState,
+  type FlatChangeRow,
+} from "../../utils/commitTree";
 import { openPathHistory } from "../../utils/openHistory";
 import { vcsTextClass } from "../../utils/vcsStatus";
 
-function SelectionCheckbox({ node, disabled }: { node: ChangeTreeNode; disabled: boolean }) {
-  const selectionMap = useGitStore((state) => state.selectionMap);
-  const toggleFile = useGitStore((state) => state.toggleFile);
-  const toggleFolder = useGitStore((state) => state.toggleFolder);
-  const state = getCheckState(node, selectionMap);
-  return <Checkbox
-    indeterminate={state === "indeterminate"}
-    checked={state === "checked"} disabled={disabled}
-    aria-label={`Include ${node.name} in commit`}
-    onClick={(event) => event.stopPropagation()}
-    onChange={() => node.isDirectory ? toggleFolder(collectLeafPaths(node), state === "unchecked") : toggleFile(node.path)}
-  />;
+const getChangeRowKey = (row: FlatChangeRow) => `${row.node.isDirectory ? "d" : "f"}:${row.node.path}`;
+
+interface ChangeTreeRowProps {
+  row: FlatChangeRow;
+  rowHeight: number;
+  checkState: CheckState;
+  selected: boolean;
+  disabled: boolean;
+  onToggleCheck: (node: ChangeTreeNode, checkState: CheckState) => void;
+  onOpen: (node: ChangeTreeNode) => void;
+  onPromote: (node: ChangeTreeNode) => void;
+  onContext: (event: MouseEvent, node: ChangeTreeNode) => void;
 }
 
-function NodeRow({ node, depth, collapsed, toggleCollapsed, disabled, untracked, onContext }: {
-  node: ChangeTreeNode; depth: number; collapsed: Set<string>; toggleCollapsed: (path: string) => void;
-  disabled: boolean; untracked: boolean; onContext: (event: MouseEvent, node: ChangeTreeNode) => void;
-}) {
-  const repo = useWorkspaceStore((state) => state.activeRepo);
-  const openWorkingDiff = useEditorStore((state) => state.openWorkingDiff);
-  const promoteTab = useEditorStore((state) => state.promoteTab);
-  const activeTabId = useEditorStore((state) => state.activeTabId);
-  const isCollapsed = collapsed.has(node.path);
-  const selected = !node.isDirectory && activeTabId === `working-diff:${repo ?? ""}::${node.path}`;
+const ChangeTreeRow = memo(function ChangeTreeRow({
+  row,
+  rowHeight,
+  checkState,
+  selected,
+  disabled,
+  onToggleCheck,
+  onOpen,
+  onPromote,
+  onContext,
+}: ChangeTreeRowProps) {
+  const { node, depth, collapsed } = row;
   const color = `${vcsTextClass(node.file?.kind)} ${node.file?.kind === "deleted" ? "line-through" : ""}`;
-  const open = () => node.isDirectory ? toggleCollapsed(node.path) : openWorkingDiff(node.path, node.file?.oldPath, true);
-  return <>
+  return (
     <div
       role="treeitem"
-      aria-expanded={node.isDirectory ? !isCollapsed : undefined}
+      aria-level={depth + 1}
+      aria-expanded={node.isDirectory ? !collapsed : undefined}
       aria-selected={selected}
       tabIndex={0}
-      onClick={open}
-      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } }}
-      onDoubleClick={() => !node.isDirectory && promoteTab(`working-diff:${repo ?? ""}::${node.path}`)}
+      onClick={() => onOpen(node)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpen(node);
+        }
+      }}
+      onDoubleClick={() => onPromote(node)}
       onContextMenu={(event) => onContext(event, node)}
-      className={`group flex min-h-7 cursor-pointer items-center gap-1.5 py-0.5 pr-2 text-ui leading-snug transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
-      style={{ paddingLeft: 8 + depth * 13 }} title={node.file?.oldPath ? `${node.file.oldPath} → ${node.path}` : node.path}
+      className={`group flex cursor-pointer items-center gap-1.5 pr-2 text-ui leading-snug transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : ""}`}
+      style={{ height: rowHeight, paddingLeft: 8 + depth * 13 }}
+      title={node.file?.oldPath ? `${node.file.oldPath} → ${node.path}` : node.path}
     >
-      <SelectionCheckbox node={node} disabled={disabled} />
-      {node.isDirectory ? (isCollapsed ? <ChevronRight size={12} className="shrink-0 text-muted" /> : <ChevronDown size={12} className="shrink-0 text-muted" />) : <span className="w-3 shrink-0" />}
+      <Checkbox
+        indeterminate={checkState === "indeterminate"}
+        checked={checkState === "checked"}
+        disabled={disabled}
+        aria-label={`Include ${node.name} in commit`}
+        onClick={(event) => event.stopPropagation()}
+        onChange={() => onToggleCheck(node, checkState)}
+      />
+      {node.isDirectory ? (collapsed ? <ChevronRight size={12} className="shrink-0 text-muted" /> : <ChevronDown size={12} className="shrink-0 text-muted" />) : <span className="w-3 shrink-0" />}
       {node.isDirectory ? <Folder size={13} strokeWidth={1.7} className="shrink-0 text-secondary" /> : <FileIcon name={node.name} size={13} />}
       <span className={`truncate ${node.isDirectory ? "text-primary" : color}`}>{node.name}</span>
       {node.file?.oldPath && <span className="rounded bg-hover px-1 font-mono text-[10px] text-muted">R</span>}
       <button aria-label={`Actions for ${node.name}`} onClick={(event) => { event.stopPropagation(); onContext(event, node); }} className="ml-auto hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-active hover:text-primary group-hover:flex focus-visible:flex"><MoreHorizontal size={13} /></button>
     </div>
-    {node.isDirectory && !isCollapsed && <div role="group">{node.children.map((child) => <NodeRow key={child.path} node={child} depth={depth + 1} collapsed={collapsed} toggleCollapsed={toggleCollapsed} disabled={disabled} untracked={untracked} onContext={onContext} />)}</div>}
-  </>;
-}
+  );
+});
 
-export default function ChangeTree({ title, files, untracked = false }: { title: string; files: FileChange[]; untracked?: boolean }) {
+export default function ChangeTree({
+  title,
+  files,
+  untracked = false,
+  scrollContainerRef,
+}: {
+  title: string;
+  files: FileChange[];
+  untracked?: boolean;
+  scrollContainerRef?: RefObject<HTMLElement | null>;
+}) {
   const repo = useWorkspaceStore((state) => state.activeRepo);
-  const status = useGitStore((state) => state.status);
+  const statusState = useGitStore((state) => state.status?.state);
+  const selectionMap = useGitStore((state) => state.selectionMap);
+  const toggleFile = useGitStore((state) => state.toggleFile);
+  const toggleFolder = useGitStore((state) => state.toggleFolder);
   const refreshStatus = useGitStore((state) => state.refreshStatus);
   const rollbackFile = useGitStore((state) => state.rollbackFile);
   const rollbackFiles = useGitStore((state) => state.rollbackFiles);
   const openWorkingDiff = useEditorStore((state) => state.openWorkingDiff);
   const openSource = useEditorStore((state) => state.openSource);
+  const promoteTab = useEditorStore((state) => state.promoteTab);
+  const activeTabId = useEditorStore((state) => state.activeTabId);
+  const uiFontSize = useSettingsStore((state) => state.uiFontSize);
+  const rowHeight = Math.max(28, Math.ceil(uiFontSize * 1.45) + 6);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const { menu, openAt, close } = useContextMenu<ChangeTreeNode>();
   const nodes = useMemo(() => buildDirectoryTree(files), [files]);
-  const disabled = status?.state === "merging" || status?.state === "cherryPicking" || status?.state === "reverting" || status?.state === "rebasing";
-  const toggleCollapsed = (path: string) => setCollapsed((current) => { const next = new Set(current); if (next.has(path)) next.delete(path); else next.add(path); return next; });
+  const rows = useMemo(() => flattenChangeTree(nodes, collapsed), [nodes, collapsed]);
+  const checkStateMap = useMemo(() => computeCheckStateMap(nodes, selectionMap), [nodes, selectionMap]);
+  const disabled = statusState === "merging" || statusState === "cherryPicking" || statusState === "reverting" || statusState === "rebasing";
+  const workingPrefix = `working-diff:${repo ?? ""}::`;
+  const selectedPath = activeTabId?.startsWith(workingPrefix) ? activeTabId.slice(workingPrefix.length) : null;
+
+  const toggleCollapsed = useCallback((path: string) => {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }, []);
+
+  const handleToggleCheck = useCallback((node: ChangeTreeNode, checkState: CheckState) => {
+    if (node.isDirectory) toggleFolder(collectLeafPaths(node), checkState === "unchecked");
+    else toggleFile(node.path);
+  }, [toggleFolder, toggleFile]);
+
+  const handleOpen = useCallback((node: ChangeTreeNode) => {
+    if (node.isDirectory) toggleCollapsed(node.path);
+    else openWorkingDiff(node.path, node.file?.oldPath, true);
+  }, [toggleCollapsed, openWorkingDiff]);
+
+  const handlePromote = useCallback((node: ChangeTreeNode) => {
+    if (!node.isDirectory) promoteTab(`working-diff:${repo ?? ""}::${node.path}`);
+  }, [promoteTab, repo]);
+
+  const renderRow = useCallback((row: FlatChangeRow) => (
+    <ChangeTreeRow
+      row={row}
+      rowHeight={rowHeight}
+      checkState={checkStateMap.get(row.node.path) ?? "unchecked"}
+      selected={!row.node.isDirectory && row.node.path === selectedPath}
+      disabled={disabled}
+      onToggleCheck={handleToggleCheck}
+      onOpen={handleOpen}
+      onPromote={handlePromote}
+      onContext={openAt}
+    />
+  ), [rowHeight, checkStateMap, selectedPath, disabled, handleToggleCheck, handleOpen, handlePromote, openAt]);
   const action = async (kind: "diff" | "source" | "rollback" | "ignore" | "delete", node: ChangeTreeNode) => {
     if (!repo) return;
     try {
@@ -119,7 +200,15 @@ export default function ChangeTree({ title, files, untracked = false }: { title:
   if (!files.length) return null;
   return <section className="min-h-0 pt-1">
     <div className="flex h-7 items-center px-3 text-xs font-medium text-secondary">{title}<span className="ml-2 font-mono text-[10px] text-muted">{files.length}</span></div>
-    <div role="tree" aria-label={title}>{nodes.map((node) => <NodeRow key={node.path} node={node} depth={0} collapsed={collapsed} toggleCollapsed={toggleCollapsed} disabled={disabled} untracked={untracked} onContext={openAt} />)}</div>
+    <VirtualList
+      items={rows}
+      rowHeight={rowHeight}
+      renderRow={renderRow}
+      getKey={getChangeRowKey}
+      scrollContainerRef={scrollContainerRef}
+      role="tree"
+      ariaLabel={title}
+    />
     {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.payload)} onClose={close} label={`Actions for ${menu.payload.name}`} />}
   </section>;
 }

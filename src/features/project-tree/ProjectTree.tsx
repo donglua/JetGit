@@ -1,63 +1,119 @@
 import { ChevronDown, ChevronRight, Eye, EyeOff, FilePlus, Folder, FolderOpen, FolderPlus, History, MoreHorizontal } from "lucide-react";
-import { useMemo, useState, type MouseEvent } from "react";
+import { memo, useCallback, useMemo, useState, type MouseEvent } from "react";
 import { api } from "../../api/tauri";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import FileIcon from "../../components/FileIcon";
+import VirtualList from "../../components/VirtualList";
 import { useContextMenu } from "../../components/useContextMenu";
 import { Button, EmptyState, fieldClassName, IconButton, PanelHeader } from "../../components/ui";
-import { asAppError, type DirEntry } from "../../types/ipc";
+import { asAppError, type DirEntry, type FileChangeKind } from "../../types/ipc";
 import { useEditorStore } from "../../stores/editorStore";
 import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { buildVcsIndex, vcsTextClass, type VcsIndex } from "../../utils/vcsStatus";
+import { flattenProjectTree, type FlatProjectRow } from "../../utils/projectTreeRows";
+import { buildVcsIndex, vcsTextClass } from "../../utils/vcsStatus";
 import { openPathHistory } from "../../utils/openHistory";
 
-function TreeEntry({ entry, depth, vcs, onContext }: { entry: DirEntry; depth: number; vcs: VcsIndex; onContext: (event: MouseEvent, entry: DirEntry | null) => void }) {
-  const activeRepo = useWorkspaceStore((state) => state.activeRepo);
-  const expanded = useWorkspaceStore((state) => entry.isDir && state.expandedDirs.includes(entry.relPath));
-  const children = useWorkspaceStore((state) => (entry.isDir && expanded ? state.directoryChildren[entry.relPath] : undefined));
-  const sourceId = `source:${activeRepo ?? ""}::${entry.relPath}`;
-  const selected = useEditorStore((state) => !entry.isDir && state.activeTabId === sourceId);
-  const open = () =>
-    entry.isDir
-      ? void useWorkspaceStore.getState().toggleDirectory(entry.relPath)
-      : useEditorStore.getState().openSource(entry.relPath, true);
-  return <>
+const getProjectRowKey = (row: FlatProjectRow) => row.entry.relPath;
+
+interface ProjectTreeRowProps {
+  row: FlatProjectRow;
+  rowHeight: number;
+  selected: boolean;
+  vcsKind: FileChangeKind | undefined;
+  onOpen: (entry: DirEntry) => void;
+  onPromote: (entry: DirEntry) => void;
+  onContext: (event: MouseEvent, entry: DirEntry | null) => void;
+}
+
+const ProjectTreeRow = memo(function ProjectTreeRow({
+  row,
+  rowHeight,
+  selected,
+  vcsKind,
+  onOpen,
+  onPromote,
+  onContext,
+}: ProjectTreeRowProps) {
+  const { entry, depth, expanded } = row;
+  return (
     <div
       role="treeitem"
+      aria-level={depth + 1}
       aria-expanded={entry.isDir ? expanded : undefined}
       aria-selected={selected}
       tabIndex={0}
-      onClick={open}
-      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } }}
-      onDoubleClick={() => !entry.isDir && useEditorStore.getState().promoteTab(sourceId)}
+      onClick={() => onOpen(entry)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpen(entry);
+        }
+      }}
+      onDoubleClick={() => onPromote(entry)}
       onContextMenu={(event) => onContext(event, entry)}
-      className={`group flex min-h-7 cursor-pointer items-center gap-1.5 py-0.5 pr-2 text-ui leading-snug transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected text-primary shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : entry.isIgnored ? "text-disabled" : "text-primary"}`}
-      style={{ paddingLeft: 10 + depth * 14 }}
+      className={`group flex cursor-pointer items-center gap-1.5 pr-2 text-ui leading-snug transition-colors duration-150 hover:bg-hover ${selected ? "bg-selected text-primary shadow-[inset_2px_0_0_var(--accent)] hover:bg-selected" : entry.isIgnored ? "text-disabled" : "text-primary"}`}
+      style={{ height: rowHeight, paddingLeft: 10 + depth * 14 }}
       title={entry.relPath}
       data-path={entry.relPath}
     >
       {entry.isDir ? (expanded ? <ChevronDown size={12} className="shrink-0 text-muted" /> : <ChevronRight size={12} className="shrink-0 text-muted" />) : <span className="w-3 shrink-0" />}
       {entry.isDir ? (expanded ? <FolderOpen size={14} strokeWidth={1.7} className="shrink-0 text-secondary" /> : <Folder size={14} strokeWidth={1.7} className="shrink-0 text-secondary" />) : <FileIcon name={entry.name} />}
-      <span className={`truncate ${entry.isIgnored ? "text-disabled" : vcsTextClass(entry.isDir ? vcs.dirs.get(entry.relPath) : vcs.files.get(entry.relPath))}`}>{entry.name}</span>
+      <span className={`truncate ${entry.isIgnored ? "text-disabled" : vcsTextClass(vcsKind)}`}>{entry.name}</span>
       <button aria-label={`Actions for ${entry.name}`} onClick={(event) => { event.stopPropagation(); onContext(event, entry); }} className="ml-auto hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-active hover:text-primary group-hover:flex focus-visible:flex"><MoreHorizontal size={13} /></button>
     </div>
-    {entry.isDir && expanded && <div role="group">{(children ?? []).map((child) => <TreeEntry key={child.relPath} entry={child} depth={depth + 1} vcs={vcs} onContext={onContext} />)}</div>}
-  </>;
-}
+  );
+});
 
 export default function ProjectTree() {
   const activeRepo = useWorkspaceStore((state) => state.activeRepo);
-  const rootEntries = useWorkspaceStore((state) => state.directoryChildren[""]);
+  const directoryChildren = useWorkspaceStore((state) => state.directoryChildren);
+  const expandedDirs = useWorkspaceStore((state) => state.expandedDirs);
+  const rootEntries = directoryChildren[""];
   const showIgnored = useWorkspaceStore((state) => state.showIgnored);
+  const activeTabId = useEditorStore((state) => state.activeTabId);
   const status = useGitStore((state) => state.status);
+  const uiFontSize = useSettingsStore((state) => state.uiFontSize);
+  const rowHeight = Math.max(28, Math.ceil(uiFontSize * 1.45) + 6);
   const vcs = useMemo(() => buildVcsIndex(status), [status]);
+  const expandedSet = useMemo(() => new Set(expandedDirs), [expandedDirs]);
+  const rows = useMemo(() => flattenProjectTree(directoryChildren, expandedSet), [directoryChildren, expandedSet]);
+  const sourcePrefix = `source:${activeRepo ?? ""}::`;
+  const selectedRelPath = activeTabId?.startsWith(sourcePrefix) ? activeTabId.slice(sourcePrefix.length) : null;
+  const selectedIndex = useMemo(
+    () => (selectedRelPath ? rows.findIndex((row) => !row.entry.isDir && row.entry.relPath === selectedRelPath) : -1),
+    [rows, selectedRelPath],
+  );
   const { menu, openAt, close } = useContextMenu<DirEntry | null>();
   const [target, setTarget] = useState<DirEntry | null>(null);
   const [creating, setCreating] = useState<"file" | "folder" | null>(null);
   const [name, setName] = useState("");
   const [renaming, setRenaming] = useState(false);
+
+  const handleOpen = useCallback((entry: DirEntry) => {
+    if (entry.isDir) void useWorkspaceStore.getState().toggleDirectory(entry.relPath);
+    else useEditorStore.getState().openSource(entry.relPath, true);
+  }, []);
+
+  const handlePromote = useCallback((entry: DirEntry) => {
+    if (entry.isDir) return;
+    const repo = useWorkspaceStore.getState().activeRepo;
+    useEditorStore.getState().promoteTab(`source:${repo ?? ""}::${entry.relPath}`);
+  }, []);
+
+  const renderRow = useCallback((row: FlatProjectRow) => (
+    <ProjectTreeRow
+      row={row}
+      rowHeight={rowHeight}
+      selected={!row.entry.isDir && row.entry.relPath === selectedRelPath}
+      vcsKind={row.entry.isDir ? vcs.dirs.get(row.entry.relPath) : vcs.files.get(row.entry.relPath)}
+      onOpen={handleOpen}
+      onPromote={handlePromote}
+      onContext={openAt}
+    />
+  ), [rowHeight, selectedRelPath, vcs, handleOpen, handlePromote, openAt]);
   const refresh = async () => {
     const { expandedDirs, loadDirectory } = useWorkspaceStore.getState();
     await Promise.all(["", ...expandedDirs].map((dir) => loadDirectory(dir)));
@@ -92,10 +148,20 @@ export default function ProjectTree() {
       <IconButton label="New folder" size="sm" onClick={() => { setTarget(null); setCreating("folder"); }}><FolderPlus size={14} /></IconButton>
       <IconButton label={showIgnored ? "Hide ignored files" : "Show ignored files"} selected={showIgnored} size="sm" onClick={() => useWorkspaceStore.getState().setShowIgnored(!showIgnored)}>{showIgnored ? <Eye size={14} /> : <EyeOff size={14} />}</IconButton>
     </>} />
-    <div role="tree" aria-label="Project files" className="min-h-0 flex-1 overflow-auto py-1.5" onContextMenu={(event) => openAt(event, null)}>
-      {(rootEntries ?? []).map((entry) => <TreeEntry key={entry.relPath} entry={entry} depth={0} vcs={vcs} onContext={openAt} />)}
-      {activeRepo && !rootEntries?.length && <EmptyState compact icon={FolderOpen} title="Empty directory" description="Create a file or folder to start building your project." />}
-    </div>
+    <VirtualList
+      items={rows}
+      rowHeight={rowHeight}
+      renderRow={renderRow}
+      getKey={getProjectRowKey}
+      scrollToIndex={selectedIndex >= 0 ? selectedIndex : null}
+      role="tree"
+      ariaLabel="Project files"
+      className="min-h-0 flex-1 py-1.5"
+      onContextMenu={(event) => openAt(event, null)}
+      emptyState={activeRepo && !rootEntries?.length
+        ? <EmptyState compact icon={FolderOpen} title="Empty directory" description="Create a file or folder to start building your project." />
+        : undefined}
+    />
     {menu && <ContextMenu x={menu.x} y={menu.y} onClose={close} label="Project actions" items={[
       { id: "new-file", label: "New File…", icon: FilePlus, onSelect: () => { setTarget(menu.payload); setCreating("file"); } },
       { id: "new-folder", label: "New Folder…", icon: FolderPlus, onSelect: () => { setTarget(menu.payload); setCreating("folder"); } },
