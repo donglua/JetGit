@@ -69,6 +69,7 @@ pub async fn cherry_pick(repo: &Path, hash: &str) -> AppResult<SyncResult> {
     )
     .await?;
     if output.exit_code == 0 || has_unmerged_conflicts(repo).await? {
+        crate::git::log::invalidate_log_cache(repo);
         return Ok(SyncResult {
             stdout: output.stdout_lossy(),
             stderr: output.stderr_lossy(),
@@ -101,6 +102,7 @@ pub async fn revert_commit(
     )
     .await?;
     if output.exit_code == 0 || has_unmerged_conflicts(repo).await? {
+        crate::git::log::invalidate_log_cache(repo);
         return Ok(SyncResult {
             stdout: output.stdout_lossy(),
             stderr: output.stderr_lossy(),
@@ -112,6 +114,7 @@ pub async fn revert_commit(
 pub async fn reset_to_commit(repo: &Path, hash: &str, mode: ResetMode) -> AppResult<()> {
     validate_revision(hash)?;
     GitRunner::run(repo, &["reset", mode.flag(), hash], GitRunOptions::default()).await?;
+    crate::git::log::invalidate_log_cache(repo);
     Ok(())
 }
 
@@ -127,6 +130,7 @@ pub async fn rebase_branch(repo: &Path, onto: &str) -> AppResult<SyncResult> {
     )
     .await?;
     if output.exit_code == 0 || has_unmerged_conflicts(repo).await? {
+        crate::git::log::invalidate_log_cache(repo);
         return Ok(SyncResult {
             stdout: output.stdout_lossy(),
             stderr: output.stderr_lossy(),
@@ -151,6 +155,7 @@ pub async fn continue_rebase(repo: &Path) -> AppResult<SyncResult> {
     )
     .await?;
     if output.exit_code == 0 || has_unmerged_conflicts(repo).await? {
+        crate::git::log::invalidate_log_cache(repo);
         return Ok(SyncResult {
             stdout: output.stdout_lossy(),
             stderr: output.stderr_lossy(),

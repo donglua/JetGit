@@ -479,6 +479,7 @@ pub async fn apply_merge_resolution(
         GitRunOptions::default(),
     )
     .await?;
+    crate::git::log::invalidate_log_cache(&repo);
     Ok(())
 }
 

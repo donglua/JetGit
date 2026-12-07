@@ -202,6 +202,7 @@ pub async fn checkout_branch(repo: &Path, name: &str) -> AppResult<()> {
     let local_ref = format!("refs/heads/{name}");
     if reference_exists(repo, &local_ref).await? {
         GitRunner::run(repo, &["switch", "--", name], GitRunOptions::default()).await?;
+        log::invalidate_log_cache(repo);
         return Ok(());
     }
 
@@ -224,11 +225,13 @@ pub async fn checkout_branch(repo: &Path, name: &str) -> AppResult<()> {
             )
             .await?;
         }
+        log::invalidate_log_cache(repo);
         return Ok(());
     }
 
     // Preserve Git's unique-remote DWIM behavior for an unqualified name.
     GitRunner::run(repo, &["switch", "--", name], GitRunOptions::default()).await?;
+    log::invalidate_log_cache(repo);
     Ok(())
 }
 
@@ -252,6 +255,7 @@ pub async fn create_branch(
         args.push(start);
     }
     GitRunner::run(repo, &args, GitRunOptions::default()).await?;
+    log::invalidate_log_cache(repo);
     Ok(())
 }
 
@@ -263,6 +267,7 @@ pub async fn delete_branch(repo: &Path, name: &str, force: bool) -> AppResult<()
         GitRunOptions::default(),
     )
     .await?;
+    log::invalidate_log_cache(repo);
     Ok(())
 }
 
@@ -278,6 +283,7 @@ pub async fn merge_branch(repo: &Path, name: &str) -> AppResult<SyncResult> {
     )
     .await?;
     if output.exit_code == 0 {
+        log::invalidate_log_cache(repo);
         return Ok(SyncResult::from_output(&output));
     }
 
@@ -291,6 +297,7 @@ pub async fn merge_branch(repo: &Path, name: &str) -> AppResult<SyncResult> {
     )
     .await?;
     if conflicts.stdout.iter().any(|byte| *byte != 0) {
+        log::invalidate_log_cache(repo);
         return Ok(SyncResult::from_output(&output));
     }
     Err(output_error("git merge", &output))
@@ -313,6 +320,7 @@ pub async fn abort_operation(repo: &Path) -> AppResult<()> {
             ));
         };
     GitRunner::run(repo, &operation, GitRunOptions::default()).await?;
+    log::invalidate_log_cache(repo);
     Ok(())
 }
 
@@ -326,6 +334,7 @@ pub async fn git_fetch(repo: &Path) -> AppResult<SyncResult> {
         },
     )
     .await?;
+    log::invalidate_log_cache(repo);
     Ok(SyncResult::from_output(&output))
 }
 
@@ -339,6 +348,7 @@ pub async fn git_pull(repo: &Path, rebase: bool) -> AppResult<SyncResult> {
         },
     )
     .await?;
+    log::invalidate_log_cache(repo);
     Ok(SyncResult::from_output(&output))
 }
 
@@ -566,6 +576,7 @@ pub async fn git_push(
         },
     )
     .await?;
+    log::invalidate_log_cache(repo);
     Ok(SyncResult::from_output(&output))
 }
 

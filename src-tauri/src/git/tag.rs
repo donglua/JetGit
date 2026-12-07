@@ -138,12 +138,14 @@ pub async fn create_tag(
         args.push(t);
     }
     GitRunner::run(repo, &args, GitRunOptions::default()).await?;
+    crate::git::log::invalidate_log_cache(repo);
     Ok(())
 }
 
 pub async fn delete_tag(repo: &Path, name: &str) -> AppResult<()> {
     validate_tag_name(repo, name).await?;
     GitRunner::run(repo, &["tag", "-d", name], GitRunOptions::default()).await?;
+    crate::git::log::invalidate_log_cache(repo);
     Ok(())
 }
 
@@ -158,6 +160,7 @@ pub async fn push_tag(repo: &Path, name: &str, remote: Option<&str>) -> AppResul
     };
     let refspec = format!("refs/tags/{name}");
     let out = GitRunner::run(repo, &["push", &remote, &refspec], GitRunOptions::default()).await?;
+    crate::git::log::invalidate_log_cache(repo);
     Ok(SyncResult {
         stdout: out.stdout_lossy(),
         stderr: out.stderr_lossy(),

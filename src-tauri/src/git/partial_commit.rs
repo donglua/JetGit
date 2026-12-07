@@ -342,6 +342,7 @@ pub async fn execute_commit(repo: &Path, req: CommitRequest) -> AppResult<Commit
             options(None, Some(req.message.into_bytes()), false),
         )
         .await?;
+        crate::git::log::invalidate_log_cache(repo);
         return commit_result(repo).await;
     }
     if req.amend && status.is_unborn_head {
@@ -603,6 +604,7 @@ pub async fn execute_commit(repo: &Path, req: CommitRequest) -> AppResult<Commit
     )
     .await?;
     sync_selected_paths_to_real_index(repo, &index, &req.selections).await?;
+    crate::git::log::invalidate_log_cache(repo);
     commit_result(repo).await
 }
 

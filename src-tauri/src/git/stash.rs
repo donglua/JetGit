@@ -128,6 +128,7 @@ pub async fn create_stash(
     if output.stdout_lossy().contains("No local changes to save") {
         return Err(AppError::NothingToCommit);
     }
+    crate::git::log::invalidate_log_cache(repo);
     Ok(())
 }
 
@@ -144,6 +145,7 @@ pub async fn apply_stash(repo: &Path, reference: &str, pop: bool) -> AppResult<S
     )
     .await?;
     if output.exit_code == 0 {
+        crate::git::log::invalidate_log_cache(repo);
         return Ok(SyncResult {
             stdout: output.stdout_lossy(),
             stderr: output.stderr_lossy(),
@@ -159,6 +161,7 @@ pub async fn apply_stash(repo: &Path, reference: &str, pop: bool) -> AppResult<S
     )
     .await?;
     if conflicts.stdout.iter().any(|byte| *byte != 0) {
+        crate::git::log::invalidate_log_cache(repo);
         return Ok(SyncResult {
             stdout: output.stdout_lossy(),
             stderr: output.stderr_lossy(),
@@ -181,6 +184,7 @@ pub async fn drop_stash(repo: &Path, reference: &str) -> AppResult<()> {
         GitRunOptions::default(),
     )
     .await?;
+    crate::git::log::invalidate_log_cache(repo);
     Ok(())
 }
 

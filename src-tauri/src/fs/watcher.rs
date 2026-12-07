@@ -146,6 +146,9 @@ fn flush_pending<F>(
         if fs_changed {
             crate::fs::search::invalidate_file_index_cache(task_repo);
         }
+        if git_changed {
+            crate::git::log::invalidate_log_cache(task_repo);
+        }
         let paths = if overflowed {
             Vec::new()
         } else {

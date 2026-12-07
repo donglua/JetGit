@@ -1,12 +1,105 @@
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
 use crate::git::runner::{GitRunOptions, GitRunner};
 
+pub const MAX_LOG_HASH_CACHE_ENTRIES: usize = 10_000;
+pub const MAX_COMMIT_DETAIL_FILES: usize = 2_000;
+const LOG_HASH_CACHE_CAPACITY: usize = 4;
+const LOG_HASH_CACHE_TTL: Duration = Duration::from_secs(30);
+
 pub(crate) const LOG_FORMAT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1e%x00";
 const DETAIL_FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%B%x00";
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct LogQueryKey {
+    repo: PathBuf,
+    branch_filter: Option<String>,
+    search: Option<String>,
+    path_filter: Option<String>,
+}
+
+struct CachedLogHashes {
+    hashes: Arc<Vec<String>>,
+    expires_at: Instant,
+    last_accessed: u64,
+}
+
+struct LogHashIndexCache {
+    entries: HashMap<LogQueryKey, CachedLogHashes>,
+    tick: u64,
+}
+
+impl LogHashIndexCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::with_capacity(LOG_HASH_CACHE_CAPACITY),
+            tick: 0,
+        }
+    }
+
+    fn get(&mut self, key: &LogQueryKey) -> Option<Arc<Vec<String>>> {
+        let now = Instant::now();
+        if self
+            .entries
+            .get(key)
+            .is_some_and(|entry| entry.expires_at <= now)
+        {
+            self.entries.remove(key);
+            return None;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let entry = self.entries.get_mut(key)?;
+        entry.last_accessed = tick;
+        Some(Arc::clone(&entry.hashes))
+    }
+
+    fn insert(&mut self, key: LogQueryKey, hashes: Vec<String>) -> Arc<Vec<String>> {
+        let now = Instant::now();
+        self.entries.retain(|_, entry| entry.expires_at > now);
+        if !self.entries.contains_key(&key) && self.entries.len() >= LOG_HASH_CACHE_CAPACITY {
+            if let Some(lru_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_accessed)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&lru_key);
+            }
+        }
+        self.tick = self.tick.wrapping_add(1);
+        let hashes = Arc::new(hashes);
+        self.entries.insert(
+            key,
+            CachedLogHashes {
+                hashes: Arc::clone(&hashes),
+                expires_at: now + LOG_HASH_CACHE_TTL,
+                last_accessed: self.tick,
+            },
+        );
+        hashes
+    }
+}
+
+static LOG_HASH_CACHE: OnceLock<Mutex<LogHashIndexCache>> = OnceLock::new();
+
+fn log_hash_cache() -> &'static Mutex<LogHashIndexCache> {
+    LOG_HASH_CACHE.get_or_init(|| Mutex::new(LogHashIndexCache::new()))
+}
+
+pub fn invalidate_log_cache(repo: &Path) {
+    let canonical = std::fs::canonicalize(repo).ok();
+    let mut cache = log_hash_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.entries.retain(|key, _| {
+        key.repo != repo && canonical.as_ref().is_none_or(|canon| key.repo != *canon)
+    });
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +132,10 @@ pub struct CommitDetail {
     pub timestamp: i64,
     pub full_message: String,
     pub files: Vec<CommitFileChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_files: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_truncated: Option<bool>,
 }
 
 fn parse_error(message: impl Into<String>) -> AppError {
@@ -133,6 +230,76 @@ pub async fn get_log_page(
             return Err(parse_error("Invalid path filter"));
         }
     }
+    let effective_limit = limit.min(1000);
+    if clean_path.is_none() && skip.saturating_add(effective_limit) <= MAX_LOG_HASH_CACHE_ENTRIES {
+        let canonical_repo = tokio::fs::canonicalize(repo)
+            .await
+            .unwrap_or_else(|_| repo.to_path_buf());
+        let key = LogQueryKey {
+            repo: canonical_repo,
+            branch_filter: branch_filter.map(ToOwned::to_owned),
+            search: search.map(ToOwned::to_owned),
+            path_filter: None,
+        };
+        let cached = {
+            let mut cache = log_hash_cache().lock().unwrap_or_else(|e| e.into_inner());
+            cache.get(&key)
+        };
+        let hashes = match cached {
+            Some(hashes) => hashes,
+            None => {
+                let cache_max_count = format!("--max-count={MAX_LOG_HASH_CACHE_ENTRIES}");
+                let grep = search.map(|query| format!("--grep={query}"));
+                let mut rev_list_args = vec!["rev-list", "--date-order", &cache_max_count];
+                if let Some(grep) = grep.as_deref() {
+                    rev_list_args.push(grep);
+                }
+                if let Some(branch) = branch_filter {
+                    rev_list_args.push(branch);
+                } else {
+                    rev_list_args.push("--all");
+                }
+                rev_list_args.push("--");
+                let output = GitRunner::run(
+                    repo,
+                    &rev_list_args,
+                    GitRunOptions {
+                        read_only: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+                let fetched: Vec<String> = String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                let mut cache = log_hash_cache().lock().unwrap_or_else(|e| e.into_inner());
+                cache.insert(key, fetched)
+            }
+        };
+
+        let start = skip.min(hashes.len());
+        let end = start.saturating_add(effective_limit).min(hashes.len());
+        let page_hashes = &hashes[start..end];
+        if page_hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let stdin_data = page_hashes.join("\n").into_bytes();
+        let output = GitRunner::run(
+            repo,
+            &["log", "--no-walk=unsorted", "--stdin", LOG_FORMAT],
+            GitRunOptions {
+                read_only: true,
+                stdin_data: Some(stdin_data),
+                ..Default::default()
+            },
+        )
+        .await?;
+        return parse_log_page(&output.stdout);
+    }
+
     // `--follow` only works for a single path, and git rejects it for directories.
     let is_dir = match clean_path {
         Some(path) => tokio::fs::metadata(repo.join(path))
@@ -142,7 +309,7 @@ pub async fn get_log_page(
         None => false,
     };
 
-    let max_count = format!("--max-count={}", limit.min(1000));
+    let max_count = format!("--max-count={effective_limit}");
     let skip = format!("--skip={skip}");
     let grep = search.map(|query| format!("--grep={query}"));
     let mut args = vec!["log", "--date-order", LOG_FORMAT, &max_count, &skip];
@@ -260,17 +427,32 @@ pub async fn get_commit_files(repo: &Path, hash: &str) -> AppResult<Vec<CommitFi
     parse_name_status_z(&output.stdout)
 }
 
+pub(crate) fn truncate_commit_files(
+    mut files: Vec<CommitFileChange>,
+) -> (Vec<CommitFileChange>, Option<usize>, Option<bool>) {
+    if files.len() > MAX_COMMIT_DETAIL_FILES {
+        let orig = files.len();
+        files.truncate(MAX_COMMIT_DETAIL_FILES);
+        (files, Some(orig), Some(true))
+    } else {
+        (files, None, None)
+    }
+}
+
 pub async fn get_commit_detail(repo: &Path, hash: &str) -> AppResult<CommitDetail> {
     validate_revision(hash)?;
-    let output = GitRunner::run(
-        repo,
-        &["show", "--no-patch", DETAIL_FORMAT, hash, "--"],
-        GitRunOptions {
-            read_only: true,
-            ..Default::default()
-        },
-    )
-    .await?;
+    let show_args = ["show", "--no-patch", DETAIL_FORMAT, hash, "--"];
+    let (output, files) = tokio::try_join!(
+        GitRunner::run(
+            repo,
+            &show_args,
+            GitRunOptions {
+                read_only: true,
+                ..Default::default()
+            },
+        ),
+        get_commit_files(repo, hash),
+    )?;
     let record = output
         .stdout
         .split(|byte| *byte == 0)
@@ -290,7 +472,7 @@ pub async fn get_commit_detail(repo: &Path, hash: &str) -> AppResult<CommitDetai
     let full_message = String::from_utf8_lossy(fields[5])
         .trim_end_matches('\n')
         .to_string();
-    let files = get_commit_files(repo, hash).await?;
+    let (files, total_files, files_truncated) = truncate_commit_files(files);
     Ok(CommitDetail {
         hash: String::from_utf8_lossy(fields[0]).into_owned(),
         parents: String::from_utf8_lossy(fields[1])
@@ -302,6 +484,8 @@ pub async fn get_commit_detail(repo: &Path, hash: &str) -> AppResult<CommitDetai
         timestamp,
         full_message,
         files,
+        total_files,
+        files_truncated,
     })
 }
 
@@ -535,5 +719,93 @@ mod tests {
             .map(|item| item.subject)
             .collect();
         assert_eq!(subjects, vec!["add sub".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn cached_hash_index_pagination_matches_skip_order_exactly() {
+        let temp = TempDir::new().unwrap();
+        let repo = temp.path();
+        git(repo, &["init", "--quiet", "-b", "main"]).await;
+        git(repo, &["config", "user.name", "JetGit Tests"]).await;
+        git(repo, &["config", "user.email", "jetgit@example.invalid"]).await;
+
+        let mut ts = 1_700_100_000i64;
+        git_at(repo, &["commit", "--allow-empty", "-m", "c-01-root"], ts).await;
+        git(repo, &["checkout", "--quiet", "-b", "feature"]).await;
+        ts += 10;
+        git_at(repo, &["commit", "--allow-empty", "-m", "c-02-feat"], ts).await;
+
+        // Add 10 more interleaved commits (total = 12).
+        for i in 1..=5 {
+            git(repo, &["checkout", "--quiet", "main"]).await;
+            ts += 10;
+            git_at(
+                repo,
+                &["commit", "--allow-empty", "-m", &format!("c-main-{i}")],
+                ts,
+            )
+            .await;
+
+            git(repo, &["checkout", "--quiet", "feature"]).await;
+            ts += 10;
+            git_at(
+                repo,
+                &["commit", "--allow-empty", "-m", &format!("c-feat-{i}")],
+                ts,
+            )
+            .await;
+        }
+
+        let full = get_log_page(repo, None, None, None, 0, 12).await.unwrap();
+        assert_eq!(full.len(), 12);
+
+        invalidate_log_cache(repo);
+
+        let mut paged = Vec::new();
+        for skip in [0, 4, 8] {
+            let page = get_log_page(repo, None, None, None, skip, 4).await.unwrap();
+            assert_eq!(page.len(), 4);
+            paged.extend(page);
+        }
+        assert_eq!(paged, full);
+
+        let empty_page = get_log_page(repo, None, None, None, 12, 4).await.unwrap();
+        assert!(empty_page.is_empty());
+
+        ts += 100;
+        git_at(repo, &["commit", "--allow-empty", "-m", "c-13-latest"], ts).await;
+        invalidate_log_cache(repo);
+
+        let refreshed = get_log_page(repo, None, None, None, 0, 4).await.unwrap();
+        assert_eq!(refreshed.len(), 4);
+        assert_eq!(refreshed[0].subject, "c-13-latest");
+    }
+
+    #[test]
+    fn truncates_commit_detail_files_above_limit() {
+        let exact: Vec<CommitFileChange> = (0..MAX_COMMIT_DETAIL_FILES)
+            .map(|i| CommitFileChange {
+                path: format!("file_{i}.txt"),
+                old_path: None,
+                status: 'M',
+            })
+            .collect();
+        let (exact_files, exact_total, exact_truncated) = truncate_commit_files(exact);
+        assert_eq!(exact_files.len(), MAX_COMMIT_DETAIL_FILES);
+        assert_eq!(exact_total, None);
+        assert_eq!(exact_truncated, None);
+
+        let orig_len = MAX_COMMIT_DETAIL_FILES + 25;
+        let files: Vec<CommitFileChange> = (0..orig_len)
+            .map(|i| CommitFileChange {
+                path: format!("file_{i}.txt"),
+                old_path: None,
+                status: 'M',
+            })
+            .collect();
+        let (truncated, total_files, files_truncated) = truncate_commit_files(files);
+        assert_eq!(truncated.len(), MAX_COMMIT_DETAIL_FILES);
+        assert_eq!(total_files, Some(orig_len));
+        assert_eq!(files_truncated, Some(true));
     }
 }
