@@ -1,6 +1,13 @@
 import { create } from "zustand";
 import { api } from "../api/tauri";
 import { asAppError } from "../types/ipc";
+import {
+  MAX_RECENT_FILES,
+  recordRecentFile,
+  removeRecentFile as removeRecentEntry,
+  toRecentFileEntry,
+  type RecentFileEntry,
+} from "../utils/recentFiles";
 import type { PersistedTab } from "../utils/repoSessionStore";
 import { normalizePathKey, serializeSessionTabs } from "../utils/repoSessionStore";
 import { moveItem } from "../utils/tabOps";
@@ -27,6 +34,7 @@ interface EditorState {
   tabs: WorkbenchTab[];
   activeTabId: string | null;
   previewTabId: string | null;
+  recentFiles: RecentFileEntry[];
   dirtyContent: Record<string, string>;
   externalConflictMtime: Record<string, number>;
   openTab: (tab: Omit<WorkbenchTab, "id" | "title" | "repoPath"> & { id?: string; title?: string; repoPath?: string }, preview?: boolean) => void;
@@ -38,6 +46,8 @@ interface EditorState {
   openCompare: (baseRef: string, targetRef: string) => void;
   openRangeDiff: (baseRef: string, targetRef: string, path: string, oldPath?: string | null, preview?: boolean) => void;
   openMerge: (path: string) => void;
+  openRecentFile: (entry: RecentFileEntry) => void;
+  removeRecentFile: (id: string) => void;
   closeTab: (id: string) => Promise<void>;
   closeTabs: (ids: string[]) => Promise<void>;
   moveTab: (fromId: string, toId: string) => void;
@@ -47,7 +57,14 @@ interface EditorState {
   setExternalConflict: (id: string, mtime?: number) => void;
   saveActiveTab: () => Promise<boolean>;
   exportSessionTabs: () => PersistedTab[];
-  restoreSession: (repoPath: string, tabs: PersistedTab[], activeTabId: string | null, previewTabId: string | null) => void;
+  exportSessionRecentTabs: () => PersistedTab[];
+  restoreSession: (
+    repoPath: string,
+    tabs: PersistedTab[],
+    activeTabId: string | null,
+    previewTabId: string | null,
+    persistedRecentTabs?: PersistedTab[],
+  ) => void;
   clearAllTabs: () => void;
 }
 
@@ -79,26 +96,35 @@ export function persistedTabsOf(tabs: WorkbenchTab[], repoPath: string): Persist
 }
 
 export const useEditorStore = create<EditorState>((set, get) => ({
-  tabs: [], activeTabId: null, previewTabId: null, dirtyContent: {}, externalConflictMtime: {},
+  tabs: [], activeTabId: null, previewTabId: null, recentFiles: [], dirtyContent: {}, externalConflictMtime: {},
   openTab: (input, preview = false) => {
     const repoPath = input.repoPath ?? useWorkspaceStore.getState().activeRepo ?? "";
     const id = input.id ?? tabId({ ...input, repoPath });
     const tab: WorkbenchTab = { ...input, repoPath, id, title: input.title ?? fileName(input.path) };
     set((state) => {
       const existing = state.tabs.find((item) => item.id === id);
-      if (existing) return { activeTabId: id };
+      // Re-opening an already open tab only re-activates it, but still counts as
+      // a visit for the recent-files MRU order.
+      if (existing) {
+        return {
+          activeTabId: id,
+          recentFiles: recordRecentFile(state.recentFiles, existing),
+        };
+      }
+      const recentFiles = recordRecentFile(state.recentFiles, tab);
       if (preview && state.previewTabId) {
         const previewId = state.previewTabId;
         // A dirty preview becomes a regular tab instead of losing its buffer.
         if (state.dirtyContent[previewId] !== undefined) {
-          return { tabs: [...state.tabs, tab], activeTabId: id, previewTabId: id };
+          return { tabs: [...state.tabs, tab], activeTabId: id, previewTabId: id, recentFiles };
         }
         return {
           tabs: state.tabs.map((item) => item.id === previewId ? tab : item), activeTabId: id, previewTabId: id,
+          recentFiles,
           dirtyContent: Object.fromEntries(Object.entries(state.dirtyContent).filter(([key]) => key !== previewId)),
         };
       }
-      return { tabs: [...state.tabs, tab], activeTabId: id, previewTabId: preview ? id : state.previewTabId };
+      return { tabs: [...state.tabs, tab], activeTabId: id, previewTabId: preview ? id : state.previewTabId, recentFiles };
     });
     useWorkspaceStore.getState().scheduleSaveSession();
   },
@@ -139,13 +165,18 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const activeIndex = current.tabs.findIndex((tab) => tab.id === current.activeTabId);
       const tabs = current.tabs.filter((tab) => !removed.has(tab.id));
       let activeTabId = current.activeTabId;
+      let nextActiveTab: WorkbenchTab | undefined;
       if (activeTabId && removed.has(activeTabId)) {
         const after = current.tabs.slice(activeIndex + 1).find((tab) => !removed.has(tab.id));
         const before = current.tabs.slice(0, activeIndex).reverse().find((tab) => !removed.has(tab.id));
-        activeTabId = (after ?? before)?.id ?? null;
+        nextActiveTab = after ?? before;
+        activeTabId = nextActiveTab?.id ?? null;
       }
       return {
         tabs, activeTabId,
+        // Closed tabs stay in the MRU list so Recent Files can reopen them; the
+        // neighbor that becomes active is promoted to the front.
+        recentFiles: nextActiveTab ? recordRecentFile(current.recentFiles, nextActiveTab) : current.recentFiles,
         previewTabId: current.previewTabId && removed.has(current.previewTabId) ? null : current.previewTabId,
         dirtyContent: omitKeys(current.dirtyContent, removed),
         externalConflictMtime: omitKeys(current.externalConflictMtime, removed),
@@ -160,7 +191,30 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     });
     useWorkspaceStore.getState().scheduleSaveSession();
   },
-  setActiveTab: (activeTabId) => { set({ activeTabId }); useWorkspaceStore.getState().scheduleSaveSession(); },
+  setActiveTab: (activeTabId) => {
+    set((state) => {
+      const target = state.tabs.find((tab) => tab.id === activeTabId);
+      return {
+        activeTabId,
+        recentFiles: target ? recordRecentFile(state.recentFiles, target) : state.recentFiles,
+      };
+    });
+    useWorkspaceStore.getState().scheduleSaveSession();
+  },
+  openRecentFile: (entry) => {
+    // A still-open tab is focused instead of reopened, so its buffer and scroll
+    // position survive; a closed one is reopened as a regular (non-preview) tab.
+    const existing = get().tabs.find((tab) => tab.id === entry.id);
+    if (existing) {
+      get().setActiveTab(existing.id);
+      return;
+    }
+    get().openTab(entry, false);
+  },
+  removeRecentFile: (id) => {
+    set((state) => ({ recentFiles: removeRecentEntry(state.recentFiles, id) }));
+    useWorkspaceStore.getState().scheduleSaveSession();
+  },
   promoteTab: (id) => {
     set((state) => ({ previewTabId: state.previewTabId === id ? null : state.previewTabId }));
     useWorkspaceStore.getState().scheduleSaveSession();
@@ -211,7 +265,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (!repoPath) return [];
     return persistedTabsOf(get().tabs, repoPath);
   },
-  restoreSession: (repoPath, persistedTabs, activeTabId, previewTabId) => {
+  exportSessionRecentTabs: () => {
+    const repoPath = useWorkspaceStore.getState().activeRepo;
+    if (!repoPath) return [];
+    const key = normalizePathKey(repoPath);
+    return serializeSessionTabs(get().recentFiles.filter((entry) => normalizePathKey(entry.repoPath) === key));
+  },
+  restoreSession: (repoPath, persistedTabs, activeTabId, previewTabId, persistedRecentTabs) => {
     const tabs: WorkbenchTab[] = [];
     const seen = new Set<string>();
     for (const entry of persistedTabs) {
@@ -228,13 +288,42 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const restoredActive = activeTabId && seen.has(activeTabId)
       ? activeTabId
       : tabs[0]?.id ?? null;
+
+    let recentFiles: RecentFileEntry[] = [];
+    if (persistedRecentTabs !== undefined) {
+      // Persisted MRU order already carries closed tabs, so keep it verbatim
+      // instead of rebuilding it from the tabs that happen to be open.
+      const seenRecent = new Set<string>();
+      for (const entry of persistedRecentTabs) {
+        if (entry.type === "merge") continue;
+        const id = tabId({ ...entry, repoPath });
+        if (seenRecent.has(id)) continue;
+        seenRecent.add(id);
+        const recent = toRecentFileEntry({ ...entry, id, repoPath });
+        if (recent) recentFiles.push(recent);
+        if (recentFiles.length >= MAX_RECENT_FILES) break;
+      }
+    } else {
+      // Legacy snapshots carry no MRU list; seed it from the restored tabs so
+      // Recent Files is not empty right after an upgrade.
+      recentFiles = tabs
+        .map((tab) => toRecentFileEntry(tab))
+        .filter((entry): entry is RecentFileEntry => entry !== null)
+        .slice(0, MAX_RECENT_FILES);
+    }
+    const activeTab = restoredActive ? tabs.find((tab) => tab.id === restoredActive) : undefined;
+    if (activeTab) {
+      recentFiles = recordRecentFile(recentFiles, activeTab, MAX_RECENT_FILES);
+    }
+
     set({
       tabs,
       activeTabId: restoredActive,
       previewTabId: previewTabId && seen.has(previewTabId) ? previewTabId : null,
+      recentFiles,
       dirtyContent: {},
       externalConflictMtime: {},
     });
   },
-  clearAllTabs: () => set({ tabs: [], activeTabId: null, previewTabId: null, dirtyContent: {}, externalConflictMtime: {} }),
+  clearAllTabs: () => set({ tabs: [], activeTabId: null, previewTabId: null, recentFiles: [], dirtyContent: {}, externalConflictMtime: {} }),
 }));

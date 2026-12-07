@@ -4,7 +4,7 @@ import { asAppError, type DirEntry } from "../types/ipc";
 import { ancestorDirs } from "../utils/paths";
 import { isBoolean, isRecord, readJson, writeJson } from "../utils/persist";
 import {
-  loadRepoSession, saveRepoSession, serializeSessionTabs,
+  loadRepoSession, normalizePathKey, saveRepoSession, serializeSessionTabs,
   type PersistedTab, type RepoSessionSnapshot,
 } from "../utils/repoSessionStore";
 import { confirmAction } from "./dialogStore";
@@ -23,6 +23,7 @@ interface WorkspaceState {
   sidebarVisible: boolean;
   logVisible: boolean;
   quickOpenVisible: boolean;
+  recentFilesVisible: boolean;
   findInFilesVisible: boolean;
   tagDialogOpen: boolean;
   tagDialogTarget: string | null;
@@ -39,6 +40,7 @@ interface WorkspaceState {
   toggleSidebar: (mode: SidebarMode) => void;
   toggleLog: () => void;
   setQuickOpenVisible: (visible: boolean) => void;
+  setRecentFilesVisible: (visible: boolean) => void;
   setFindInFilesVisible: (visible: boolean) => void;
   openTagDialog: (target?: string | null) => void;
   closeTagDialog: () => void;
@@ -85,6 +87,8 @@ function serializeTabForSession(tab: WorkbenchTab): PersistedTab[] {
 /**
  * Restores a repository's saved tabs, dropping source files that disappeared
  * from disk while the app was closed so the workbench never opens a dead tab.
+ * The same existence map is reused for the recent-files history, whose entries
+ * may repeat paths and may not be open, so the pruning costs no extra IPC reads.
  */
 async function restoreSessionTabs(
   repoPath: string,
@@ -92,23 +96,27 @@ async function restoreSessionTabs(
   generation: number,
 ): Promise<void> {
   const restored = session.tabs.filter((tab) => sessionTabTypeIs(tab.type));
-  const checked = await Promise.all(
-    restored.map(async (tab): Promise<PersistedTab | null> => {
-      if (tab.type !== "source") return tab;
-      try {
-        await api.readTextFile(repoPath, tab.path);
-        return tab;
-      } catch {
-        // Deleted, renamed or unreadable since the session was saved.
-        return null;
-      }
-    }),
-  );
+  const restoredRecent = session.recentTabs?.filter((tab) => sessionTabTypeIs(tab.type));
+  const sourceChecks = new Map<string, Promise<boolean>>();
+  const checkAlive = async (tab: PersistedTab): Promise<PersistedTab | null> => {
+    if (tab.type !== "source") return tab;
+    let check = sourceChecks.get(tab.path);
+    if (!check) {
+      check = api.readTextFile(repoPath, tab.path).then(() => true, () => false);
+      sourceChecks.set(tab.path, check);
+    }
+    return (await check) ? tab : null;
+  };
+  const [checkedTabs, checkedRecent] = await Promise.all([
+    Promise.all(restored.map(checkAlive)),
+    restoredRecent ? Promise.all(restoredRecent.map(checkAlive)) : Promise.resolve(undefined),
+  ]);
   if (!isCurrentRepoRequest(repoPath, generation)) return;
   // Do not overwrite tabs the user already opened while restoration was running.
   if (useEditorStore.getState().tabs.length > 0) return;
-  const alive = checked.filter((tab): tab is PersistedTab => tab !== null);
-  useEditorStore.getState().restoreSession(repoPath, alive, session.activeTabId, session.previewTabId);
+  const alive = checkedTabs.filter((tab): tab is PersistedTab => tab !== null);
+  const aliveRecent = checkedRecent?.filter((tab): tab is PersistedTab => tab !== null);
+  useEditorStore.getState().restoreSession(repoPath, alive, session.activeTabId, session.previewTabId, aliveRecent);
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -118,6 +126,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   expandedDirs: [],
   showIgnored: false,
   quickOpenVisible: false,
+  recentFilesVisible: false,
   findInFilesVisible: false,
   tagDialogOpen: false,
   tagDialogTarget: null,
@@ -203,11 +212,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const repoPath = get().activeRepo;
     if (!repoPath) return;
     const { sidebarMode, sidebarVisible, logVisible, expandedDirs, showIgnored } = get();
-    const { tabs, activeTabId, previewTabId } = useEditorStore.getState();
+    const { tabs, activeTabId, previewTabId, recentFiles } = useEditorStore.getState();
+    // Compare through the session store's normalized key so a trailing separator
+    // on either side cannot silently drop this repository's tabs or MRU history.
+    const repoKey = normalizePathKey(repoPath);
     saveRepoSession({
       repoPath,
       updatedAt: Date.now(),
-      tabs: tabs.filter((tab) => tab.repoPath === repoPath).flatMap((tab) => serializeTabForSession(tab)),
+      tabs: tabs.filter((tab) => normalizePathKey(tab.repoPath) === repoKey).flatMap((tab) => serializeTabForSession(tab)),
+      recentTabs: serializeSessionTabs(recentFiles.filter((entry) => normalizePathKey(entry.repoPath) === repoKey)),
       activeTabId,
       previewTabId,
       expandedDirs,
@@ -291,8 +304,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     get().scheduleSaveSession();
   },
   toggleLog: () => { set((state) => ({ logVisible: !state.logVisible })); saveLayout(get()); get().scheduleSaveSession(); },
-  setQuickOpenVisible: (quickOpenVisible) => set({ quickOpenVisible }),
-  setFindInFilesVisible: (findInFilesVisible) => set({ findInFilesVisible }),
+  // The three search dialogs never stack: opening one closes the others.
+  setQuickOpenVisible: (quickOpenVisible) => set((state) => ({
+    quickOpenVisible,
+    recentFilesVisible: quickOpenVisible ? false : state.recentFilesVisible,
+  })),
+  setRecentFilesVisible: (recentFilesVisible) => set((state) => ({
+    recentFilesVisible,
+    quickOpenVisible: recentFilesVisible ? false : state.quickOpenVisible,
+    findInFilesVisible: recentFilesVisible ? false : state.findInFilesVisible,
+  })),
+  setFindInFilesVisible: (findInFilesVisible) => set((state) => ({
+    findInFilesVisible,
+    recentFilesVisible: findInFilesVisible ? false : state.recentFilesVisible,
+  })),
   openTagDialog: (target = null) => set({ tagDialogOpen: true, tagDialogTarget: target }),
   closeTagDialog: () => set({ tagDialogOpen: false, tagDialogTarget: null }),
   setPushDialogOpen: (pushDialogOpen) => set({ pushDialogOpen }),

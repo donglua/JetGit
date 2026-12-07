@@ -33,7 +33,7 @@ function resetStores() {
   resetSaveQueuesForTests();
   useWorkspaceStore.setState({ activeRepo: "/repo-a" });
   useEditorStore.setState({
-    tabs: [], activeTabId: null, previewTabId: null,
+    tabs: [], activeTabId: null, previewTabId: null, recentFiles: [],
     dirtyContent: {}, externalConflictMtime: {},
   });
   mockedWrite.mockReset();
@@ -383,5 +383,77 @@ describe("editorStore session persistence", () => {
       tabs: [], activeTabId: null, previewTabId: null,
       dirtyContent: {}, externalConflictMtime: {},
     });
+  });
+});
+
+describe("editorStore recentFiles MRU tracking", () => {
+  beforeEach(resetStores);
+
+  it("records opened and activated tabs in MRU order and skips merge tabs", () => {
+    const store = useEditorStore.getState();
+    store.openSource("a.ts");
+    store.openSource("b.ts");
+    store.openWorkingDiff("c.ts");
+    store.openMerge("conflict.ts");
+
+    expect(useEditorStore.getState().recentFiles.map((item) => item.path)).toEqual(["c.ts", "b.ts", "a.ts"]);
+
+    const tabA = useEditorStore.getState().tabs.find((tab) => tab.path === "a.ts")!;
+    useEditorStore.getState().setActiveTab(tabA.id);
+    expect(useEditorStore.getState().recentFiles.map((item) => item.path)).toEqual(["a.ts", "c.ts", "b.ts"]);
+  });
+
+  it("keeps closed tabs in recentFiles and promotes the newly active neighbor tab", async () => {
+    const store = useEditorStore.getState();
+    store.openSource("a.ts");
+    store.openSource("b.ts");
+    const tabB = useEditorStore.getState().tabs.find((tab) => tab.path === "b.ts")!;
+
+    await useEditorStore.getState().closeTab(tabB.id);
+
+    expect(useEditorStore.getState().tabs.map((tab) => tab.path)).toEqual(["a.ts"]);
+    expect(useEditorStore.getState().recentFiles.map((item) => item.path)).toEqual(["a.ts", "b.ts"]);
+
+    const closedEntry = useEditorStore.getState().recentFiles[1];
+    useEditorStore.getState().openRecentFile(closedEntry);
+    expect(useEditorStore.getState().tabs.map((tab) => tab.path)).toEqual(["a.ts", "b.ts"]);
+    expect(useEditorStore.getState().activeTabId).toBe(closedEntry.id);
+    expect(useEditorStore.getState().previewTabId).toBeNull();
+    expect(useEditorStore.getState().recentFiles.map((item) => item.path)).toEqual(["b.ts", "a.ts"]);
+  });
+
+  it("removes a recent entry without closing any open tab", () => {
+    const store = useEditorStore.getState();
+    store.openSource("a.ts");
+    store.openSource("b.ts");
+    const entryA = useEditorStore.getState().recentFiles.find((item) => item.path === "a.ts")!;
+
+    useEditorStore.getState().removeRecentFile(entryA.id);
+    expect(useEditorStore.getState().recentFiles.map((item) => item.path)).toEqual(["b.ts"]);
+    expect(useEditorStore.getState().tabs.map((tab) => tab.path)).toEqual(["a.ts", "b.ts"]);
+  });
+
+  it("restores persisted recentTabs or seeds from restored tabs when absent, and resets on clearAllTabs", () => {
+    const persistedA: PersistedTab = { type: "source", path: "a.ts", title: "a.ts" };
+    const persistedB: PersistedTab = { type: "source", path: "b.ts", title: "b.ts" };
+    const persistedClosed: PersistedTab = { type: "working-diff", path: "closed.ts", title: "closed.ts", oldPath: null };
+
+    // When persistedRecentTabs is omitted, seed from restored tabs with active tab first.
+    useEditorStore.getState().restoreSession("/repo-a", [persistedA, persistedB], "source:/repo-a::b.ts", null);
+    expect(useEditorStore.getState().recentFiles.map((item) => item.path)).toEqual(["b.ts", "a.ts"]);
+
+    // When persistedRecentTabs is provided, preserve closed entries and keep active tab on top.
+    useEditorStore.getState().restoreSession(
+      "/repo-a",
+      [persistedA],
+      "source:/repo-a::a.ts",
+      null,
+      [persistedClosed, persistedA],
+    );
+    expect(useEditorStore.getState().recentFiles.map((item) => item.path)).toEqual(["a.ts", "closed.ts"]);
+    expect(useEditorStore.getState().exportSessionRecentTabs()).toEqual([persistedA, persistedClosed]);
+
+    useEditorStore.getState().clearAllTabs();
+    expect(useEditorStore.getState().recentFiles).toEqual([]);
   });
 });
