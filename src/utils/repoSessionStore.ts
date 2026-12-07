@@ -16,6 +16,7 @@ export interface RepoSessionSnapshot {
   repoPath: string;
   updatedAt: number;
   tabs: PersistedTab[];
+  recentTabs?: PersistedTab[];
   activeTabId: string | null;
   previewTabId: string | null;
   expandedDirs: string[];
@@ -40,11 +41,16 @@ export function normalizePathKey(path: string): string {
   return slashed.length > 1 ? slashed.replace(/\/+$/, "") : slashed;
 }
 
+type SerializableTab = Pick<
+  WorkbenchTab,
+  "type" | "path" | "title" | "oldPath" | "commitHash" | "stashRef" | "baseRef" | "targetRef"
+>;
+
 /**
  * Strips a workbench tab down to its persisted shape, dropping volatile fields
  * (`mtimeMs`, `revealLine`) and live-only conflict tabs.
  */
-export function serializeSessionTabs(tabs: WorkbenchTab[]): PersistedTab[] {
+export function serializeSessionTabs(tabs: readonly SerializableTab[]): PersistedTab[] {
   const persisted: PersistedTab[] = [];
   for (const tab of tabs) {
     if (!PERSISTED_TAB_TYPES.includes(tab.type)) continue;
@@ -92,7 +98,7 @@ function readStore(): Record<string, RepoSessionSnapshot> {
 
 function parseSnapshot(value: unknown): RepoSessionSnapshot | null {
   if (!isRecord(value) || typeof value.repoPath !== "string" || !Array.isArray(value.tabs)) return null;
-  return {
+  const parsed: RepoSessionSnapshot = {
     repoPath: value.repoPath,
     updatedAt: isNumber(value.updatedAt) ? value.updatedAt : 0,
     tabs: value.tabs.map(parseTab).filter((tab): tab is PersistedTab => tab !== null),
@@ -104,6 +110,10 @@ function parseSnapshot(value: unknown): RepoSessionSnapshot | null {
     sidebarVisible: isBoolean(value.sidebarVisible) ? value.sidebarVisible : true,
     logVisible: isBoolean(value.logVisible) ? value.logVisible : false,
   };
+  if (Array.isArray(value.recentTabs)) {
+    parsed.recentTabs = value.recentTabs.map(parseTab).filter((tab): tab is PersistedTab => tab !== null);
+  }
+  return parsed;
 }
 
 function parseTab(value: unknown): PersistedTab | null {

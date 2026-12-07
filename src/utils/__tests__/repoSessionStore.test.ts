@@ -90,6 +90,24 @@ describe("repo session store", () => {
     expect(loadRepoSession("/repo/missing")).toBeNull();
   });
 
+  it("round-trips recentTabs when present and omits it for legacy snapshots", () => {
+    const saved: RepoSessionSnapshot = {
+      ...snapshot("/repo/recent", 20),
+      recentTabs: [
+        { type: "source", path: "src/b.ts", title: "b.ts" },
+        { type: "working-diff", path: "src/a.ts", title: "a.ts", oldPath: null },
+      ],
+    };
+    saveRepoSession(saved);
+    expect(loadRepoSession("/repo/recent")?.recentTabs).toEqual(saved.recentTabs);
+
+    // Legacy payloads without recentTabs still parse cleanly without inventing the field.
+    const legacy = snapshot("/repo/legacy", 21);
+    saveRepoSession(legacy);
+    expect(loadRepoSession("/repo/legacy")).toEqual(legacy);
+    expect(loadRepoSession("/repo/legacy")?.recentTabs).toBeUndefined();
+  });
+
   it("caps stored repositories by dropping the oldest updatedAt entries", () => {
     for (let index = 0; index < MAX_STORED_SESSIONS + 3; index += 1) {
       saveRepoSession(snapshot(`/repo/${index}`, index));
