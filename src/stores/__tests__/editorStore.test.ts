@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/tauri";
 import { memoryStorage } from "../../test/memoryStorage";
+import { refreshCoordinator } from "../../utils/refreshCoordinator";
 import { loadRepoSession, saveRepoSession, type PersistedTab } from "../../utils/repoSessionStore";
 import { useDialogStore } from "../dialogStore";
 import {
@@ -595,5 +596,59 @@ describe("editorStore recentFiles MRU tracking", () => {
 
     useEditorStore.getState().clearAllTabs();
     expect(useEditorStore.getState().recentFiles).toEqual([]);
+  });
+});
+
+describe("editorStore batchBumpTabMtime and self-mutation tracking", () => {
+  beforeEach(() => {
+    resetStores();
+    refreshCoordinator.reset();
+  });
+
+  it("updates mtimeMs for all matched clean tabs in one store update and skips dirty tabs", () => {
+    const store = useEditorStore.getState();
+    store.openSource("a.ts");
+    store.openSource("b.ts");
+    store.openWorkingDiff("a.ts");
+    const [tabA, tabB, diffA] = useEditorStore.getState().tabs;
+    store.setDirtyContent(tabB.id, "unsaved");
+
+    let notifications = 0;
+    const unsub = useEditorStore.subscribe(() => { notifications += 1; });
+
+    useEditorStore.getState().batchBumpTabMtime([tabA.id, tabB.id, diffA.id], 9999);
+
+    expect(notifications).toBe(1);
+    const updated = useEditorStore.getState().tabs;
+    expect(updated.find((t) => t.id === tabA.id)?.mtimeMs).toBe(9999);
+    expect(updated.find((t) => t.id === diffA.id)?.mtimeMs).toBe(9999);
+    expect(updated.find((t) => t.id === tabB.id)?.mtimeMs).toBeUndefined();
+    unsub();
+  });
+
+  it("short-circuits batchBumpTabMtime when no clean tabs match", () => {
+    const store = useEditorStore.getState();
+    store.openSource("a.ts");
+    const tabId = useEditorStore.getState().activeTabId!;
+    store.markTabDirty(tabId, true);
+
+    let notifications = 0;
+    const unsub = useEditorStore.subscribe(() => { notifications += 1; });
+
+    useEditorStore.getState().batchBumpTabMtime([], 1234);
+    useEditorStore.getState().batchBumpTabMtime([tabId, "missing"], 1234);
+    expect(notifications).toBe(0);
+    unsub();
+  });
+
+  it("saveActiveTab marks status self-mutation for the saved file path", async () => {
+    mockedWrite.mockResolvedValueOnce(555);
+    useEditorStore.getState().openSource("saved.ts");
+    const tabId = useEditorStore.getState().activeTabId!;
+    useEditorStore.getState().setDirtyContent(tabId, "content");
+
+    expect(await useEditorStore.getState().saveActiveTab()).toBe(true);
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "status", ["saved.ts"])).toBe(true);
+    expect(refreshCoordinator.shouldSuppressWatcher("/repo-a", "status", ["other.ts"])).toBe(false);
   });
 });

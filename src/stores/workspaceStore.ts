@@ -3,6 +3,7 @@ import { api } from "../api/tauri";
 import { asAppError, type DirEntry } from "../types/ipc";
 import { ancestorDirs } from "../utils/paths";
 import { isBoolean, isRecord, readJson, writeJson } from "../utils/persist";
+import { refreshCoordinator } from "../utils/refreshCoordinator";
 import {
   loadRepoSession, normalizePathKey, saveRepoSession, serializeSessionTabs,
   type PersistedTab, type RepoSessionSnapshot,
@@ -34,6 +35,7 @@ interface WorkspaceState {
   saveCurrentSession: () => void;
   scheduleSaveSession: () => void;
   loadDirectory: (relDir?: string) => Promise<void>;
+  loadDirectories: (relPaths: string[]) => Promise<void>;
   toggleDirectory: (relDir: string) => Promise<void>;
   setShowIgnored: (show: boolean) => void;
   setSidebarMode: (mode: SidebarMode) => void;
@@ -97,25 +99,25 @@ async function restoreSessionTabs(
 ): Promise<void> {
   const restored = session.tabs.filter((tab) => sessionTabTypeIs(tab.type));
   const restoredRecent = session.recentTabs?.filter((tab) => sessionTabTypeIs(tab.type));
-  const sourceChecks = new Map<string, Promise<boolean>>();
-  const checkAlive = async (tab: PersistedTab): Promise<PersistedTab | null> => {
-    if (tab.type !== "source") return tab;
-    let check = sourceChecks.get(tab.path);
-    if (!check) {
-      check = api.readTextFile(repoPath, tab.path).then(() => true, () => false);
-      sourceChecks.set(tab.path, check);
+  const uniquePaths = Array.from(new Set([
+    ...restored.filter((tab) => tab.type === "source").map((tab) => tab.path),
+    ...(restoredRecent ?? []).filter((tab) => tab.type === "source").map((tab) => tab.path),
+  ]));
+  let aliveSet = new Set<string>();
+  if (uniquePaths.length > 0) {
+    try {
+      const exists = await api.statRepoPaths(repoPath, uniquePaths);
+      aliveSet = new Set(uniquePaths.filter((_, index) => Boolean(exists[index])));
+    } catch {
+      aliveSet = new Set<string>();
     }
-    return (await check) ? tab : null;
-  };
-  const [checkedTabs, checkedRecent] = await Promise.all([
-    Promise.all(restored.map(checkAlive)),
-    restoredRecent ? Promise.all(restoredRecent.map(checkAlive)) : Promise.resolve(undefined),
-  ]);
+  }
   if (!isCurrentRepoRequest(repoPath, generation)) return;
   // Do not overwrite tabs the user already opened while restoration was running.
   if (useEditorStore.getState().tabs.length > 0) return;
-  const alive = checkedTabs.filter((tab): tab is PersistedTab => tab !== null);
-  const aliveRecent = checkedRecent?.filter((tab): tab is PersistedTab => tab !== null);
+  const isAlive = (tab: PersistedTab) => tab.type !== "source" || aliveSet.has(tab.path);
+  const alive = restored.filter(isAlive);
+  const aliveRecent = restoredRecent?.filter(isAlive);
   useEditorStore.getState().restoreSession(repoPath, alive, session.activeTabId, session.previewTabId, aliveRecent);
 }
 
@@ -190,14 +192,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       stashes: [], selectedStash: null, logPath: null,
     });
 
+    refreshCoordinator.reset(path);
     try {
-      await api.watchRepo(path);
+      await Promise.all([
+        api.watchRepo(path),
+        get().loadDirectories(["", ...get().expandedDirs]),
+        useGitStore.getState().refreshAll(path),
+        session ? restoreSessionTabs(path, session, generation) : Promise.resolve(),
+      ]);
       if (!isCurrentRepoRequest(path, generation)) return false;
-      await Promise.all([get().loadDirectory(""), useGitStore.getState().refreshAll(path)]);
-      if (!isCurrentRepoRequest(path, generation)) return false;
-      if (session) await restoreSessionTabs(path, session, generation);
-      // Re-expand the restored directories now that the tree exists.
-      for (const dir of get().expandedDirs) await get().loadDirectory(dir);
     } catch (error) {
       if (isCurrentRepoRequest(path, generation)) useGitStore.setState({ errorToast: asAppError(error) });
       return false;
@@ -266,22 +269,39 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       useGitStore.setState({ errorToast: asAppError(error) });
     }
   },
-  loadDirectory: async (relDir = "") => {
+  loadDirectory: (relDir = "") => get().loadDirectories([relDir]),
+  loadDirectories: async (relPaths) => {
     const repo = get().activeRepo;
     if (!repo) return;
+    const uniqueDirs = Array.from(new Set(relPaths));
+    if (uniqueDirs.length === 0) return;
     const generation = currentRepoGeneration();
     const showIgnored = get().showIgnored;
-    const key = `${relDir}\0${showIgnored}`;
-    const request = (directoryRequests.get(key) ?? 0) + 1;
-    directoryRequests.set(key, request);
-    try {
-      const children = await api.listDirectory(repo, relDir, showIgnored);
-      if (!isCurrentRepoRequest(repo, generation) || directoryRequests.get(key) !== request) return;
-      set((state) => ({ directoryChildren: { ...state.directoryChildren, [relDir]: children } }));
-    } catch (error) {
-      if (isCurrentRepoRequest(repo, generation) && directoryRequests.get(key) === request) {
-        useGitStore.setState({ errorToast: asAppError(error) });
+    const requests = uniqueDirs.map((relDir) => {
+      const key = `${relDir}\0${showIgnored}`;
+      const request = (directoryRequests.get(key) ?? 0) + 1;
+      directoryRequests.set(key, request);
+      return { relDir, key, request };
+    });
+    const updates: Record<string, DirEntry[]> = {};
+    let firstError: unknown = null;
+    await Promise.all(requests.map(async ({ relDir, key, request }) => {
+      try {
+        const children = await api.listDirectory(repo, relDir, showIgnored);
+        if (!isCurrentRepoRequest(repo, generation) || directoryRequests.get(key) !== request) return;
+        updates[relDir] = children;
+      } catch (error) {
+        if (isCurrentRepoRequest(repo, generation) && directoryRequests.get(key) === request && firstError === null) {
+          firstError = error;
+        }
       }
+    }));
+    if (!isCurrentRepoRequest(repo, generation)) return;
+    if (Object.keys(updates).length > 0) {
+      set((state) => ({ directoryChildren: { ...state.directoryChildren, ...updates } }));
+    }
+    if (firstError !== null) {
+      useGitStore.setState({ errorToast: asAppError(firstError) });
     }
   },
   toggleDirectory: async (relDir) => {
@@ -323,8 +343,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setPushDialogOpen: (pushDialogOpen) => set({ pushDialogOpen }),
   revealInProject: async (relPath) => {
     get().setSidebarMode("project");
-    for (const dir of ancestorDirs(relPath)) {
-      if (!get().expandedDirs.includes(dir)) await get().toggleDirectory(dir);
+    const missingAncestors = ancestorDirs(relPath).filter((dir) => !get().expandedDirs.includes(dir));
+    if (missingAncestors.length > 0) {
+      set((state) => ({
+        expandedDirs: [...state.expandedDirs, ...missingAncestors.filter((dir) => !state.expandedDirs.includes(dir))],
+      }));
+      get().scheduleSaveSession();
+      const dirsToLoad = missingAncestors.filter((dir) => !get().directoryChildren[dir]);
+      if (dirsToLoad.length > 0) {
+        await get().loadDirectories(dirsToLoad);
+      }
     }
     requestAnimationFrame(() => {
       document.querySelector<HTMLElement>(`[data-path="${CSS.escape(relPath)}"]`)?.scrollIntoView({ block: "nearest" });

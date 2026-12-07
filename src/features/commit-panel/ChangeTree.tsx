@@ -69,6 +69,7 @@ export default function ChangeTree({ title, files, untracked = false }: { title:
   const status = useGitStore((state) => state.status);
   const refreshStatus = useGitStore((state) => state.refreshStatus);
   const rollbackFile = useGitStore((state) => state.rollbackFile);
+  const rollbackFiles = useGitStore((state) => state.rollbackFiles);
   const openWorkingDiff = useEditorStore((state) => state.openWorkingDiff);
   const openSource = useEditorStore((state) => state.openSource);
   const [collapsed, setCollapsed] = useState(new Set<string>());
@@ -82,10 +83,18 @@ export default function ChangeTree({ title, files, untracked = false }: { title:
       if (kind === "diff" && !node.isDirectory) openWorkingDiff(node.path, node.file?.oldPath, false);
       if (kind === "source" && !node.isDirectory) openSource(node.path);
       if (kind === "rollback") {
-        const count = node.isDirectory ? collectLeafPaths(node).length : 1;
+        const leafPaths = node.isDirectory ? collectLeafPaths(node) : [node.path];
+        const count = leafPaths.length;
         if (!(await confirmAction({ title: "Rollback changes?", message: count === 1 ? `Local changes in ${node.path} will be lost.` : `Local changes in ${count} files under ${node.path} will be lost.`, confirmLabel: "Rollback", danger: true }))) return;
-        for (const file of node.isDirectory ? collectLeafPaths(node).map((path) => files.find((item) => item.path === path)!) : [node.file!]) {
-          await rollbackFile(repo, file.path, file.kind === "untracked");
+        if (node.isDirectory) {
+          const fileByPath = new Map(files.map((item) => [item.path, item]));
+          const items = leafPaths
+            .map((path) => fileByPath.get(path))
+            .filter((file): file is FileChange => file !== undefined)
+            .map((file) => ({ path: file.path, isUntracked: file.kind === "untracked" }));
+          await rollbackFiles(repo, items);
+        } else if (node.file) {
+          await rollbackFile(repo, node.file.path, node.file.kind === "untracked");
         }
       }
       if (kind === "ignore") { await api.addToGitignore(repo, `/${node.path}${node.isDirectory ? "/" : ""}`); await refreshStatus(repo); }

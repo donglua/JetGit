@@ -7,9 +7,11 @@ import {
 } from "../types/ipc";
 import { isNotFullyMergedError } from "../utils/branchGroups";
 import { toggleHunkSelection, toggleLineSelection, type FileSelectionState } from "../utils/diffSelection";
+import { refreshCoordinator, type RefreshScope } from "../utils/refreshCoordinator";
 import { reconcileSelectedStash } from "../utils/stashReconcile";
 import { notify } from "./notificationStore";
 import { currentRepoGeneration, isCurrentRepoRequest } from "./repoSession";
+import { useWorkspaceStore } from "./workspaceStore";
 
 interface GitState {
   status: RepoStatus | null;
@@ -46,6 +48,7 @@ interface GitState {
   setAmend: (repoPath: string, amend: boolean) => Promise<void>;
   commit: (repoPath: string, andPush?: boolean) => Promise<boolean>;
   rollbackFile: (repoPath: string, path: string, isUntracked?: boolean) => Promise<void>;
+  rollbackFiles: (repoPath: string, items: Array<{ path: string; isUntracked: boolean }>) => Promise<void>;
   checkoutBranch: (repoPath: string, name: string) => Promise<void>;
   createBranch: (repoPath: string, name: string, startPoint?: string | null) => Promise<void>;
   deleteBranch: (repoPath: string, name: string, force?: boolean) => Promise<"deleted" | "not-merged" | "failed">;
@@ -81,6 +84,7 @@ interface GitState {
 }
 
 const fail = (error: unknown) => useGitStore.setState({ errorToast: asAppError(error), busyAction: null, logLoading: false });
+const ALL_REFRESH_SCOPES: RefreshScope[] = ["status", "branches", "tags", "stashes", "log"];
 
 export function buildLogQueryKey(repoPath: string, branch: string | null, search: string, logPath: string | null): string {
   return `${repoPath}\0${branch ?? ""}\0${search}\0${logPath ?? ""}`;
@@ -115,15 +119,27 @@ export const useGitStore = create<GitState>((set, get) => ({
   logLoading: false, logHasMore: true, logBranch: null, logSearch: "", logPath: null, logQueryKey: null, logStale: false,
   stashes: [], selectedStash: null,
   refreshAll: async (repoPath) => {
-    await Promise.all([get().refreshStatus(repoPath), get().refreshBranches(repoPath), get().refreshTags(repoPath), get().loadLog(repoPath, true), get().refreshStashes(repoPath)]);
     const generation = currentRepoGeneration();
     const request = ++recentMessagesRequest;
-    try {
-      const recentMessages = await api.getRecentCommitMessages(repoPath, 20);
-      if (isCurrentRepoRequest(repoPath, generation) && request === recentMessagesRequest) set({ recentMessages });
-    } catch { /* non-git/unborn */ }
+    const loadRecentMessages = async () => {
+      try {
+        const recentMessages = await api.getRecentCommitMessages(repoPath, 20);
+        if (isCurrentRepoRequest(repoPath, generation) && request === recentMessagesRequest) set({ recentMessages });
+      } catch { /* non-git/unborn */ }
+    };
+    const logTask = useWorkspaceStore.getState().logVisible
+      ? get().loadLog(repoPath, true)
+      : (get().markLogStale(), Promise.resolve());
+    await Promise.all([
+      get().refreshStatus(repoPath),
+      get().refreshBranches(repoPath),
+      get().refreshTags(repoPath),
+      get().refreshStashes(repoPath),
+      loadRecentMessages(),
+      logTask,
+    ]);
   },
-  refreshStatus: async (repoPath) => {
+  refreshStatus: (repoPath) => refreshCoordinator.runCoalesced(repoPath, "status", async () => {
     const generation = currentRepoGeneration();
     const request = ++statusRequest;
     try {
@@ -137,8 +153,8 @@ export const useGitStore = create<GitState>((set, get) => ({
     } catch (error) {
       if (isCurrentRepoRequest(repoPath, generation) && request === statusRequest) fail(error);
     }
-  },
-  refreshBranches: async (repoPath) => {
+  }),
+  refreshBranches: (repoPath) => refreshCoordinator.runCoalesced(repoPath, "branches", async () => {
     const generation = currentRepoGeneration();
     const request = ++branchesRequest;
     try {
@@ -147,8 +163,8 @@ export const useGitStore = create<GitState>((set, get) => ({
     } catch {
       if (isCurrentRepoRequest(repoPath, generation) && request === branchesRequest) set({ branches: [] });
     }
-  },
-  refreshTags: async (repoPath) => {
+  }),
+  refreshTags: (repoPath) => refreshCoordinator.runCoalesced(repoPath, "tags", async () => {
     const generation = currentRepoGeneration();
     const request = ++tagsRequest;
     try {
@@ -157,7 +173,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     } catch {
       if (isCurrentRepoRequest(repoPath, generation) && request === tagsRequest) set({ tags: [] });
     }
-  },
+  }),
   setSelection: (path, selection) => set((state) => ({ selectionMap: { ...state.selectionMap, [path]: selection } })),
   toggleFile: (path) => set((state) => ({
     selectionMap: { ...state.selectionMap, [path]: state.selectionMap[path]?.kind === "full" ? { kind: "none" } : { kind: "full" } },
@@ -208,6 +224,7 @@ export const useGitStore = create<GitState>((set, get) => ({
         amend: false, selectionMap: {}, busyAction: null,
         ...(result.pushError ? { errorToast: { code: "PUSH_FAILED", message: `Commit succeeded, but push failed: ${result.pushError}` } } : {}),
       }));
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshAll(repoPath);
       const subject = submittedMessage.split("\n")[0];
       if (!result.pushError) notify({ tone: "success", title: andPush ? "Committed and pushed" : "Committed", message: `${result.commitHash.slice(0, 8)} ${subject}` });
@@ -217,20 +234,37 @@ export const useGitStore = create<GitState>((set, get) => ({
   rollbackFile: async (repoPath, path, isUntracked = false) => {
     if (get().busyAction) return;
     set({ busyAction: `rollback:${path}` });
-    try { await api.rollbackFile(repoPath, path, isUntracked); await get().refreshStatus(repoPath); }
+    try {
+      await api.rollbackFile(repoPath, path, isUntracked);
+      refreshCoordinator.markSelfMutation(repoPath, ["status"]);
+      await get().refreshStatus(repoPath);
+    }
+    catch (error) { fail(error); }
+    finally { set({ busyAction: null }); }
+  },
+  rollbackFiles: async (repoPath, items) => {
+    if (get().busyAction || items.length === 0) return;
+    set({ busyAction: "rollback" });
+    try {
+      for (const item of items) {
+        await api.rollbackFile(repoPath, item.path, item.isUntracked);
+      }
+      refreshCoordinator.markSelfMutation(repoPath, ["status"]);
+      await get().refreshStatus(repoPath);
+    }
     catch (error) { fail(error); }
     finally { set({ busyAction: null }); }
   },
   checkoutBranch: async (repoPath, name) => {
     if (get().busyAction) return;
     set({ busyAction: `checkout:${name}` });
-    try { await api.checkoutBranch(repoPath, name); await get().refreshAll(repoPath); notify({ tone: "success", title: `Checked out ${name}` }); } catch (error) { fail(error); }
+    try { await api.checkoutBranch(repoPath, name); refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES); await get().refreshAll(repoPath); notify({ tone: "success", title: `Checked out ${name}` }); } catch (error) { fail(error); }
     finally { set({ busyAction: null }); }
   },
   createBranch: async (repoPath, name, startPoint = null) => {
     if (get().busyAction) return;
     set({ busyAction: "create-branch" });
-    try { await api.createBranch(repoPath, name, startPoint, true); await get().refreshAll(repoPath); notify({ tone: "success", title: `Created branch ${name}` }); } catch (error) { fail(error); }
+    try { await api.createBranch(repoPath, name, startPoint, true); refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES); await get().refreshAll(repoPath); notify({ tone: "success", title: `Created branch ${name}` }); } catch (error) { fail(error); }
     finally { set({ busyAction: null }); }
   },
   deleteBranch: async (repoPath, name, force = false) => {
@@ -238,6 +272,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ busyAction: `delete:${name}` });
     try {
       await api.deleteBranch(repoPath, name, force);
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshBranches(repoPath);
       notify({ tone: "success", title: `Deleted branch ${name}` });
       return "deleted";
@@ -254,10 +289,11 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ busyAction: `merge:${name}` });
     try {
       await api.mergeBranch(repoPath, name);
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshAll(repoPath);
       const conflicts = get().status?.conflicts.length ?? 0;
       notify(conflicts ? { tone: "warning", title: `Merge of ${name} has conflicts`, message: `${conflicts} file(s) need resolution in the Commit panel.` } : { tone: "success", title: `Merged ${name}` });
-    } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    } catch (error) { fail(error); refreshCoordinator.markSelfMutation(repoPath, ["status"]); await get().refreshStatus(repoPath); }
     finally { set({ busyAction: null }); }
   },
   createTag: async (repoPath, name, target, message, push = false) => {
@@ -266,11 +302,13 @@ export const useGitStore = create<GitState>((set, get) => ({
     try {
       await api.createTag(repoPath, name, target, message);
       if (push) await api.pushTag(repoPath, name);
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshAll(repoPath);
       notify({ tone: "success", title: push ? `Created and pushed tag ${name}` : `Created tag ${name}` });
       return true;
     } catch (error) {
       fail(error);
+      refreshCoordinator.markSelfMutation(repoPath, ["tags"]);
       await get().refreshTags(repoPath);
       return false;
     } finally {
@@ -282,6 +320,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ busyAction: `delete-tag:${name}` });
     try {
       await api.deleteTag(repoPath, name);
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await Promise.all([get().refreshTags(repoPath), get().loadLog(repoPath, true)]);
       notify({ tone: "success", title: `Deleted tag ${name}` });
     } catch (error) { fail(error); }
@@ -309,6 +348,7 @@ export const useGitStore = create<GitState>((set, get) => ({
       } else {
         await api.fetch(repoPath);
       }
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshAll(repoPath);
       notify({ tone: "success", title: action === "fetch" ? "Fetched" : action === "pull" ? (options?.rebase ? "Pulled with rebase" : "Pulled") : "Pushed" });
       return true;
@@ -318,7 +358,7 @@ export const useGitStore = create<GitState>((set, get) => ({
   abortOperation: async (repoPath) => {
     if (get().busyAction) return;
     set({ busyAction: "abort" });
-    try { await api.abortOperation(repoPath); await get().refreshAll(repoPath); } catch (error) { fail(error); }
+    try { await api.abortOperation(repoPath); refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES); await get().refreshAll(repoPath); } catch (error) { fail(error); }
     finally { set({ busyAction: null }); }
   },
   rebaseBranch: async (repoPath, onto) => {
@@ -326,13 +366,14 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ busyAction: `rebase:${onto}` });
     try {
       await api.rebaseBranch(repoPath, onto);
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshAll(repoPath);
       const nextStatus = get().status;
       const conflicts = nextStatus?.conflicts.length ?? 0;
       notify(conflicts > 0 || nextStatus?.state === "rebasing"
         ? { tone: "warning", title: `Rebase onto ${onto} paused with conflicts`, message: `${conflicts} file(s) need resolution before Continue Rebase.` }
         : { tone: "success", title: `Rebased onto ${onto}` });
-    } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    } catch (error) { fail(error); refreshCoordinator.markSelfMutation(repoPath, ["status"]); await get().refreshStatus(repoPath); }
     finally { set({ busyAction: null }); }
   },
   continueRebase: async (repoPath) => {
@@ -340,13 +381,14 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ busyAction: "rebase-continue" });
     try {
       await api.continueRebase(repoPath);
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshAll(repoPath);
       const nextStatus = get().status;
       const conflicts = nextStatus?.conflicts.length ?? 0;
       notify(conflicts > 0 || nextStatus?.state === "rebasing"
         ? { tone: "warning", title: "Rebase still has conflicts", message: `${conflicts} file(s) need resolution before continuing.` }
         : { tone: "success", title: "Rebase completed" });
-    } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    } catch (error) { fail(error); refreshCoordinator.markSelfMutation(repoPath, ["status"]); await get().refreshStatus(repoPath); }
     finally { set({ busyAction: null }); }
   },
   cherryPick: async (repoPath, hash) => {
@@ -355,12 +397,13 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ busyAction: `cherry-pick:${short}` });
     try {
       await api.cherryPick(repoPath, hash);
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshAll(repoPath);
       const conflicts = get().status?.conflicts.length ?? 0;
       notify(conflicts
         ? { tone: "warning", title: `Cherry-pick of ${short} has conflicts`, message: `${conflicts} file(s) need resolution in the Commit panel.` }
         : { tone: "success", title: `Cherry-picked ${short}` });
-    } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    } catch (error) { fail(error); refreshCoordinator.markSelfMutation(repoPath, ["status"]); await get().refreshStatus(repoPath); }
     finally { set({ busyAction: null }); }
   },
   revertCommit: async (repoPath, hash, mainline = null) => {
@@ -369,12 +412,13 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ busyAction: `revert:${short}` });
     try {
       await api.revertCommit(repoPath, hash, mainline);
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshAll(repoPath);
       const conflicts = get().status?.conflicts.length ?? 0;
       notify(conflicts
         ? { tone: "warning", title: `Revert of ${short} has conflicts`, message: `${conflicts} file(s) need resolution in the Commit panel.` }
         : { tone: "success", title: `Reverted ${short}` });
-    } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    } catch (error) { fail(error); refreshCoordinator.markSelfMutation(repoPath, ["status"]); await get().refreshStatus(repoPath); }
     finally { set({ busyAction: null }); }
   },
   resetToCommit: async (repoPath, hash, mode) => {
@@ -383,6 +427,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ busyAction: `reset:${short}` });
     try {
       await api.resetToCommit(repoPath, hash, mode);
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshAll(repoPath);
       notify({ tone: "success", title: `Reset (${mode}) to ${short}` });
     } catch (error) { fail(error); }
@@ -391,7 +436,7 @@ export const useGitStore = create<GitState>((set, get) => ({
   initRepo: async (repoPath) => {
     if (get().busyAction) return;
     set({ busyAction: "init" });
-    try { await api.initRepo(repoPath); await get().refreshAll(repoPath); } catch (error) { fail(error); }
+    try { await api.initRepo(repoPath); refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES); await get().refreshAll(repoPath); } catch (error) { fail(error); }
     finally { set({ busyAction: null }); }
   },
   loadLog: async (repoPath, reset = false) => {
@@ -472,7 +517,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ logPath: null });
     await get().loadLog(repoPath, true);
   },
-  refreshStashes: async (repoPath) => {
+  refreshStashes: (repoPath) => refreshCoordinator.runCoalesced(repoPath, "stashes", async () => {
     const generation = currentRepoGeneration();
     const request = ++stashesRequest;
     try {
@@ -485,7 +530,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     } catch {
       if (isCurrentRepoRequest(repoPath, generation) && request === stashesRequest) set({ stashes: [], selectedStash: null });
     }
-  },
+  }),
   selectStash: async (repoPath, reference) => {
     if (!reference) { set({ selectedStash: null }); return; }
     const generation = currentRepoGeneration();
@@ -505,6 +550,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ busyAction: "stash" });
     try {
       await api.createStash(repoPath, message?.trim() ? message.trim() : null, includeUntracked);
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshAll(repoPath);
       notify({ tone: "success", title: "Stashed changes", message: includeUntracked ? "Untracked files were included." : undefined });
     } catch (error) { fail(error); }
@@ -515,12 +561,13 @@ export const useGitStore = create<GitState>((set, get) => ({
     set({ busyAction: `${pop ? "stash-pop" : "stash-apply"}:${reference}` });
     try {
       await api.applyStash(repoPath, reference, pop);
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshAll(repoPath);
       const conflicts = get().status?.conflicts.length ?? 0;
       notify(conflicts
         ? { tone: "warning", title: `${pop ? "Pop" : "Apply"} of ${reference} has conflicts`, message: `${conflicts} file(s) need resolution in the Commit panel.` }
         : { tone: "success", title: `${pop ? "Popped" : "Applied"} ${reference}` });
-    } catch (error) { fail(error); await get().refreshStatus(repoPath); }
+    } catch (error) { fail(error); refreshCoordinator.markSelfMutation(repoPath, ["status"]); await get().refreshStatus(repoPath); }
     finally { set({ busyAction: null }); }
   },
   dropStash: async (repoPath, reference) => {
@@ -529,6 +576,7 @@ export const useGitStore = create<GitState>((set, get) => ({
     try {
       await api.dropStash(repoPath, reference);
       if (get().selectedStash?.reference === reference) set({ selectedStash: null });
+      refreshCoordinator.markSelfMutation(repoPath, ALL_REFRESH_SCOPES);
       await get().refreshStashes(repoPath);
       notify({ tone: "success", title: `Dropped ${reference}` });
     } catch (error) { fail(error); }

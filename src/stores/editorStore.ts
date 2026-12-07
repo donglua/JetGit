@@ -10,6 +10,7 @@ import {
 } from "../utils/recentFiles";
 import type { PersistedTab } from "../utils/repoSessionStore";
 import { normalizePathKey, serializeSessionTabs } from "../utils/repoSessionStore";
+import { refreshCoordinator } from "../utils/refreshCoordinator";
 import { moveItem } from "../utils/tabOps";
 import { confirmAction } from "./dialogStore";
 import { useGitStore } from "./gitStore";
@@ -57,6 +58,7 @@ export interface EditorState {
   markTabDirty: (id: string, dirty: boolean) => void;
   setDirtyContent: (id: string, content?: string) => void;
   setExternalConflict: (id: string, mtime?: number) => void;
+  batchBumpTabMtime: (tabIds: string[], mtimeMs?: number) => void;
   saveActiveTab: () => Promise<boolean>;
   exportSessionTabs: () => PersistedTab[];
   exportSessionRecentTabs: () => PersistedTab[];
@@ -303,6 +305,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       ? Object.fromEntries(Object.entries(state.externalConflictMtime).filter(([key]) => key !== id))
       : { ...state.externalConflictMtime, [id]: mtime },
   })),
+  batchBumpTabMtime: (tabIds, mtimeMs) => {
+    if (tabIds.length === 0) return;
+    const targetIds = new Set(tabIds);
+    const nextMtime = mtimeMs ?? Date.now();
+    set((state) => {
+      let changed = false;
+      const tabs = state.tabs.map((item) => {
+        if (!targetIds.has(item.id) || isTabDirty(state, item.id)) return item;
+        changed = true;
+        return { ...item, mtimeMs: nextMtime };
+      });
+      return changed ? { tabs } : state;
+    });
+  },
   saveActiveTab: async () => {
     const state = get();
     const tab = state.tabs.find((item) => item.id === state.activeTabId);
@@ -332,6 +348,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             externalConflictMtime: nextConflict,
           };
         });
+        refreshCoordinator.markSelfMutation(tab.repoPath, ["status"], [tab.path]);
         void useGitStore.getState().refreshStatus(tab.repoPath);
         return true;
       } catch (error) {

@@ -14,6 +14,7 @@ import { isTabDirty, useEditorStore } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { refreshCoordinator, resolveAffectedDirs } from "../../utils/refreshCoordinator";
 import { shouldRefreshHistory } from "../../utils/repoEvents";
 import {
   canOpenPushDialog, isCloseShortcut, isNewWindowShortcut, isRecentFilesShortcut,
@@ -132,22 +133,36 @@ export default function WorkbenchLayout() {
       if (disposed) return;
       const git = useGitStore.getState();
       const workspace = useWorkspaceStore.getState();
-      void git.refreshStatus(activeRepo);
+      if (!refreshCoordinator.shouldSuppressWatcher(activeRepo, "status", event.paths)) {
+        void git.refreshStatus(activeRepo);
+      }
       if (event.gitChanged && shouldRefreshHistory(event.paths)) {
-        void git.refreshBranches(activeRepo);
-        void git.refreshTags(activeRepo);
-        void git.refreshStashes(activeRepo);
-        if (workspace.logVisible) {
-          void git.loadLog(activeRepo, true);
-        } else {
-          git.markLogStale();
+        if (!refreshCoordinator.shouldSuppressWatcher(activeRepo, "branches", event.paths)) {
+          void git.refreshBranches(activeRepo);
+        }
+        if (!refreshCoordinator.shouldSuppressWatcher(activeRepo, "tags", event.paths)) {
+          void git.refreshTags(activeRepo);
+        }
+        if (!refreshCoordinator.shouldSuppressWatcher(activeRepo, "stashes", event.paths)) {
+          void git.refreshStashes(activeRepo);
+        }
+        if (!refreshCoordinator.shouldSuppressWatcher(activeRepo, "log", event.paths)) {
+          if (workspace.logVisible) {
+            void git.loadLog(activeRepo, true);
+          } else {
+            git.markLogStale();
+          }
         }
       }
       if (event.fsChanged) {
-        void Promise.all(["", ...workspace.expandedDirs].map((dir) => workspace.loadDirectory(dir)));
+        const affected = resolveAffectedDirs(event.paths, workspace.expandedDirs);
+        if (affected.length > 0) {
+          void workspace.loadDirectories(affected);
+        }
       }
       const editorState = useEditorStore.getState();
       const changedSet = new Set(event.paths);
+      const bumpedTabIds: string[] = [];
       for (const tab of editorState.tabs) {
         if (tab.repoPath !== activeRepo) continue;
         if (tab.type !== "source" && tab.type !== "working-diff") continue;
@@ -157,8 +172,11 @@ export default function WorkbenchLayout() {
         if (isTabDirty(editorState, tab.id)) {
           if (tab.type === "source") void api.readTextFile(tab.repoPath, tab.path).then((file) => useEditorStore.getState().setExternalConflict(tab.id, file.mtimeMs)).catch(() => undefined);
         } else {
-          useEditorStore.setState((state) => ({ tabs: state.tabs.map((item) => item.id === tab.id ? { ...item, mtimeMs: Date.now() } : item) }));
+          bumpedTabIds.push(tab.id);
         }
+      }
+      if (bumpedTabIds.length > 0) {
+        editorState.batchBumpTabMtime(bumpedTabIds);
       }
     }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; }).catch(() => undefined);
     return () => { disposed = true; unlisten?.(); };
