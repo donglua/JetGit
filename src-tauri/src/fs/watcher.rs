@@ -79,6 +79,7 @@ pub(crate) fn noisy(path: &Path, git_dir: &Path) -> bool {
 fn enqueue_filtered_event(
     event: notify::Event,
     git_dir: &Path,
+    common_git_dir: &Path,
     default_git_dir: &Path,
     sender: &mpsc::Sender<Vec<PathBuf>>,
     overflow: &AtomicBool,
@@ -90,7 +91,9 @@ fn enqueue_filtered_event(
         .paths
         .into_iter()
         .filter(|path| {
-            !noisy(path, git_dir) && (git_dir == default_git_dir || !noisy(path, default_git_dir))
+            !noisy(path, git_dir)
+                && !noisy(path, common_git_dir)
+                && (git_dir == default_git_dir || !noisy(path, default_git_dir))
         })
         .collect();
     if filtered.is_empty() {
@@ -105,6 +108,7 @@ fn flush_pending<F>(
     pending: &mut Vec<PathBuf>,
     task_repo: &Path,
     git_dir: Option<&PathBuf>,
+    common_git_dir: Option<&PathBuf>,
     overflow: &AtomicBool,
     callback: &F,
 ) where
@@ -115,8 +119,10 @@ fn flush_pending<F>(
     let mut git_changed = false;
     let mut changed_paths = HashSet::new();
     for path in pending.drain(..) {
-        let is_git = git_dir.is_some_and(|dir| path.starts_with(dir));
+        let is_git = git_dir.is_some_and(|dir| path.starts_with(dir))
+            || common_git_dir.is_some_and(|dir| path.starts_with(dir));
         if git_dir.is_some_and(|dir| noisy(&path, dir))
+            || common_git_dir.is_some_and(|dir| noisy(&path, dir))
             || (!is_git && noisy(&path, Path::new(".git")))
         {
             continue;
@@ -136,6 +142,13 @@ fn flush_pending<F>(
                             path.strip_prefix(dir)
                                 .ok()
                                 .map(|value| Path::new(".git").join(value))
+                        })
+                        .or_else(|| {
+                            common_git_dir.and_then(|dir| {
+                                path.strip_prefix(dir)
+                                    .ok()
+                                    .map(|value| Path::new(".git").join(value))
+                            })
                         })
                         .unwrap_or(path.clone())
                 });
@@ -177,15 +190,22 @@ impl RepoWatcher {
             }
             Err(_) => None,
         };
+        let common_git_dir = git_dir
+            .as_deref()
+            .map(crate::git::log::common_git_dir_from_git_dir);
         let (sender, mut receiver) = mpsc::channel::<Vec<PathBuf>>(WATCHER_CHANNEL_CAPACITY);
         let overflow = Arc::new(AtomicBool::new(false));
         let watch_repo = repo.clone();
         let watch_git_dir = git_dir.clone();
+        let watch_common_git_dir = common_git_dir.clone();
         let watch_overflow = Arc::clone(&overflow);
         let watcher = tokio::task::spawn_blocking(move || -> AppResult<RecommendedWatcher> {
             let cb_git_dir = watch_git_dir
                 .clone()
                 .unwrap_or_else(|| watch_repo.join(".git"));
+            let cb_common_git_dir = watch_common_git_dir
+                .clone()
+                .unwrap_or_else(|| cb_git_dir.clone());
             let cb_default_git_dir = watch_repo.join(".git");
             let mut watcher = RecommendedWatcher::new(
                 move |result: notify::Result<notify::Event>| {
@@ -193,6 +213,7 @@ impl RepoWatcher {
                         enqueue_filtered_event(
                             event,
                             &cb_git_dir,
+                            &cb_common_git_dir,
                             &cb_default_git_dir,
                             &sender,
                             &watch_overflow,
@@ -212,6 +233,21 @@ impl RepoWatcher {
                         .watch(git_dir, RecursiveMode::NonRecursive)
                         .map_err(watcher_error)?;
                     let refs = git_dir.join("refs");
+                    if refs.exists() {
+                        watcher
+                            .watch(&refs, RecursiveMode::Recursive)
+                            .map_err(watcher_error)?;
+                    }
+                }
+            }
+            if let Some(ref common_git_dir) = watch_common_git_dir {
+                let already_watched = watch_git_dir.as_ref() == Some(common_git_dir)
+                    || *common_git_dir == watch_repo.join(".git");
+                if !already_watched && common_git_dir.exists() {
+                    watcher
+                        .watch(common_git_dir, RecursiveMode::NonRecursive)
+                        .map_err(watcher_error)?;
+                    let refs = common_git_dir.join("refs");
                     if refs.exists() {
                         watcher
                             .watch(&refs, RecursiveMode::Recursive)
@@ -258,6 +294,7 @@ impl RepoWatcher {
                                     &mut pending,
                                     &task_repo,
                                     git_dir.as_ref(),
+                                    common_git_dir.as_ref(),
                                     &task_overflow,
                                     &*callback,
                                 );
@@ -269,6 +306,7 @@ impl RepoWatcher {
                                 &mut pending,
                                 &task_repo,
                                 git_dir.as_ref(),
+                                common_git_dir.as_ref(),
                                 &task_overflow,
                                 &*callback,
                             );
@@ -289,7 +327,14 @@ impl RepoWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::runner::GitRunOptions;
     use tempfile::TempDir;
+
+    async fn git(repo: &Path, args: &[&str]) {
+        GitRunner::run(repo, args, GitRunOptions::default())
+            .await
+            .unwrap_or_else(|error| panic!("git {args:?} failed: {error}"));
+    }
 
     #[test]
     fn ignores_git_objects_and_build_directories() {
@@ -376,14 +421,14 @@ mod tests {
             notify::event::AccessKind::Any,
         ))
         .add_path(PathBuf::from("/repo/src/main.rs"));
-        enqueue_filtered_event(access_event, git_dir, git_dir, &sender, &overflow);
+        enqueue_filtered_event(access_event, git_dir, git_dir, git_dir, &sender, &overflow);
         assert!(receiver.try_recv().is_err());
 
         let noisy_event = notify::Event::new(notify::EventKind::Modify(
             notify::event::ModifyKind::Any,
         ))
         .add_path(PathBuf::from("/repo/dist/bundle.js"));
-        enqueue_filtered_event(noisy_event, git_dir, git_dir, &sender, &overflow);
+        enqueue_filtered_event(noisy_event, git_dir, git_dir, git_dir, &sender, &overflow);
         assert!(receiver.try_recv().is_err());
 
         for name in ["a.rs", "b.rs", "c.rs"] {
@@ -391,7 +436,7 @@ mod tests {
                 notify::event::ModifyKind::Any,
             ))
             .add_path(PathBuf::from(format!("/repo/src/{name}")));
-            enqueue_filtered_event(ev, git_dir, git_dir, &sender, &overflow);
+            enqueue_filtered_event(ev, git_dir, git_dir, git_dir, &sender, &overflow);
         }
         assert!(overflow.load(Ordering::Acquire));
         assert!(receiver.try_recv().is_ok());
@@ -415,7 +460,14 @@ mod tests {
             emitted.lock().unwrap().push((fs, git, paths));
         };
 
-        flush_pending(&mut pending, repo, Some(&git_dir), &overflow, &cb);
+        flush_pending(
+            &mut pending,
+            repo,
+            Some(&git_dir),
+            Some(&git_dir),
+            &overflow,
+            &cb,
+        );
         assert!(!overflow.load(Ordering::Acquire));
         assert!(pending.is_empty());
         assert_eq!(
@@ -441,9 +493,72 @@ mod tests {
 
         let overflow = AtomicBool::new(true);
         let mut pending = Vec::new();
-        flush_pending(&mut pending, &root, None, &overflow, &|_, _, _| {});
+        flush_pending(&mut pending, &root, None, None, &overflow, &|_, _, _| {});
 
         let refreshed = crate::fs::search::list_repo_files(&root).await.unwrap();
         assert_eq!(refreshed, vec!["a.rs".to_string(), "b.rs".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn linked_worktree_observes_shared_ref_updates() {
+        let temp = TempDir::new().unwrap();
+        let main = temp.path().join("main");
+        let linked = temp.path().join("linked");
+        tokio::fs::create_dir(&main).await.unwrap();
+        git(&main, &["init", "--quiet", "-b", "main"]).await;
+        git(&main, &["config", "user.name", "JetGit Tests"]).await;
+        git(&main, &["config", "user.email", "jetgit@example.invalid"]).await;
+        git(&main, &["commit", "--quiet", "--allow-empty", "-m", "root"]).await;
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "feature",
+                linked.to_str().unwrap(),
+            ],
+        )
+        .await;
+        assert_eq!(
+            crate::git::log::get_log_page(&linked, None, None, None, 0, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let _watcher = RepoWatcher::watch(&linked, move |fs, git, paths| {
+            let _ = sender.send((fs, git, paths));
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        git(
+            &main,
+            &["commit", "--quiet", "--allow-empty", "-m", "shared-new"],
+        )
+        .await;
+
+        let event = tokio::time::timeout(Duration::from_secs(8), async {
+            while let Some(event) = receiver.recv().await {
+                if event.1 {
+                    return event;
+                }
+            }
+            panic!("watcher closed before a shared ref event");
+        })
+        .await
+        .expect("timed out waiting for shared ref update");
+        assert!(
+            !event.0,
+            "shared ref update must not be only an fs event: {event:?}"
+        );
+        let items = crate::git::log::get_log_page(&linked, None, None, None, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(items[0].subject, "shared-new");
     }
 }

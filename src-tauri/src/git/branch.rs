@@ -325,7 +325,7 @@ pub async fn abort_operation(repo: &Path) -> AppResult<()> {
 }
 
 pub async fn git_fetch(repo: &Path) -> AppResult<SyncResult> {
-    let output = GitRunner::run(
+    let result = GitRunner::run(
         repo,
         &["fetch", "--prune"],
         GitRunOptions {
@@ -333,13 +333,15 @@ pub async fn git_fetch(repo: &Path) -> AppResult<SyncResult> {
             ..Default::default()
         },
     )
-    .await?;
+    .await;
+    // Fetch can update some remote-tracking refs before a later ref fails.
     log::invalidate_log_cache(repo);
+    let output = result?;
     Ok(SyncResult::from_output(&output))
 }
 
 pub async fn git_pull(repo: &Path, rebase: bool) -> AppResult<SyncResult> {
-    let output = GitRunner::run(
+    let result = GitRunner::run(
         repo,
         &["pull", if rebase { "--rebase" } else { "--no-rebase" }],
         GitRunOptions {
@@ -347,8 +349,10 @@ pub async fn git_pull(repo: &Path, rebase: bool) -> AppResult<SyncResult> {
             ..Default::default()
         },
     )
-    .await?;
+    .await;
+    // A conflicting pull still updates remote-tracking refs during its fetch.
     log::invalidate_log_cache(repo);
+    let output = result?;
     Ok(SyncResult::from_output(&output))
 }
 
@@ -695,5 +699,78 @@ mod tests {
         let clean_preview = get_push_preview(&repo, None).await.unwrap();
         assert_eq!(clean_preview.ahead, 0);
         assert_eq!(clean_preview.behind, 0);
+    }
+
+    #[tokio::test]
+    async fn conflicting_pull_invalidates_cached_remote_tracking_history() {
+        let temp = TempDir::new().unwrap();
+        let seed = temp.path().join("seed");
+        let local = temp.path().join("local");
+        let remote = temp.path().join("remote.git");
+        tokio::fs::create_dir(&seed).await.unwrap();
+        git(&seed, &["init", "--quiet", "-b", "main"]).await;
+        git(&seed, &["config", "user.name", "JetGit Tests"]).await;
+        git(&seed, &["config", "user.email", "jetgit@example.invalid"]).await;
+        tokio::fs::write(seed.join("a.txt"), "base\n")
+            .await
+            .unwrap();
+        git(&seed, &["add", "-A"]).await;
+        git(&seed, &["commit", "--quiet", "-m", "base"]).await;
+        git(
+            temp.path(),
+            &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+        )
+        .await;
+        git(
+            &seed,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        )
+        .await;
+        git_push(&seed, true, None, false).await.unwrap();
+        git(
+            temp.path(),
+            &[
+                "clone",
+                "--quiet",
+                remote.to_str().unwrap(),
+                local.to_str().unwrap(),
+            ],
+        )
+        .await;
+        git(&local, &["config", "user.name", "JetGit Tests"]).await;
+        git(&local, &["config", "user.email", "jetgit@example.invalid"]).await;
+
+        assert_eq!(
+            log::get_log_page(&local, None, None, None, 0, 20)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        tokio::fs::write(seed.join("a.txt"), "remote\n")
+            .await
+            .unwrap();
+        git(&seed, &["commit", "--quiet", "-am", "remote change"]).await;
+        git_push(&seed, false, None, false).await.unwrap();
+
+        tokio::fs::write(local.join("a.txt"), "local\n")
+            .await
+            .unwrap();
+        git(&local, &["commit", "--quiet", "-am", "local change"]).await;
+        git_pull(&local, false).await.unwrap_err();
+
+        let items = log::get_log_page(&local, None, None, None, 0, 20)
+            .await
+            .unwrap();
+        let subjects: Vec<&str> = items.iter().map(|item| item.subject.as_str()).collect();
+        assert!(
+            subjects.contains(&"remote change"),
+            "stale log after pull: {subjects:?}"
+        );
+        assert!(
+            subjects.contains(&"local change"),
+            "missing local commit: {subjects:?}"
+        );
     }
 }

@@ -603,8 +603,10 @@ pub async fn execute_commit(repo: &Path, req: CommitRequest) -> AppResult<Commit
         options(Some(&index), Some(req.message.into_bytes()), false),
     )
     .await?;
-    sync_selected_paths_to_real_index(repo, &index, &req.selections).await?;
+    // The commit has already updated refs; later index-sync failures must not
+    // leave the log cache pointing at the pre-commit history.
     crate::git::log::invalidate_log_cache(repo);
+    sync_selected_paths_to_real_index(repo, &index, &req.selections).await?;
     commit_result(repo).await
 }
 
@@ -1136,5 +1138,54 @@ mod tests {
         assert_eq!(cached.lines().collect::<Vec<_>>(), vec!["pre_staged.txt"]);
         let unstaged = text(git(repo, &["diff", "--name-only"]).await);
         assert_eq!(unstaged.lines().collect::<Vec<_>>(), vec!["partial.txt"]);
+    }
+
+    #[tokio::test]
+    async fn index_sync_failure_after_commit_still_invalidates_log_cache() {
+        let temp = init().await;
+        let repo = temp.path();
+        tokio::fs::write(repo.join("a.txt"), "base\n")
+            .await
+            .unwrap();
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "--quiet", "-m", "base"]).await;
+        assert_eq!(
+            crate::git::log::get_log_page(repo, None, None, None, 0, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        tokio::fs::write(repo.join("a.txt"), "new\n").await.unwrap();
+        tokio::fs::write(repo.join(".git/index.lock"), "held by test")
+            .await
+            .unwrap();
+        let result = execute_commit(
+            repo,
+            CommitRequest {
+                message: "commit before index sync failure".into(),
+                amend: false,
+                selections: vec![FileCommitSelection {
+                    path: "a.txt".into(),
+                    old_path: None,
+                    mode: FileSelectionMode::Full,
+                }],
+            },
+        )
+        .await;
+        assert!(result.is_err(), "real index lock should fail the sync");
+        tokio::fs::remove_file(repo.join(".git/index.lock"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            text(git(repo, &["log", "-1", "--format=%s"]).await).trim(),
+            "commit before index sync failure"
+        );
+        let items = crate::git::log::get_log_page(repo, None, None, None, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(items[0].subject, "commit before index sync failure");
     }
 }

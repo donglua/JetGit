@@ -12,6 +12,7 @@ pub const MAX_LOG_HASH_CACHE_ENTRIES: usize = 10_000;
 pub const MAX_COMMIT_DETAIL_FILES: usize = 2_000;
 const LOG_HASH_CACHE_CAPACITY: usize = 4;
 const LOG_HASH_CACHE_TTL: Duration = Duration::from_secs(30);
+const LOG_HASH_CACHE_MAX_ATTEMPTS: usize = 3;
 
 pub(crate) const LOG_FORMAT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1e%x00";
 const DETAIL_FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%B%x00";
@@ -19,6 +20,7 @@ const DETAIL_FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%B%x00";
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct LogQueryKey {
     repo: PathBuf,
+    common_git_dir: PathBuf,
     branch_filter: Option<String>,
     search: Option<String>,
     path_filter: Option<String>,
@@ -32,6 +34,9 @@ struct CachedLogHashes {
 
 struct LogHashIndexCache {
     entries: HashMap<LogQueryKey, CachedLogHashes>,
+    // Invalidation also advances a global generation so an in-flight rev-list
+    // cannot repopulate a cache entry that was invalidated while it was running.
+    generation: u64,
     tick: u64,
 }
 
@@ -39,6 +44,7 @@ impl LogHashIndexCache {
     fn new() -> Self {
         Self {
             entries: HashMap::with_capacity(LOG_HASH_CACHE_CAPACITY),
+            generation: 0,
             tick: 0,
         }
     }
@@ -60,7 +66,15 @@ impl LogHashIndexCache {
         Some(Arc::clone(&entry.hashes))
     }
 
-    fn insert(&mut self, key: LogQueryKey, hashes: Vec<String>) -> Arc<Vec<String>> {
+    fn insert(
+        &mut self,
+        key: LogQueryKey,
+        hashes: Vec<String>,
+        expected_generation: u64,
+    ) -> Option<Arc<Vec<String>>> {
+        if self.generation != expected_generation {
+            return None;
+        }
         let now = Instant::now();
         self.entries.retain(|_, entry| entry.expires_at > now);
         if !self.entries.contains_key(&key) && self.entries.len() >= LOG_HASH_CACHE_CAPACITY {
@@ -83,7 +97,13 @@ impl LogHashIndexCache {
                 last_accessed: self.tick,
             },
         );
-        hashes
+        Some(hashes)
+    }
+
+    fn invalidate(&mut self, repo: &Path, common_git_dir: &Path) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries
+            .retain(|key, _| key.repo != repo && key.common_git_dir != common_git_dir);
     }
 }
 
@@ -93,12 +113,59 @@ fn log_hash_cache() -> &'static Mutex<LogHashIndexCache> {
     LOG_HASH_CACHE.get_or_init(|| Mutex::new(LogHashIndexCache::new()))
 }
 
+fn canonical_or_owned(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub(crate) fn common_git_dir_from_git_dir(git_dir: &Path) -> PathBuf {
+    let common = std::fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|raw| {
+            let path = PathBuf::from(raw.trim());
+            if path.is_absolute() {
+                path
+            } else {
+                git_dir.join(path)
+            }
+        })
+        .unwrap_or_else(|| git_dir.to_path_buf());
+    canonical_or_owned(&common)
+}
+
+fn log_cache_identity(repo: &Path) -> (PathBuf, PathBuf) {
+    let repo = canonical_or_owned(repo);
+    let dot_git = repo.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        Some(dot_git)
+    } else if let Ok(raw) = std::fs::read_to_string(&dot_git) {
+        raw.lines()
+            .find_map(|line| line.trim().strip_prefix("gitdir:"))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                let path = PathBuf::from(value);
+                if path.is_absolute() {
+                    path
+                } else {
+                    repo.join(path)
+                }
+            })
+    } else if repo.join("HEAD").is_file() && repo.join("objects").is_dir() {
+        Some(repo.clone())
+    } else {
+        None
+    };
+    let common = git_dir
+        .as_deref()
+        .map(common_git_dir_from_git_dir)
+        .unwrap_or_else(|| repo.clone());
+    (repo, common)
+}
+
 pub fn invalidate_log_cache(repo: &Path) {
-    let canonical = std::fs::canonicalize(repo).ok();
+    let (repo, common_git_dir) = log_cache_identity(repo);
     let mut cache = log_hash_cache().lock().unwrap_or_else(|e| e.into_inner());
-    cache.entries.retain(|key, _| {
-        key.repo != repo && canonical.as_ref().is_none_or(|canon| key.repo != *canon)
-    });
+    cache.invalidate(&repo, &common_git_dir);
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -207,6 +274,81 @@ pub(crate) fn parse_log_page(raw: &[u8]) -> AppResult<Vec<CommitLogItem>> {
     Ok(commits)
 }
 
+async fn get_cached_log_page(
+    repo: &Path,
+    key: LogQueryKey,
+    skip: usize,
+    limit: usize,
+) -> AppResult<Option<Vec<CommitLogItem>>> {
+    for _ in 0..LOG_HASH_CACHE_MAX_ATTEMPTS {
+        let (cached, generation) = {
+            let mut cache = log_hash_cache().lock().unwrap_or_else(|e| e.into_inner());
+            let generation = cache.generation;
+            let cached = cache.get(&key);
+            (cached, generation)
+        };
+        let hashes = match cached {
+            Some(hashes) => hashes,
+            None => {
+                let cache_max_count = format!("--max-count={MAX_LOG_HASH_CACHE_ENTRIES}");
+                let grep = key.search.as_ref().map(|query| format!("--grep={query}"));
+                let mut rev_list_args = vec!["rev-list", "--date-order", &cache_max_count];
+                if let Some(grep) = grep.as_deref() {
+                    rev_list_args.push(grep);
+                }
+                if let Some(branch) = key.branch_filter.as_deref() {
+                    rev_list_args.push(branch);
+                } else {
+                    rev_list_args.push("--all");
+                }
+                rev_list_args.push("--");
+                let output = GitRunner::run(
+                    repo,
+                    &rev_list_args,
+                    GitRunOptions {
+                        read_only: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+                let fetched: Vec<String> = String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                let mut cache = log_hash_cache().lock().unwrap_or_else(|e| e.into_inner());
+                match cache.insert(key.clone(), fetched, generation) {
+                    Some(hashes) => hashes,
+                    None => continue,
+                }
+            }
+        };
+
+        let start = skip.min(hashes.len());
+        let end = start.saturating_add(limit).min(hashes.len());
+        let page_hashes = &hashes[start..end];
+        if page_hashes.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let stdin_data = page_hashes.join("\n").into_bytes();
+        let output = GitRunner::run(
+            repo,
+            &["log", "--no-walk=unsorted", "--stdin", LOG_FORMAT],
+            GitRunOptions {
+                read_only: true,
+                stdin_data: Some(stdin_data),
+                ..Default::default()
+            },
+        )
+        .await?;
+        return parse_log_page(&output.stdout).map(Some);
+    }
+    // Continuous mutations may keep invalidating in-flight rev-list queries.
+    // Fall back to the original uncached command rather than starving the page.
+    Ok(None)
+}
+
 pub async fn get_log_page(
     repo: &Path,
     branch_filter: Option<&str>,
@@ -232,72 +374,17 @@ pub async fn get_log_page(
     }
     let effective_limit = limit.min(1000);
     if clean_path.is_none() && skip.saturating_add(effective_limit) <= MAX_LOG_HASH_CACHE_ENTRIES {
-        let canonical_repo = tokio::fs::canonicalize(repo)
-            .await
-            .unwrap_or_else(|_| repo.to_path_buf());
+        let (canonical_repo, common_git_dir) = log_cache_identity(repo);
         let key = LogQueryKey {
             repo: canonical_repo,
+            common_git_dir,
             branch_filter: branch_filter.map(ToOwned::to_owned),
             search: search.map(ToOwned::to_owned),
             path_filter: None,
         };
-        let cached = {
-            let mut cache = log_hash_cache().lock().unwrap_or_else(|e| e.into_inner());
-            cache.get(&key)
-        };
-        let hashes = match cached {
-            Some(hashes) => hashes,
-            None => {
-                let cache_max_count = format!("--max-count={MAX_LOG_HASH_CACHE_ENTRIES}");
-                let grep = search.map(|query| format!("--grep={query}"));
-                let mut rev_list_args = vec!["rev-list", "--date-order", &cache_max_count];
-                if let Some(grep) = grep.as_deref() {
-                    rev_list_args.push(grep);
-                }
-                if let Some(branch) = branch_filter {
-                    rev_list_args.push(branch);
-                } else {
-                    rev_list_args.push("--all");
-                }
-                rev_list_args.push("--");
-                let output = GitRunner::run(
-                    repo,
-                    &rev_list_args,
-                    GitRunOptions {
-                        read_only: true,
-                        ..Default::default()
-                    },
-                )
-                .await?;
-                let fetched: Vec<String> = String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .map(ToOwned::to_owned)
-                    .collect();
-                let mut cache = log_hash_cache().lock().unwrap_or_else(|e| e.into_inner());
-                cache.insert(key, fetched)
-            }
-        };
-
-        let start = skip.min(hashes.len());
-        let end = start.saturating_add(effective_limit).min(hashes.len());
-        let page_hashes = &hashes[start..end];
-        if page_hashes.is_empty() {
-            return Ok(Vec::new());
+        if let Some(page) = get_cached_log_page(repo, key, skip, effective_limit).await? {
+            return Ok(page);
         }
-        let stdin_data = page_hashes.join("\n").into_bytes();
-        let output = GitRunner::run(
-            repo,
-            &["log", "--no-walk=unsorted", "--stdin", LOG_FORMAT],
-            GitRunOptions {
-                read_only: true,
-                stdin_data: Some(stdin_data),
-                ..Default::default()
-            },
-        )
-        .await?;
-        return parse_log_page(&output.stdout);
     }
 
     // `--follow` only works for a single path, and git rejects it for directories.
@@ -595,6 +682,30 @@ mod tests {
         );
     }
 
+    async fn legacy_log_page(repo: &Path, skip: usize, limit: usize) -> Vec<CommitLogItem> {
+        let max_count = format!("--max-count={limit}");
+        let skip = format!("--skip={skip}");
+        let output = GitRunner::run(
+            repo,
+            &[
+                "log",
+                "--date-order",
+                LOG_FORMAT,
+                &max_count,
+                &skip,
+                "--all",
+                "--",
+            ],
+            GitRunOptions {
+                read_only: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        parse_log_page(&output.stdout).unwrap()
+    }
+
     #[tokio::test]
     async fn interleaves_repeated_merges_with_date_order() {
         let temp = TempDir::new().unwrap();
@@ -756,7 +867,7 @@ mod tests {
             .await;
         }
 
-        let full = get_log_page(repo, None, None, None, 0, 12).await.unwrap();
+        let full = legacy_log_page(repo, 0, 12).await;
         assert_eq!(full.len(), 12);
 
         invalidate_log_cache(repo);
@@ -779,6 +890,98 @@ mod tests {
         let refreshed = get_log_page(repo, None, None, None, 0, 4).await.unwrap();
         assert_eq!(refreshed.len(), 4);
         assert_eq!(refreshed[0].subject, "c-13-latest");
+    }
+
+    #[test]
+    fn invalidation_rejects_in_flight_results_from_an_older_generation() {
+        let mut cache = LogHashIndexCache::new();
+        let key = LogQueryKey {
+            repo: PathBuf::from("/repo"),
+            common_git_dir: PathBuf::from("/common/.git"),
+            branch_filter: None,
+            search: None,
+            path_filter: None,
+        };
+        let stale_generation = cache.generation;
+        cache.invalidate(Path::new("/repo"), Path::new("/common/.git"));
+
+        assert!(cache
+            .insert(key.clone(), vec!["old".into()], stale_generation)
+            .is_none());
+        let current_generation = cache.generation;
+        assert!(cache
+            .insert(key.clone(), vec!["new".into()], current_generation)
+            .is_some());
+        assert!(cache
+            .insert(key.clone(), vec!["old".into()], stale_generation)
+            .is_none());
+        assert_eq!(cache.get(&key).unwrap().as_slice(), ["new".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn invalidating_one_worktree_clears_shared_history_in_all_worktrees() {
+        let temp = TempDir::new().unwrap();
+        let main = temp.path().join("main");
+        let linked = temp.path().join("linked");
+        tokio::fs::create_dir(&main).await.unwrap();
+        git(&main, &["init", "--quiet", "-b", "main"]).await;
+        git(&main, &["config", "user.name", "JetGit Tests"]).await;
+        git(&main, &["config", "user.email", "jetgit@example.invalid"]).await;
+        git_at(
+            &main,
+            &["commit", "--allow-empty", "-m", "root"],
+            1_700_200_000,
+        )
+        .await;
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "feature",
+                linked.to_str().unwrap(),
+            ],
+        )
+        .await;
+
+        assert_eq!(
+            get_log_page(&main, None, None, None, 0, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            get_log_page(&linked, None, None, None, 0, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        git_at(
+            &main,
+            &["commit", "--allow-empty", "-m", "main-new"],
+            1_700_200_010,
+        )
+        .await;
+        invalidate_log_cache(&main);
+        let linked_items = get_log_page(&linked, None, None, None, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(linked_items[0].subject, "main-new");
+
+        git_at(
+            &linked,
+            &["commit", "--allow-empty", "-m", "linked-new"],
+            1_700_200_020,
+        )
+        .await;
+        invalidate_log_cache(&linked);
+        let main_items = get_log_page(&main, None, None, None, 0, 10).await.unwrap();
+        assert_eq!(main_items[0].subject, "linked-new");
     }
 
     #[test]
