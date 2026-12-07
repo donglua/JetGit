@@ -40,6 +40,15 @@ export function isCloseShortcut(event: ShortcutKeyEvent): boolean {
 }
 
 /**
+ * Returns whether the event represents the `Cmd/Ctrl + N` new-window shortcut.
+ */
+export function isNewWindowShortcut(event: ShortcutKeyEvent): boolean {
+  if (!(event.metaKey || event.ctrlKey)) return false;
+  if (event.shiftKey || event.altKey) return false;
+  return event.key.toLowerCase() === "n";
+}
+
+/**
  * Picks the target to close on `Cmd/Ctrl + W`, never closing the main application window.
  */
 export function resolveCloseAction(state: { hasOpenDialog: boolean; activeTabId: string | null }): CloseAction {
@@ -56,38 +65,41 @@ export function canOpenPushDialog(status: RepoStatus | null, busyAction: string 
 }
 
 /**
- * Returns confirmation options before closing the main application when there are
- * unsaved edits or an active Git operation; returns `null` when exiting is safe.
+ * Returns confirmation options before closing the main application window (or a
+ * single window, when `scope` is `"window"`) when there are unsaved edits or an
+ * active Git operation; returns `null` when closing is safe.
  */
 export function resolveExitConfirmation(state: {
   dirtyPaths: string[];
   busyAction: string | null;
+  scope?: "window" | "quit";
 }): ConfirmOptions | null {
-  const { dirtyPaths, busyAction } = state;
+  const { dirtyPaths, busyAction, scope = "quit" } = state;
+  const isWindow = scope === "window";
   const busyDescription = describeBusyAction(busyAction);
   if (!dirtyPaths.length && !busyDescription) return null;
   if (dirtyPaths.length && busyDescription) {
     return {
-      title: "Quit JetGit?",
+      title: isWindow ? "Close window?" : "Quit JetGit?",
       message: `${dirtyPaths.length} file${dirtyPaths.length === 1 ? "" : "s"} ha${dirtyPaths.length === 1 ? "s" : "ve"} unsaved changes, and ${busyDescription.toLowerCase()}`,
-      confirmLabel: "Quit Anyway",
+      confirmLabel: isWindow ? "Close Anyway" : "Quit Anyway",
       danger: true,
     };
   }
   if (dirtyPaths.length) {
     return {
-      title: "Discard unsaved changes and quit?",
+      title: isWindow ? "Close window?" : "Discard unsaved changes and quit?",
       message: dirtyPaths.length === 1
         ? `${dirtyPaths[0]} has unsaved changes.`
         : `${dirtyPaths.length} files have unsaved changes.`,
-      confirmLabel: "Discard & Quit",
+      confirmLabel: isWindow ? "Discard & Close" : "Discard & Quit",
       danger: true,
     };
   }
   return {
     title: "Git operation in progress",
     message: `${busyDescription} Closing now may interrupt the running operation.`,
-    confirmLabel: "Quit Anyway",
+    confirmLabel: isWindow ? "Close Anyway" : "Quit Anyway",
     danger: true,
   };
 }

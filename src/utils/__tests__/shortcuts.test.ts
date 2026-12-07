@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RepoStatus } from "../../types/ipc";
-import { canOpenPushDialog, isCloseShortcut, resolveCloseAction, resolveExitConfirmation, resolveKShortcut } from "../shortcuts";
+import { canOpenPushDialog, isCloseShortcut, isNewWindowShortcut, resolveCloseAction, resolveExitConfirmation, resolveKShortcut } from "../shortcuts";
 
 const baseEvent = {
   metaKey: false,
@@ -79,6 +79,17 @@ describe("resolveCloseAction", () => {
   });
 });
 
+describe("isNewWindowShortcut", () => {
+  it("matches Cmd+N and Ctrl+N without extra modifiers", () => {
+    expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, key: "n", code: "KeyN" })).toBe(true);
+    expect(isNewWindowShortcut({ ...baseEvent, ctrlKey: true, key: "N", code: "KeyN" })).toBe(true);
+    expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "n", code: "KeyN" })).toBe(false);
+    expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "n", code: "KeyN" })).toBe(false);
+    expect(isNewWindowShortcut({ ...baseEvent, key: "n", code: "KeyN" })).toBe(false);
+    expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, key: "m", code: "KeyM" })).toBe(false);
+  });
+});
+
 describe("resolveExitConfirmation", () => {
   it("returns null when there are no unsaved files and no busy git action", () => {
     expect(resolveExitConfirmation({ dirtyPaths: [], busyAction: null })).toBeNull();
@@ -106,6 +117,34 @@ describe("resolveExitConfirmation", () => {
       title: "Quit JetGit?",
       confirmLabel: "Quit Anyway",
       danger: true,
+    });
+  });
+
+  it("uses window-close copy when scope is window", () => {
+    expect(resolveExitConfirmation({ dirtyPaths: ["src/App.tsx"], busyAction: null, scope: "window" })).toMatchObject({
+      title: "Close window?",
+      message: "src/App.tsx has unsaved changes.",
+      confirmLabel: "Discard & Close",
+      danger: true,
+    });
+    expect(resolveExitConfirmation({ dirtyPaths: [], busyAction: "push", scope: "window" })).toMatchObject({
+      title: "Git operation in progress",
+      confirmLabel: "Close Anyway",
+      danger: true,
+    });
+    expect(resolveExitConfirmation({ dirtyPaths: ["a.ts", "b.ts"], busyAction: "commit-push", scope: "window" })).toMatchObject({
+      title: "Close window?",
+      message: "2 files have unsaved changes, and committing and pushing…",
+      confirmLabel: "Close Anyway",
+      danger: true,
+    });
+    expect(resolveExitConfirmation({ dirtyPaths: [], busyAction: null, scope: "window" })).toBeNull();
+  });
+
+  it("keeps quit copy when scope is explicitly quit", () => {
+    expect(resolveExitConfirmation({ dirtyPaths: ["a.ts"], busyAction: null, scope: "quit" })).toMatchObject({
+      title: "Discard unsaved changes and quit?",
+      confirmLabel: "Discard & Quit",
     });
   });
 });
