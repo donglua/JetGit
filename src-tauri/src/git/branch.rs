@@ -654,7 +654,7 @@ mod tests {
         git(&repo, &["commit", "--quiet", "-m", "base"]).await;
         git(
             temp.path(),
-            &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+            &["init", "--quiet", "--bare", "-b", "main", remote.to_str().unwrap()],
         )
         .await;
         git(
@@ -718,7 +718,7 @@ mod tests {
         git(&seed, &["commit", "--quiet", "-m", "base"]).await;
         git(
             temp.path(),
-            &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+            &["init", "--quiet", "--bare", "-b", "main", remote.to_str().unwrap()],
         )
         .await;
         git(
