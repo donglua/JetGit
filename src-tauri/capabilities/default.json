@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Default capability for all JetGit windows",
   "windows": ["*"],
-  "permissions": ["core:default", "dialog:default"]
+  "permissions": ["core:default", "dialog:default", "core:window:allow-start-dragging"]
 }

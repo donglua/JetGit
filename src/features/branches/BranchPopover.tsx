@@ -146,7 +146,7 @@ export default function BranchPopover({ onClose, anchorRef }: { onClose: () => v
   </div>;
   const header = (label: string, count: number) => <div className="flex items-center px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted"><span>{label}</span><span className="ml-auto font-mono">{count}</span></div>;
 
-  return <div ref={panelRef} role="dialog" aria-label="Branches" onKeyDown={onKeyDown} className="absolute left-0 top-full z-40 mt-1 w-[min(24rem,calc(100vw-24px))] overflow-hidden rounded-lg border border-line-strong bg-overlay shadow-overlay">
+  return <div ref={panelRef} role="dialog" aria-label="Branches" data-tauri-drag-region="false" onKeyDown={onKeyDown} className="absolute left-0 top-full z-40 mt-1 w-[min(24rem,calc(100vw-24px))] overflow-hidden rounded-lg border border-line-strong bg-overlay shadow-overlay">
     <div className="border-b border-line bg-chrome p-2.5">
       <input autoFocus value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Search branches and tags" aria-label="Search branches and tags" className={`min-h-8 px-2.5 py-1 ${fieldClassName}`} />
     </div>

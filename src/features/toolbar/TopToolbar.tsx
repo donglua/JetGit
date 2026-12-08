@@ -62,7 +62,7 @@ export default function TopToolbar() {
     </Button>
   );
   return (
-    <header className={`relative flex min-h-11 shrink-0 items-center gap-2 border-b border-line bg-chrome ${titleBarPadding} py-1 pr-3`} data-tauri-drag-region>
+    <header className={`relative flex min-h-11 shrink-0 items-center gap-2 border-b border-line bg-chrome ${titleBarPadding} py-1 pr-3`} data-tauri-drag-region="deep">
       <button
         type="button"
         ref={repoButtonRef}
