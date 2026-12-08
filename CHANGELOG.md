@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.4.0] - 2026-12-08
+
+自 `v0.3.0` 发布以来，JetGit 新增多协议 AI Commit 与 Code Review 能力、Recent Files (`Cmd+E`) 快速切换及 Commit 面板快捷键，并针对大仓库与高频交互进行了全链路性能优化（编辑器 LRU 保活、Git Log 增量图布局与分页索引、树与列表虚拟化、IPC 并发与刷新协调）。
+
+### 新增功能
+
+- **AI Commit 与 Code Review**：支持多协议（OpenAI / Anthropic / 自定义端点）AI 模型配置，提供 Commit 消息生成与代码变更审查流式体验，支持自定义 Prompt、Diff 上下文控制与取消中断。
+- **Recent Files (`Cmd+E` / `Ctrl+E`)**：按仓库持久化最近打开文件（MRU）列表，支持弹窗过滤与快速跳转切换。
+- **Commit 面板快捷键**：为 Commit 输入框与提交操作补充键盘快捷键支持。
+
+### 性能优化与修复
+
+- **编辑器与标签页**：引入 LRU 标签页保活、实时编辑缓冲区注册表、大文件模式策略、增量重载与主题/语言缓存；优化 GutterMarker 与 Merge 装饰计算，修复状态栏光标短路更新及浅色/深色主题适配。
+- **Git Log 与提交详情**：采用静态分层渲染消除 WKWebView 滚动闪烁与裁剪；增量计算分支拓扑图布局、`date-order` 哈希索引 O(1) 分页缓存、限制提交详情文件载荷并虚拟化详情文件列表，保障跨分支与 Worktree 的缓存一致性。
+- **文件树、搜索与对比**：虚拟化 ProjectTree、ChangeTree、全局搜索结果与比较列表；使用 O(N) 勾选状态映射、缓存仓库文件索引并预建模糊匹配索引，优先使用 `git grep` 与紧凑 porcelain Blame。
+- **IPC、文件系统与窗口调度**：新增 `RefreshCoordinator` 合并刷新并抑制自身变更触发的重复刷新；批量 `stat_repo_paths`、并行化 `openRepo` 与只读 Git 查询；增加只读并发信号量、超时保护与仓库元数据缓存，预过滤文件监听事件并错峰恢复多窗口会话。
+- **UI 与稳定性**：修复较大字号下的文本换行与溢出、树节点自动滚动与虚拟定位、以及多处 AI 交互与测试竞态问题；同步更新工作台截图与 demo 数据。
+
+---
+
+## What's New in v0.4.0
+
+- **AI Commit & Code Review**: Added multi-protocol AI model configuration with streaming commit message generation, code review UX, diff context controls, and cancellation support.
+- **Recent Files (`Cmd+E` / `Ctrl+E`)**: Added per-repository MRU recent files tracking, session persistence, and a filterable Recent Files dialog.
+- **Commit Panel Shortcuts**: Added keyboard shortcuts to the commit composer.
+- **Performance & Architecture**:
+  - **Editor & Tabs**: LRU tab keep-alive, live buffer registry, large-file policy, incremental reload, theme/language caches, O(1) commit gutter index, and light/dark theme color fixes.
+  - **Git Log & Details**: Stationary chunked layers to prevent WKWebView scroll flicker/clipping, incremental graph layout, cached `date-order` hash index for O(1) pagination, virtualized commit detail files, and ref/worktree cache consistency.
+  - **Trees, Search & Compare**: Virtualized ProjectTree, ChangeTree, search, and compare lists; O(N) check-state map, cached repo file index, `git grep`, and compact porcelain blame.
+  - **IPC, FS & Concurrency**: `RefreshCoordinator` with in-flight coalescing and self-mutation suppression, batched `stat_repo_paths`, read-only concurrency semaphore with timeout guard, repo metadata cache, pre-filtered watcher events, and staggered multi-window restore.
+- **UI & Docs**: Fixed text wrapping/overflow at larger UI font sizes, tree auto-scroll/virtual reveal, and refreshed workbench screenshots and demo fixtures.
+
 ## [0.3.0] - 2026-12-07
 
 自 `v0.2.0` 发布以来，JetGit 新增多窗口工作区、按仓库会话持久化、拖拽打开与 `jetgit` 命令行启动器，并修复了 Git Log 渲染抖动与快捷键行为问题。
