@@ -1,0 +1,10 @@
+[toolchain]
+# JetGit's dependency tree (tauri 2.13 / wry 0.58 / tauri-plugin-dialog 2.9)
+# declares MSRV 1.92, so the 1.88 toolchain that `cargo` used to resolve here
+# could not start a build at all: `tauri dev` died before compiling and the
+# previously built binary kept running, which made source fixes look like they
+# had no effect. Pinning the channel keeps a fresh checkout and CI on the same
+# compiler. `rust-version` in src-tauri/Cargo.toml makes a too-old toolchain
+# fail with a clear message instead.
+channel = "stable"
+components = ["rustfmt", "clippy"]
