@@ -190,6 +190,27 @@ describe("editorStore bulk close and reorder", () => {
     expect(second?.line).toBe(45);
     expect(second?.token).not.toBe(first?.token);
   });
+  it("carries the symbol column so a definition jump selects the symbol", () => {
+    useEditorStore.getState().openSourceAtLocation("a.txt", 7, 12, 20);
+    const reveal = useEditorStore.getState().tabs[0]?.revealLine;
+    expect(reveal).toMatchObject({ line: 7, col: 12, endCol: 20 });
+
+    // A later jump to the same tab must replace the previous token, otherwise
+    // the reveal effect would treat the second jump as already applied.
+    useEditorStore.getState().openSourceAtLocation("a.txt", 9, 4, 9);
+    const updated = useEditorStore.getState().tabs[0]?.revealLine;
+    expect(updated).toMatchObject({ line: 9, col: 4, endCol: 9 });
+    expect(updated?.token).not.toBe(reveal?.token);
+    expect(useEditorStore.getState().tabs).toHaveLength(1);
+  });
+
+  it("keeps line-only jumps column-free so existing callers are unchanged", () => {
+    useEditorStore.getState().openSourceAtLine("b.txt", 3);
+    const reveal = useEditorStore.getState().tabs[0]?.revealLine;
+    expect(reveal).toMatchObject({ line: 3 });
+    expect(reveal).not.toHaveProperty("col");
+  });
+
   it("opens compare and range-diff tabs with distinct ids and titles", () => {
     useEditorStore.getState().openCompare("main", "feature/login");
     useEditorStore.getState().openRangeDiff("abc123", "feature/login", "src/auth.ts", null, true);

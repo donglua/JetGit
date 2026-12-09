@@ -7,6 +7,7 @@ import type {
   DirEntry, DragHoverPayload, FileCommitSelection, FileDiff, MergeConflictData, OpenFilePayload, OpenRepoPayload, PushPreview,
   RegisterWindowRepoResult, RepoChangedEvent, RepoStatus, ResetMode, SearchFilesResponse, StashDetail,
   StashEntry, SyncResult, TagInfo, TextFileContent, UpsertAiProfileInput, WindowBootstrap, WindowCloseRequest,
+  SymbolIndexStatus, SymbolLocation, SymbolsChangedEvent,
 } from "../types/ipc";
 
 export const api = {
@@ -46,6 +47,14 @@ export const api = {
   listRepoFiles: (repoPath: string) => invoke<string[]>("list_repo_files", { repoPath }),
   searchInFiles: (repoPath: string, query: string, caseSensitive = false, filePattern: string | null = null, maxResults = 500) =>
     invoke<SearchFilesResponse>("search_in_files", { repoPath, query, caseSensitive, filePattern, maxResults }),
+
+  prepareSymbolIndex: (repoPath: string) => invoke<SymbolIndexStatus>("prepare_symbol_index", { repoPath }),
+  getSymbolIndexStatus: (repoPath: string) =>
+    invoke<SymbolIndexStatus | null>("get_symbol_index_status", { repoPath }),
+  gotoDefinition: (repoPath: string, symbol: string, currentFile: string | null = null) =>
+    invoke<SymbolLocation[]>("goto_definition", { repoPath, symbol, currentFile }),
+  getFileSymbols: (repoPath: string, relPath: string) =>
+    invoke<SymbolLocation[]>("get_file_symbols", { repoPath, relPath }),
 
   getWorkingDiff: (repoPath: string, path: string, oldPath?: string | null) =>
     invoke<FileDiff>("get_working_diff", { repoPath, path, oldPath: oldPath ?? null }),
@@ -160,6 +169,14 @@ function listenCurrentWindow<T>(event: string, callback: (payload: T) => void): 
 
 export function onRepoChanged(callback: (event: RepoChangedEvent) => void): Promise<UnlistenFn> {
   return listenCurrentWindow<RepoChangedEvent>("repo:changed", callback);
+}
+
+/**
+ * Listens for symbol index updates so cached go-to-definition answers can be
+ * invalidated instead of pointing at renamed or deleted symbols.
+ */
+export function onSymbolsChanged(callback: (event: SymbolsChangedEvent) => void): Promise<UnlistenFn> {
+  return listenCurrentWindow<SymbolsChangedEvent>("symbols:changed", callback);
 }
 
 export function onCloseActiveRequested(callback: () => void): Promise<UnlistenFn> {

@@ -2,7 +2,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Archive, Folder, GitCommitHorizontal, History, Settings } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
-  api, onAiConfigChanged, onCloseActiveRequested, onRepoChanged,
+  api, onAiConfigChanged, onCloseActiveRequested, onRepoChanged, onSymbolsChanged,
   onWindowCloseRequested, onWindowDragHover, onWindowOpenFile, onWindowOpenRepo,
 } from "../../api/tauri";
 import DialogHost from "../../components/DialogHost";
@@ -22,6 +22,7 @@ import {
   canOpenPushDialog, resolveCloseAction, resolveExitConfirmation, resolveWorkbenchShortcut,
 } from "../../utils/shortcuts";
 import AiReviewPanel from "../ai-review/AiReviewPanel";
+import { invalidateDefinitionCache } from "../editor/symbolIndexCache";
 import CommitPanel from "../commit-panel/CommitPanel";
 import ProjectTree from "../project-tree/ProjectTree";
 import StashPanel from "../stash/StashPanel";
@@ -184,6 +185,22 @@ export default function WorkbenchLayout() {
       if (bumpedTabIds.length > 0) {
         editorState.batchBumpTabMtime(bumpedTabIds);
       }
+    }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; }).catch(() => undefined);
+    return () => { disposed = true; unlisten?.(); };
+  }, [activeRepo]);
+
+  // Warm the tree-sitter index as soon as a repository opens, and drop cached
+  // jumps whenever the backend re-indexes. Warming runs in the background: the
+  // editor stays usable while parsing happens.
+  useEffect(() => {
+    if (!activeRepo) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    invalidateDefinitionCache();
+    void api.prepareSymbolIndex(activeRepo).catch(() => undefined);
+    void onSymbolsChanged((event) => {
+      if (disposed || event.repoPath !== activeRepo) return;
+      invalidateDefinitionCache();
     }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; }).catch(() => undefined);
     return () => { disposed = true; unlisten?.(); };
   }, [activeRepo]);

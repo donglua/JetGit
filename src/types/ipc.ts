@@ -223,6 +223,33 @@ export interface RepoChangedEvent {
   paths: string[];
 }
 
+/** Fires when the backend symbol index changed, so cached jumps can be dropped. */
+export interface SymbolsChangedEvent {
+  repoPath: string;
+}
+
+/**
+ * One definition site reported by the tree-sitter index. `line` and `colUtf16`
+ * are both 0-based and use CodeMirror's own units, so they can be fed to
+ * `EditorState.doc.line()` without any conversion.
+ */
+export interface SymbolLocation {
+  filePath: string;
+  name: string;
+  kind: string;
+  isDefinition: boolean;
+  line: number;
+  colUtf16: number;
+  endColUtf16: number;
+  preview: string;
+}
+
+export interface SymbolIndexStatus {
+  ready: boolean;
+  files: number;
+  definitions: number;
+}
+
 export function asAppError(error: unknown): AppErrorPayload {
   if (typeof error === "object" && error !== null && "message" in error) {
     const value = error as Partial<AppErrorPayload>;

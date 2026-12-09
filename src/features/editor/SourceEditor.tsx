@@ -7,7 +7,7 @@ import { AlertTriangle, Columns2, Eye, FileCode2, History, LoaderCircle, Users }
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
 import { IconButton, Button } from "../../components/ui";
-import { asAppError, type TextFileContent } from "../../types/ipc";
+import { asAppError, type SymbolLocation, type TextFileContent } from "../../types/ipc";
 import {
   flushLiveBuffer,
   isTabDirty,
@@ -25,10 +25,14 @@ import { computeIncrementalChange } from "../../utils/editorIncremental";
 import { evaluateLargeFilePolicy, type LargeFilePolicy } from "../../utils/largeFileMode";
 import { isMarkdownFile } from "../../utils/markdown";
 import { openPathHistory } from "../../utils/openHistory";
+import { resolveSymbolTarget } from "../../utils/symbolNavigation";
 import { blameGutter } from "./blameGutter";
+import { DefinitionPicker } from "./DefinitionPicker";
 import { createEditorTheme, useResolvedTheme } from "./darculaTheme";
 import { editorDefaultKeymap } from "./editorKeymap";
+import { createGotoDefinitionExtension, type DefinitionPickerRequest } from "./gotoDefinition";
 import { loadLanguageExtension } from "./languages";
+import { definitionCache } from "./symbolIndexCache";
 import {
   resolveInitialMarkdownMode,
   resolveModeForBlame,
@@ -97,6 +101,7 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
     !isMarkdownFile(tab.path) || useSettingsStore.getState().markdownViewMode !== "preview");
   const [previewContent, setPreviewContent] = useState("");
   const [loadedMtimeMs, setLoadedMtimeMs] = useState<number | undefined>(tab.mtimeMs);
+  const [pickerRequest, setPickerRequest] = useState<DefinitionPickerRequest | null>(null);
   const previewSyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showSource = viewMode !== "preview";
   const showPreview = isMarkdown && viewMode !== "source";
@@ -104,6 +109,19 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
   showSourceRef.current = showSource;
   const loadRequest = useRef(0);
   const blameRequest = useRef(0);
+
+  const navigateToSymbol = useCallback((location: SymbolLocation) => {
+    useEditorStore.getState().openSourceAtLocation(
+      location.filePath,
+      location.line + 1,
+      location.colUtf16,
+      location.endColUtf16,
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!isActive) setPickerRequest(null);
+  }, [isActive, tab.id]);
 
   const syncStatus = useCallback(() => {
     if (!isActiveRef.current) return;
@@ -324,6 +342,14 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
             themeCompartment.current.of(createEditorTheme(initialTheme === "dark")),
             languageCompartment.current.of(initialPolicy.disableSyntax ? [] : language),
             largeFileCompartment.current.of(largeFileExtensions(initialPolicy.lightweight)),
+            createGotoDefinitionExtension({
+              repoPath: repo,
+              getCurrentFile: () => tab.path,
+              isActive: () => isActiveRef.current,
+              onNavigate: navigateToSymbol,
+              onShowCandidates: setPickerRequest,
+              cache: definitionCache,
+            }),
             keymap.of([
               { key: "Mod-s", preventDefault: true, run: () => { void useEditorStore.getState().saveActiveTab(); return true; } },
               indentWithTab, ...editorDefaultKeymap, ...historyKeymap, ...searchKeymap,
@@ -366,7 +392,7 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
         useStatusStore.getState().setLineEnding(null);
       }
     };
-  }, [hasFile, tab.id, tab.path, editorMounted, isMarkdown, schedulePreviewSync, syncStatus]);
+  }, [hasFile, tab.id, tab.path, repo, editorMounted, isMarkdown, schedulePreviewSync, syncStatus, navigateToSymbol]);
 
   useEffect(() => {
     const current = view.current;
@@ -445,9 +471,19 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
     lastRevealTokenRef.current = tab.revealLine.token;
     const lineNo = Math.max(1, Math.min(current.state.doc.lines, tab.revealLine.line));
     const lineInfo = current.state.doc.line(lineNo);
+    // A go-to-definition jump carries a column, so the symbol itself is selected
+    // instead of only the line being scrolled into view.
+    const target = resolveSymbolTarget(
+      { line: lineNo - 1, colUtf16: tab.revealLine.col ?? 0, endColUtf16: tab.revealLine.endCol ?? 0 },
+      current.state.doc.lines,
+      lineInfo.from,
+      lineInfo.text,
+    );
+    const from = tab.revealLine.col === undefined ? lineInfo.from : target?.from ?? lineInfo.from;
+    const to = tab.revealLine.col === undefined ? lineInfo.from : target?.to ?? lineInfo.from;
     current.dispatch({
-      selection: { anchor: lineInfo.from },
-      effects: EditorView.scrollIntoView(lineInfo.from, { y: "center" }),
+      selection: { anchor: from, head: to },
+      effects: EditorView.scrollIntoView(from, { y: "center" }),
     });
     current.focus();
   }, [viewVersion, tab.revealLine, isActive]);
@@ -551,6 +587,12 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
           <div className="h-4 w-2/5 animate-pulse rounded bg-hover opacity-40" />
         </div>}
       </div>
+      <DefinitionPicker
+        request={pickerRequest}
+        isActive={isActive}
+        onSelect={navigateToSymbol}
+        onClose={() => setPickerRequest(null)}
+      />
     </div>
   );
 }

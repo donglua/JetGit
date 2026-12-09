@@ -29,7 +29,7 @@ export interface WorkbenchTab {
   baseRef?: string;
   targetRef?: string;
   mtimeMs?: number;
-  revealLine?: { line: number; token: number };
+  revealLine?: { line: number; token: number; col?: number; endCol?: number };
 }
 export interface EditorState {
   tabs: WorkbenchTab[];
@@ -42,6 +42,8 @@ export interface EditorState {
   openTab: (tab: Omit<WorkbenchTab, "id" | "title" | "repoPath"> & { id?: string; title?: string; repoPath?: string }, preview?: boolean) => void;
   openSource: (path: string, preview?: boolean) => void;
   openSourceAtLine: (path: string, line: number, preview?: boolean) => void;
+  /** Opens a source tab and selects the symbol at `col`..`endCol` on `line`, for go-to-definition. */
+  openSourceAtLocation: (path: string, line: number, col: number, endCol: number, preview?: boolean) => void;
   openWorkingDiff: (path: string, oldPath?: string | null, preview?: boolean) => void;
   /** Opens the working diff and scrolls it to `line`, for AI review findings. */
   openWorkingDiffAtLine: (path: string, oldPath: string | null | undefined, line: number, preview?: boolean) => void;
@@ -194,6 +196,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((state) => ({
       previewTabId: !preview && state.previewTabId === id ? null : state.previewTabId,
       tabs: state.tabs.map((item) => item.id === id ? { ...item, revealLine: { line, token: Date.now() + Math.random() } } : item),
+    }));
+  },
+  openSourceAtLocation: (path, line, col, endCol, preview = false) => {
+    get().openTab({ type: "source", path }, preview);
+    const repoPath = useWorkspaceStore.getState().activeRepo ?? "";
+    const id = tabId({ type: "source", repoPath, path });
+    set((state) => ({
+      previewTabId: !preview && state.previewTabId === id ? null : state.previewTabId,
+      // The column lets a go-to-definition jump select the symbol itself rather
+      // than only scrolling its line into view.
+      tabs: state.tabs.map((item) => item.id === id
+        ? { ...item, revealLine: { line, col, endCol, token: Date.now() + Math.random() } }
+        : item),
     }));
   },
   openWorkingDiff: (path, oldPath = null, preview = true) => get().openTab({ type: "working-diff", path, oldPath }, preview),
