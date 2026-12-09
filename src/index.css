@@ -418,9 +418,11 @@ html[data-native-frame="true"] #root {
  * whatever is behind the window, so over a bright wallpaper the dark theme's
  * panels washed out to ~#767576 and muted text fell to 2.0:1 — far below AA. The
  * backing caps that drift: whatever is behind, the composited surface stays
- * within a few percent of the opaque token, while ~8.4% of the backdrop still
- * shows through for the vibrancy effect. The alphas were solved against pure
- * black AND pure white backdrops so the worst case still clears 4.5:1.
+ * within a few percent of the opaque token, while ~2.6%–3.6% of the backdrop
+ * still shows through for the vibrancy effect. The alphas (0.84 + 0.84 dark,
+ * 0.80 + 0.82 light) were solved against pure black AND pure white backdrops
+ * under both sRGB and linear-light WebKit compositing so the worst case still
+ * clears 4.5:1.
  *
  * CSS paints `background-image` ABOVE `background-color`, so the backing must be
  * the `background-color` and each surface's material is painted over it as a
@@ -430,19 +432,19 @@ html[data-native-frame="true"] #root {
 html[data-native-frame="true"][data-theme="dark"] {
   /* Same hues as the opaque tokens above, so vibrancy only adds translucency —
      it must never change the depth relationship between frame and canvas. */
-  --frame-backing: rgb(35 37 42 / 0.70);
-  --surface-rail: rgb(35 37 42 / 0.72);
-  --surface-panel: rgb(36 38 42 / 0.72);
-  --surface-chrome: rgb(40 42 46 / 0.72);
+  --frame-backing: rgb(35 37 42 / 0.84);
+  --surface-rail: rgb(35 37 42 / 0.84);
+  --surface-panel: rgb(36 38 42 / 0.84);
+  --surface-chrome: rgb(40 42 46 / 0.84);
   /* Canvas stays solid: no alpha here, ever. */
   --surface-editor: #1e2026;
 }
 
 html[data-native-frame="true"][data-theme="light"] {
-  --frame-backing: rgb(243 244 246 / 0.70);
-  --surface-rail: rgb(232 234 238 / 0.72);
-  --surface-panel: rgb(243 244 246 / 0.72);
-  --surface-chrome: rgb(238 240 243 / 0.72);
+  --frame-backing: rgb(243 244 246 / 0.80);
+  --surface-rail: rgb(232 234 238 / 0.82);
+  --surface-panel: rgb(243 244 246 / 0.82);
+  --surface-chrome: rgb(238 240 243 / 0.82);
   --surface-editor: #ffffff;
 }
 

@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 /** True only inside a real Tauri window, where an NSVisualEffectView is installed. */
-function isNativeWindow(): boolean {
+export function isNativeWindow(): boolean {
   return "__TAURI_INTERNALS__" in window && !("__JETGIT_DEMO__" in window);
 }
 

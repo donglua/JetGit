@@ -1,7 +1,8 @@
 import { useEffect, type CSSProperties } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api/tauri";
 import WorkbenchLayout from "./features/workbench/WorkbenchLayout";
-import { useWindowFocusSync } from "./hooks/useWindowFocusSync";
+import { isNativeWindow, useWindowFocusSync } from "./hooks/useWindowFocusSync";
 import { useSettingsStore } from "./stores/settingsStore";
 
 export default function App() {
@@ -18,6 +19,15 @@ export default function App() {
       document.documentElement.dataset.theme = resolved;
     };
     apply();
+    // Keep the native macOS NSWindow appearance (and NSVisualEffectMaterialSidebar)
+    // aligned with the app theme so a dark theme on Light-mode macOS never
+    // composites over a bright white frosted sidebar.
+    if (isNativeWindow()) {
+      void getCurrentWindow()
+        .setTheme(theme === "system" ? null : theme)
+        .then(apply)
+        .catch(() => undefined);
+    }
     media.addEventListener("change", apply);
     return () => media.removeEventListener("change", apply);
   }, [theme]);

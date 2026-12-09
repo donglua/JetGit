@@ -183,21 +183,38 @@ describe.each(themes)("$name theme native vibrancy", ({ selector, nativeSelector
   it("keeps every text token at AA over any backdrop", () => {
     const backing = readLayer("--frame-backing");
     if (!backing) throw new Error("--frame-backing missing");
+    const toLinear = (value: number) => {
+      const scaled = value / 255;
+      return scaled <= 0.04045 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+    };
+    const toSrgbByte = (linear: number) => {
+      const srgb = linear <= 0.0031308 ? linear * 12.92 : 1.055 * (linear ** (1 / 2.4)) - 0.055;
+      return Math.round(Math.min(1, Math.max(0, srgb)) * 255);
+    };
     const failures: string[] = [];
     for (const surfaceToken of ["--surface-rail", "--surface-panel", "--surface-chrome"]) {
       const material = readLayer(surfaceToken);
       if (!material) throw new Error(`${surfaceToken} is not translucent`);
-      // Composite backing over the extreme backdrop, then the material over that.
+      // Composite backing over the extreme backdrop, then the material over that,
+      // checking both sRGB arithmetic and linear-light blending (used by CoreGraphics/WebKit).
       for (const backdrop of [0, 255]) {
-        const under = backing.rgb.map((channel) => channel * backing.alpha + backdrop * (1 - backing.alpha));
-        const composited = material.rgb.map((channel, index) => channel * material.alpha + under[index] * (1 - material.alpha));
-        const hex = `#${composited.map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
-        for (const text of TEXT_TOKENS) {
-          // Diff tokens are defined with alpha and are never body text.
-          if (!/^#[0-9a-fA-F]{6}$/.test(theme[text])) continue;
-          const ratio = contrastRatio(theme[text], hex);
-          if (ratio < 4.5) {
-            failures.push(`${text} on ${surfaceToken} over backdrop ${backdrop} = ${ratio.toFixed(2)}`);
+        const srgbUnder = backing.rgb.map((channel) => channel * backing.alpha + backdrop * (1 - backing.alpha));
+        const srgbComposited = material.rgb.map((channel, index) => channel * material.alpha + srgbUnder[index] * (1 - material.alpha));
+        const srgbHex = `#${srgbComposited.map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
+
+        const linearBackdrop = toLinear(backdrop);
+        const linearUnder = backing.rgb.map((channel) => toLinear(channel) * backing.alpha + linearBackdrop * (1 - backing.alpha));
+        const linearComposited = material.rgb.map((channel, index) => toLinear(channel) * material.alpha + linearUnder[index] * (1 - material.alpha));
+        const linearHex = `#${linearComposited.map((value) => toSrgbByte(value).toString(16).padStart(2, "0")).join("")}`;
+
+        for (const [mode, hex] of [["sRGB", srgbHex], ["linear", linearHex]] as const) {
+          for (const text of TEXT_TOKENS) {
+            // Diff tokens are defined with alpha and are never body text.
+            if (!/^#[0-9a-fA-F]{6}$/.test(theme[text])) continue;
+            const ratio = contrastRatio(theme[text], hex);
+            if (ratio < 4.5) {
+              failures.push(`${text} on ${surfaceToken} over backdrop ${backdrop} (${mode} ${hex}) = ${ratio.toFixed(2)}`);
+            }
           }
         }
       }
