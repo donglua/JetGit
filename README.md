@@ -18,6 +18,7 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 - **快速打开与全局搜索**：提供 Quick Open（`Cmd+P` / `Cmd+Shift+O`）模糊匹配跳转仓库文件，以及全局文本搜索 Find in Files（`Cmd+Shift+F`）按大小写或文件后缀过滤匹配行并直达目标行。
 - **文件管理操作**：支持新建文件与目录、重命名、删除及在 Finder 中定位。
 - **多标签代码编辑器**：基于 CodeMirror 6，提供深色（Darcula）、浅色与跟随系统主题切换，支持预览标签与固定标签、行号、括号匹配、查找替换（`Cmd+F`）以及外部文件变更检测与冲突提示。
+- **符号跳转（Go to Definition）**：基于 `tree-sitter` 后台构建仓库符号索引（支持 Rust、TypeScript、TSX 与 JavaScript，按文件变更增量更新），在编辑器中按住 `Cmd`（macOS）或 `Ctrl` 悬停可预览定义，点击直达目标行与符号（多候选时弹出列表选择）。
 - **Markdown 源码 / 分栏 / 预览**：`.md` / `.markdown` 文件支持 `Source` / `Split` / `Preview` 三模式切换（按偏好记忆），支持 GFM、代码块高亮与一键复制、标题锚点、仓库内相对链接（含 `#L<行号>` 跳转）、本地图片安全加载与外部链接系统浏览器打开。
 - **按需加载语法高亮**：支持 Kotlin、Java、Dart、Swift、Rust、TypeScript、JavaScript、Python、Shell、Groovy / Gradle、XML、JSON、YAML、HTML、CSS 与 Markdown。
 
@@ -99,6 +100,7 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 | `Alt+Enter` | 在 Diff 中勾选 / 取消当前 Hunk |
 | `Shift+Alt+Backspace` | 在 Diff 中回滚当前 Hunk |
 | `Cmd+F` | 在编辑器或 Diff 视图中打开查找面板 |
+| `Cmd+Click` / `Ctrl+Click` | 跳转到符号定义（按住修饰键悬停可预览） |
 | `Cmd+O` | 打开仓库 |
 | `Cmd+N` / `Ctrl+N` | 新建窗口 |
 | `↑` / `↓` / `PageUp` / `PageDown` / `Home` / `End` | 在 Git Log 中切换提交 |
@@ -107,7 +109,7 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 
 ## 技术栈
 
-- **桌面端与后端**：Tauri v2、Rust（edition 2021）、`tokio`、`similar`、`notify`、`serde`、`base64`
+- **桌面端与后端**：Tauri v2、Rust（edition 2021）、`tokio`、`similar`、`notify`、`tree-sitter`、`serde`、`base64`
 - **Git 引擎**：异步调用系统 `git` CLI，自动继承本机 SSH Agent、凭据助手、`.gitconfig`、GPG 签名与 Git Hooks
 - **前端界面**：React 19、TypeScript、Vite、Tailwind CSS v4、Zustand、CodeMirror 6、Lucide
 - **测试框架**：Rust `cargo test`（单元测试与临时 Git 仓库集成测试）、Vitest
@@ -115,7 +117,7 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 ## 能力边界
 
 - 当前版本面向 macOS 桌面端（通过 Tauri v2 与原生 `WKWebView` 构建），暂未提供 Windows 与 Linux 打包配置。
-- 定位为轻量代码浏览与 Git 工作台，不包含构建系统、调试器、内置终端或 LSP 语义代码索引。
+- 定位为轻量代码浏览与 Git 工作台，不包含构建系统、调试器、内置终端或完整 LSP 语义分析（当前内置基于 `tree-sitter` 的 Rust / TS / JS 轻量定义跳转）。
 - 暂不包含交互式 Rebase 编辑器与远程 SSH 编辑。
 
 ## 安装

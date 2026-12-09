@@ -1,10 +1,29 @@
 # Changelog
 
-## [Unreleased]
+## [0.6.0] - 2026-12-09
 
-### 修复
+自 `v0.5.0` 发布以来，JetGit 新增基于 `tree-sitter` 的本地符号索引与 `Cmd+Click` / `Ctrl+Click` 跳转到定义能力，启用 macOS Ad-Hoc 签名，并修复了并排 Diff 长文件滚动与快捷键穿透问题。
+
+### 新增功能
+
+- **符号索引与跳转到定义**：后端集成 `tree-sitter` 与 `tree-sitter-tags`，为仓库内的 Rust、TypeScript、TSX 与 JavaScript 文件后台构建符号索引并随文件修改增量更新（尊重 `.gitignore`，跳过二进制与超限文件）。编辑器中按住 `Cmd`（macOS）或 `Ctrl` 悬停标识符可预览签名与位置，点击直达定义并选中符号；存在多个候选定义时弹出 `DefinitionPicker` 供键盘（`↑` / `↓` / `Enter` / `Esc`）或鼠标选择。
+- **macOS Ad-Hoc 签名与安装指引**：`tauri.conf.json` 启用 `signingIdentity: "-"` 进行 macOS Ad-Hoc 签名，并在中英文 README 补充 Gatekeeper 放行步骤。
+
+### 改进与修复
 
 - **并排 Diff 滚动**：长文件的工作区 Diff 在 Side-by-Side 模式下无法用滚轮滚动到文件末尾，概览标尺点击跳转也毫无反应。`.cm-mergeViewEditors` 被固定为画布高度，使 `@codemirror/merge` 的滚动端口 `scrollHeight` 恒等于 `clientHeight`，超出部分被裁掉；改为按内容撑开并保留下限高度后恢复正常滚动，短文件仍铺满画布。概览标尺上的滚轮事件现在会转发给 Diff，在该区域滚动不再被吞掉。
+- **工作台快捷键防穿透**：统一使用平台主修饰键判定（macOS 下仅匹配 `Cmd` 而不拦截编辑器内的 `Ctrl+<key>` 绑定），并完善 `defaultPrevented` 判定与事件拦截，避免工作台快捷键与 CodeMirror 按键同时触发。
+- **依赖升级**：将 `similar` 升级至 `3`、`notify` 升级至 `9`，并引入 `tree-sitter` 相关解析依赖。
+
+---
+
+## What's New in v0.6.0
+
+- **Tree-sitter symbol index & Go to Definition**: Indexes definitions across Rust, TypeScript, TSX, and JavaScript files in the repository with mtime-based incremental updates (respecting `.gitignore` and skipping binary or oversized files). Hold `Cmd` (macOS) or `Ctrl` and hover over a symbol to preview its signature and location, click to jump straight to the definition, or pick from a keyboard-navigable candidate list when multiple definitions exist.
+- **macOS ad-hoc signing & install docs**: Enabled `signingIdentity: "-"` in `tauri.conf.json` and documented Gatekeeper allow steps in `README.md` and `README.en.md`.
+- **Side-by-side Diff scrolling**: Let `.cm-mergeViewEditors` grow with its content (with `min-height: 100%`) so long diffs scroll properly in Side-by-Side mode and overview ruler jumps work again, and forwarded wheel events from the overview ruler to the diff scroller.
+- **Workbench shortcut isolation**: Restricted primary shortcuts on macOS to `Cmd` (leaving `Ctrl+<key>` bindings intact for the editor) and prevented workbench shortcuts from also triggering CodeMirror keymaps.
+- **Dependencies**: Updated `similar` to `3` and `notify` to `9`, and added `tree-sitter` / `tree-sitter-tags` and Rust/JS/TS grammar crates.
 
 ## [0.5.0] - 2026-12-09
 

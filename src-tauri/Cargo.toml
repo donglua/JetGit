@@ -1,6 +1,6 @@
 [package]
 name = "jetgit"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 # tauri 2.13 / wry 0.58 / tauri-plugin-dialog 2.9 need 1.92+. Declaring it makes
 # an older compiler fail with "requires rustc 1.92" instead of leaving a stale

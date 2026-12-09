@@ -18,6 +18,7 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 - **Quick Open & Find in Files**: Fuzzy-match and jump to repository files (`Cmd+P` / `Cmd+Shift+O`), or search across tracked and working files (`Cmd+Shift+F`) with case sensitivity, glob filters, and jump-to-line navigation.
 - **File Management**: Create files and folders, rename, delete, and reveal entries in Finder.
 - **Multi-Tab Code Editor**: Powered by CodeMirror 6 with Dark (Darcula), Light, and System themes, supporting preview and pinned tabs, line numbers, bracket matching, find and replace (`Cmd+F`), and external disk-change detection with conflict prompts.
+- **Go to Definition**: Backed by a `tree-sitter` repository symbol index (Rust, TypeScript, TSX, and JavaScript, updated incrementally on file changes); hold `Cmd` (macOS) or `Ctrl` to preview a symbol's signature and click to jump or pick from multiple definitions.
 - **Markdown Source / Split / Preview**: `.md` and `.markdown` tabs support `Source`, `Split`, and `Preview` modes with remembered preference, GFM rendering, syntax-highlighted code blocks with copy, heading anchors, repo-relative file links (`#L<line>`), safe local image loading, and external links via the system browser.
 - **On-Demand Syntax Highlighting**: Supports Kotlin, Java, Dart, Swift, Rust, TypeScript, JavaScript, Python, Shell, Groovy / Gradle, XML, JSON, YAML, HTML, CSS, and Markdown.
 
@@ -98,6 +99,7 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 | `Alt+Enter` | Stage or unstage the current hunk |
 | `Shift+Alt+Backspace` | Roll back the current hunk |
 | `Cmd+F` | Open find panel in Editor or Diff view |
+| `Cmd+Click` / `Ctrl+Click` | Go to symbol definition (hold modifier to preview) |
 | `Cmd+O` | Open repository |
 | `Cmd+N` / `Ctrl+N` | Open a new window |
 | `↑` / `↓` / `PageUp` / `PageDown` / `Home` / `End` | Navigate commits in Git Log |
@@ -106,7 +108,7 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 
 ## Tech Stack
 
-- **Desktop Shell & Backend**: Tauri v2, Rust (edition 2021), `tokio`, `similar`, `notify`, `serde`, `base64`
+- **Desktop Shell & Backend**: Tauri v2, Rust (edition 2021), `tokio`, `similar`, `notify`, `tree-sitter`, `serde`, `base64`
 - **Git Engine**: Invokes the system `git` CLI asynchronously, inheriting native macOS SSH Agent, credential helpers, `.gitconfig`, GPG signing, and Git hooks
 - **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, Zustand, CodeMirror 6, Lucide
 - **Testing**: Rust `cargo test` (unit tests and temporary Git repository integration tests), Vitest
@@ -114,7 +116,7 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 ## Scope & Limitations
 
 - Targets macOS desktop (via Tauri v2 and native `WKWebView`); Windows and Linux packaging configurations are not included in v1.
-- Focused on lightweight code browsing and Git workflows—does not include a build system, debugger, built-in terminal, or LSP semantic indexing.
+- Focused on lightweight code browsing and Git workflows—does not include a build system, debugger, built-in terminal, or full LSP semantic analysis (lightweight `tree-sitter` go-to-definition is included for Rust, TS, and JS).
 - Interactive rebase editor and remote SSH editing are out of scope for v1.
 
 ## Installation
