@@ -740,6 +740,8 @@ mod imp {
     use std::path::{Path, PathBuf};
 
     use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+    #[cfg(target_os = "macos")]
+    use tauri::utils::{WindowEffect, WindowEffectState};
 
     use super::{
         normalize_repo_path, plan_drop_action, urls_to_local_paths, CloseDecision, DropAction,
@@ -846,10 +848,29 @@ mod imp {
 
         // The overlay title bar (traffic lights over the toolbar) is a macOS
         // affordance; other platforms keep their native decorations.
+        //
+        // Every window here is built at runtime rather than from
+        // `tauri.conf.json`, so the vibrancy attributes have to be set on the
+        // builder too — the static config only covers the window Tauri creates
+        // for `app.windows`, which this app never uses. `transparent` must be on
+        // for the NSVisualEffectView to be visible through the webview.
         #[cfg(target_os = "macos")]
         let builder = builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true);
+            .hidden_title(true)
+            .transparent(true)
+            // Vertically centre the traffic lights in the 44px toolbar.
+            .traffic_light_position(tauri::LogicalPosition::new(14.0, 19.0))
+            // The `sidebar` material is the system effect AppKit uses for
+            // source lists, so it tracks the active/inactive window state the
+            // same way Finder does.
+            .effects(tauri::utils::config::WindowEffectsConfig {
+                effects: vec![WindowEffect::Sidebar],
+                state: Some(WindowEffectState::FollowsWindowActiveState),
+                radius: None,
+                color: None,
+                interactive: false,
+            });
 
         builder.build()
     }

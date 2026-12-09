@@ -3,5 +3,11 @@
   "identifier": "default",
   "description": "Default capability for all JetGit windows",
   "windows": ["*"],
-  "permissions": ["core:default", "dialog:default", "core:window:allow-start-dragging"]
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-is-focused",
+    "core:window:allow-toggle-maximize"
+  ]
 }

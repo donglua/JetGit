@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "JetGit",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "identifier": "com.donglua.jetgit",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -10,17 +10,25 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "macOSPrivateApi": false,
+    "macOSPrivateApi": true,
     "windows": [
       {
+        "label": "main",
         "title": "JetGit",
         "width": 1400,
         "height": 900,
         "minWidth": 960,
         "minHeight": 600,
         "resizable": true,
+        "decorations": true,
+        "transparent": true,
         "titleBarStyle": "Overlay",
-        "hiddenTitle": true
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 14, "y": 19 },
+        "windowEffects": {
+          "effects": ["sidebar"],
+          "state": "followsWindowActiveState"
+        }
       }
     ],
     "security": { "csp": null }
