@@ -38,6 +38,7 @@ export default function SplitPane({
   const storageId = storageKey ? `jetgit.split.${storageKey}` : null;
   const clamp = (value: number) => Math.max(minSize, Math.min(maxSize, value));
   const [size, setSize] = useState(() => clamp(storageId ? readJson(storageId, initialSize, isNumber) : initialSize));
+  const [dragging, setDragging] = useState(false);
   const sizeRef = useRef(size);
   sizeRef.current = size;
   const container = useRef<HTMLDivElement>(null);
@@ -53,6 +54,7 @@ export default function SplitPane({
     const original = sizeRef.current;
     const target = event.currentTarget;
     target.setPointerCapture(event.pointerId);
+    setDragging(true);
     let rafId: number | null = null;
     let pendingSize: number | null = null;
     const move = (moveEvent: PointerEvent) => {
@@ -84,6 +86,7 @@ export default function SplitPane({
       window.removeEventListener("pointercancel", stop);
       if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
       dragCleanup.current = null;
+      setDragging(false);
       persist();
     };
     dragCleanup.current = stop;
@@ -131,7 +134,8 @@ export default function SplitPane({
         }}
         className={separatorHidden
           ? "hidden"
-          : `${horizontal ? "w-px cursor-col-resize after:inset-y-0 after:-inset-x-1" : "h-px cursor-row-resize after:inset-x-0 after:-inset-y-1"} relative z-20 shrink-0 bg-line transition-colors duration-150 after:absolute after:content-[''] hover:bg-accent focus-visible:bg-accent`}
+          : `split-handle ${horizontal ? "is-horizontal" : "is-vertical"}`}
+        data-dragging={dragging || undefined}
       />
       <div
         className={collapseSecond
