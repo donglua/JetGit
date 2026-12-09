@@ -75,6 +75,7 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 
 - **拖拽打开**：把文件夹拖入空窗口时直接打开该目录；拖入已有仓库的窗口时新开一个窗口；把当前仓库内的文件拖入窗口时直接打开对应的源码标签。
 - **macOS 系统集成**：支持把文件夹拖到 Dock 图标、在 Finder 中通过「打开方式」交给 JetGit 打开，并在窗口全部关闭后点击 Dock 图标重新唤起窗口。
+- **macOS 原生外观**：主窗口采用 `Overlay` 标题栏与系统 `sidebar` 毛玻璃材质，工具栏、导航条与侧边栏透出桌面，而源码与 Diff 画布保持完全不透明以保证代码对比度；窗口失去焦点时外框自动退回不透明低饱和底色。外框的半透明叠加经过计算，即便壁纸为纯白，正文与次要文本仍不低于 WCAG AA (4.5:1)。
 - **`jetgit` 命令行启动器**：安装后可在终端执行 `jetgit`、`jetgit .`、`jetgit /path/to/repo` 与 `jetgit /path/to/file`，分别对应启动应用、打开当前目录、打开指定仓库与打开指定文件。设置面板的 Command Line 区块提供一键安装与卸载，默认写入 `~/.local/bin/jetgit`，无需 sudo；安装目录不在 `PATH` 中时，区块会给出提示。
 
 ## 快捷键
@@ -94,6 +95,8 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 | `Cmd+Option+K` | 执行 Commit and Push |
 | `Cmd+Shift+K` | 打开 Push 预览对话框 |
 | `F7` / `Shift+F7` | 在 Diff 视图中跳转到下一处 / 上一处变更 |
+| `Alt+Enter` | 在 Diff 中勾选 / 取消当前 Hunk |
+| `Shift+Alt+Backspace` | 在 Diff 中回滚当前 Hunk |
 | `Cmd+F` | 在编辑器或 Diff 视图中打开查找面板 |
 | `Cmd+O` | 打开仓库 |
 | `Cmd+N` / `Ctrl+N` | 新建窗口 |

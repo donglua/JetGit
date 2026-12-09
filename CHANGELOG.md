@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.5.0] - 2026-12-09
+
+自 `v0.4.0` 发布以来，JetGit 完成了一轮以「降噪、原生质感、键盘可达」为目标的界面打磨：引入 macOS 原生毛玻璃与标题栏融合、重建语义化表面色阶、以自绘 Tooltip 取代原生提示，并补齐弱对比与热区等无障碍缺口。
+
+### 新增功能
+
+- **macOS 原生窗口质感**：主窗口启用 `Overlay` 标题栏、红绿灯自定义位置与系统 `sidebar` 毛玻璃材质，外框（工具栏 / 导航条 / 侧边栏）透出桌面，中央源码与 Diff 画布保持完全不透明；窗口失焦时外框自动退回不透明低饱和底色并弱化工具栏。
+- **Diff 变更概览标尺**：Diff 右缘标尺按新增 / 删除 / 修改着色标记每处变更，工具栏显示 `Change X/N` 读数，点击可跳转。
+- **Diff Hunk 快捷键**：`Alt+Enter` 勾选 / 取消当前 Hunk，`Shift+Alt+Backspace` 回滚当前 Hunk（只读历史 Diff 自动禁用）。
+- **Diff 窄屏提示**：并排模式下画布窄于 720px 时提供切换 Unified 的非阻塞提示，不会自动切换。
+- **Amend 防错**：勾选 Amend 后主按钮切换为警告色并显示「Amend Commit」，提交信息框边框同步转暖色。
+- **空状态最近仓库**：无标签页时直接列出最近打开的仓库，冷启动无需再走系统文件选择器。
+
+### 改进与修复
+
+- **表面色阶与对比度**：以 5 级语义化表面（rail / panel / editor / chrome / overlay）与半透明发丝边框取代密集 1px 边框；所有正文文本在深浅两套主题下均达 WCAG AA (4.5:1)，并新增自动化对比度回归测试。毛玻璃外框采用双层叠色，即便叠加纯白壁纸也不低于 AA。
+- **Tooltip 与热区**：以带延迟、可翻转、支持快捷键芯片的自绘 Tooltip 取代约 60 处原生 `title`；所有小于 24×24 的控件指针热区扩至 24×24 且不改变行高。
+- **工具栏与标签页**：工具栏右侧按「搜索 / 审查与设置 / 同步」分组成簇；标签页按源码、Diff、合并、分支对比着色区分，激活态更清晰。
+- **面板接缝**：分割线收敛为发丝线并附带约 5px 隐形拖拽热区，仅在悬停或拖拽时高亮。
+- **弹窗拖拽**：模态弹窗遮住工具栏后窗口无法移动的问题已修复，弹窗空白区域与标题栏均作为拖拽面。
+
+---
+
+## What's New in v0.5.0
+
+- **Native macOS window**: overlay title bar, custom traffic-light position and the system `sidebar` vibrancy material. The frame (toolbar, activity rail, sidebars) shows the desktop through it while the source and diff canvas stay fully opaque; an unfocused window drops back to an opaque, desaturated frame.
+- **Diff overview ruler**: every change marked along the right edge by kind, a `Change X/N` readout in the toolbar, and click-to-jump.
+- **Diff hunk keys**: `Alt+Enter` stages the current hunk, `Shift+Alt+Backspace` rolls it back (both unavailable in read-only history).
+- **Narrow diff hint**: below 720px in side-by-side, a dismissible prompt offers the unified layout — never an automatic switch.
+- **Amend fail-safe**: with Amend on, the primary button switches to the warning tone and reads "Amend Commit".
+- **Recent projects in the empty state**, so a cold start no longer requires the system file picker.
+- **Accessibility and polish**: five-level surface scale with translucent hairlines replacing stacked borders, WCAG AA enforced by an automated contrast test (including the translucent frame over any wallpaper), self-drawn tooltips replacing ~60 native `title` bubbles, 24×24 minimum pointer targets, clustered toolbar groups, tab-kind colour identity, quiet panel seams with a hidden drag gutter, and window dragging restored while a modal dialog is open.
+
 ## [0.4.0] - 2026-12-08
 
 自 `v0.3.0` 发布以来，JetGit 新增多协议 AI Commit 与 Code Review 能力、Recent Files (`Cmd+E`) 快速切换及 Commit 面板快捷键，并针对大仓库与高频交互进行了全链路性能优化（编辑器 LRU 保活、Git Log 增量图布局与分页索引、树与列表虚拟化、IPC 并发与刷新协调）。
