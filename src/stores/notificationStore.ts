@@ -1,8 +1,14 @@
 import { create } from "zustand";
 
 export type NotificationTone = "info" | "success" | "warning" | "error";
-export interface AppNotification { id: number; tone: NotificationTone; title: string; message?: string; detail?: string; timeoutMs: number | null }
-export interface NotifyInput { tone?: NotificationTone; title: string; message?: string; detail?: string; timeoutMs?: number | null }
+/**
+ * An optional inline action, used for affordances that reverse the reported
+ * operation. It runs once and the toast is dismissed afterwards, so an action
+ * must be safe to invoke without the toast staying around as a second chance.
+ */
+export interface NotificationAction { label: string; onAction: () => void }
+export interface AppNotification { id: number; tone: NotificationTone; title: string; message?: string; detail?: string; timeoutMs: number | null; action?: NotificationAction }
+export interface NotifyInput { tone?: NotificationTone; title: string; message?: string; detail?: string; timeoutMs?: number | null; action?: NotificationAction }
 export const MAX_NOTIFICATIONS = 4;
 const DEFAULT_TIMEOUT: Record<NotificationTone, number | null> = { info: 4000, success: 4000, warning: 8000, error: null };
 let nextId = 1;
@@ -11,10 +17,12 @@ interface NotificationState {
   items: AppNotification[];
   notify: (input: NotifyInput) => number;
   dismiss: (id: number) => void;
+  /** Runs the toast action (if any), then dismisses that toast. */
+  runAction: (id: number) => void;
   clear: () => void;
 }
 
-export const useNotificationStore = create<NotificationState>((set) => ({
+export const useNotificationStore = create<NotificationState>((set, get) => ({
   items: [],
   notify: (input) => {
     const tone = input.tone ?? "info";
@@ -22,11 +30,23 @@ export const useNotificationStore = create<NotificationState>((set) => ({
     const item: AppNotification = {
       id, tone, title: input.title, message: input.message, detail: input.detail,
       timeoutMs: input.timeoutMs === undefined ? DEFAULT_TIMEOUT[tone] : input.timeoutMs,
+      action: input.action,
     };
     set((state) => ({ items: [...state.items, item].slice(-MAX_NOTIFICATIONS) }));
     return id;
   },
   dismiss: (id) => set((state) => ({ items: state.items.filter((item) => item.id !== id) })),
+  /**
+   * The toast is dismissed even when the handler throws, so a failing action can
+   * never leave a stale "Undo" button on screen that silently does nothing.
+   */
+  runAction: (id) => {
+    const action = get().items.find((item) => item.id === id)?.action;
+    if (!action) return;
+    try { action.onAction(); }
+    catch (error) { console.error("notification action failed", error); }
+    finally { get().dismiss(id); }
+  },
   clear: () => set({ items: [] }),
 }));
 

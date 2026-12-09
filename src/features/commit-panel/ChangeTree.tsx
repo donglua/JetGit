@@ -83,7 +83,7 @@ const ChangeTreeRow = memo(function ChangeTreeRow({
       {node.isDirectory ? <Folder size={13} strokeWidth={1.7} className="shrink-0 text-secondary" /> : <FileIcon name={node.name} size={13} />}
       <span className={`truncate ${node.isDirectory ? "text-primary" : color}`}>{node.name}</span>
       {node.file?.oldPath && <span className="rounded bg-hover px-1 font-mono text-[10px] text-muted">R</span>}
-      <button aria-label={`Actions for ${node.name}`} onClick={(event) => { event.stopPropagation(); onContext(event, node); }} className="ml-auto hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-active hover:text-primary group-hover:flex focus-visible:flex"><MoreHorizontal size={13} /></button>
+      <button aria-label={`Actions for ${node.name}`} onClick={(event) => { event.stopPropagation(); onContext(event, node); }} className="hit-target ml-auto hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-active hover:text-primary group-hover:flex focus-visible:flex"><MoreHorizontal size={13} /></button>
     </div>
   );
 });

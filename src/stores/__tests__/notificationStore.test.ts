@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { errorTitle, MAX_NOTIFICATIONS, notify, useNotificationStore } from "../notificationStore";
 
 describe("notificationStore", () => {
@@ -33,5 +33,38 @@ describe("notificationStore", () => {
     expect(errorTitle("GIT_FAILED")).toBe("Git command failed");
     expect(errorTitle("PUSH_FAILED")).toBe("Push failed");
     expect(errorTitle("whatever")).toBe("Something went wrong");
+  });
+  it("carries an optional action and leaves it undefined otherwise", () => {
+    const onAction = () => {};
+    notify({ title: "plain" });
+    notify({ title: "actionable", action: { label: "Undo", onAction } });
+    const [plain, actionable] = useNotificationStore.getState().items;
+    expect(plain.action).toBeUndefined();
+    expect(actionable.action).toEqual({ label: "Undo", onAction });
+  });
+  it("runAction invokes the handler once and then dismisses the toast", () => {
+    let calls = 0;
+    const id = notify({ title: "Rolled back", action: { label: "Undo", onAction: () => { calls += 1; } } });
+    const other = notify({ title: "Keep me" });
+    useNotificationStore.getState().runAction(id);
+    expect(calls).toBe(1);
+    expect(useNotificationStore.getState().items.map((item) => item.id)).toEqual([other]);
+    // A second click on the now-removed toast cannot run the handler again.
+    useNotificationStore.getState().runAction(id);
+    expect(calls).toBe(1);
+  });
+  it("runAction still dismisses when the handler throws", () => {
+    const silent = vi.spyOn(console, "error").mockImplementation(() => {});
+    const id = notify({ title: "Broken undo", action: { label: "Undo", onAction: () => { throw new Error("nope"); } } });
+    useNotificationStore.getState().runAction(id);
+    expect(useNotificationStore.getState().items).toHaveLength(0);
+    expect(silent).toHaveBeenCalledOnce();
+    silent.mockRestore();
+  });
+  it("runAction is a no-op for unknown ids and actionless toasts", () => {
+    const id = notify({ title: "no action" });
+    useNotificationStore.getState().runAction(id);
+    useNotificationStore.getState().runAction(9999);
+    expect(useNotificationStore.getState().items.map((item) => item.id)).toEqual([id]);
   });
 });

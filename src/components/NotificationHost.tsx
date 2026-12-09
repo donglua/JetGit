@@ -13,13 +13,16 @@ const toneStyles = {
 
 function NotificationCard({ item }: { item: AppNotification }) {
   const dismiss = useNotificationStore((state) => state.dismiss);
+  const runAction = useNotificationStore((state) => state.runAction);
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
   useEffect(() => {
-    if (item.timeoutMs === null || hovered || expanded) return;
+    // An offer to undo must not expire under the pointer, so toasts with an
+    // action stay put until dismissed or used.
+    if (item.timeoutMs === null || item.action || hovered || expanded) return;
     const timer = window.setTimeout(() => dismiss(item.id), item.timeoutMs);
     return () => window.clearTimeout(timer);
-  }, [item.id, item.timeoutMs, hovered, expanded, dismiss]);
+  }, [item.id, item.timeoutMs, item.action, hovered, expanded, dismiss]);
   const style = toneStyles[item.tone];
   const Icon = style.icon;
   return <div
@@ -33,9 +36,17 @@ function NotificationCard({ item }: { item: AppNotification }) {
       <div className="min-w-0 flex-1">
         <div className="text-ui font-medium text-primary">{item.title}</div>
         {item.message && <div className="mt-0.5 break-words text-ui leading-5 text-secondary">{item.message}</div>}
-        {item.detail && <button onClick={() => setExpanded(!expanded)} aria-expanded={expanded} className="mt-2 flex items-center gap-1 rounded text-xs text-muted transition-colors duration-150 hover:text-primary">
-          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}Details
-        </button>}
+        {(item.action || item.detail) && <div className="mt-2 flex flex-wrap items-center gap-3">
+          {/* Runs the action and dismisses the toast, so the offer is never applied twice. */}
+          {item.action && <button
+            type="button"
+            onClick={() => runAction(item.id)}
+            className="inline-flex h-6 items-center gap-1 rounded-md border border-line-strong bg-chrome px-2 text-xs font-medium text-primary transition-colors duration-150 hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+          >{item.action.label}</button>}
+          {item.detail && <button onClick={() => setExpanded(!expanded)} aria-expanded={expanded} className="hit-target flex items-center gap-1 rounded text-xs text-muted transition-colors duration-150 hover:text-primary">
+            {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}Details
+          </button>}
+        </div>}
       </div>
       <IconButton size="sm" label="Dismiss notification" onClick={() => dismiss(item.id)}><X size={14} /></IconButton>
     </div>
