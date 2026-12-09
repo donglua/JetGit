@@ -45,6 +45,7 @@ pub enum Lang {
     TypeScript,
     Tsx,
     JavaScript,
+    Python,
 }
 
 impl Lang {
@@ -58,6 +59,9 @@ impl Lang {
             "ts" | "mts" | "cts" => Some(Self::TypeScript),
             "tsx" => Some(Self::Tsx),
             "js" | "mjs" | "cjs" | "jsx" => Some(Self::JavaScript),
+            // `pyi` holds the same definitions as the module it describes, so a
+            // stub package is navigable without its `.py` sources.
+            "py" | "pyi" => Some(Self::Python),
             _ => None,
         }
     }
@@ -190,6 +194,15 @@ fn tags_configs() -> &'static HashMap<Lang, TagsConfiguration> {
             map.insert(Lang::Tsx, config);
         }
 
+        // The class-method patterns must come *before* the upstream query: when
+        // two patterns capture the same name, `tree-sitter-tags` keeps the one
+        // with the lower pattern index, and upstream would tag every method as
+        // a plain `function`.
+        let python_tags = format!("{}\n{}", PYTHON_EXTRA_TAGS, tree_sitter_python::TAGS_QUERY);
+        if let Some(config) = build_config(tree_sitter_python::LANGUAGE.into(), &python_tags, "") {
+            map.insert(Lang::Python, config);
+        }
+
         map
     })
 }
@@ -232,6 +245,38 @@ const CALL_BINDING_TAGS: &str = r#"
       (variable_declarator
         name: (identifier) @name
         value: (call_expression)))) @definition.constant)
+"#;
+
+/// Upstream Python tags describe every `def` as a `function`, so a method would
+/// show up in the candidate list with the wrong badge, and class attributes and
+/// PEP 695 aliases would not be indexed at all. These patterns are prepended to
+/// the upstream query so they win the per-node dedupe in `tree-sitter-tags`.
+///
+/// Each pattern is anchored to a `class_definition` body, so only a `def` that
+/// is a direct member of the class is relabelled. A `def` nested inside another
+/// function stays a `function`, matching what the upstream query reports for
+/// JavaScript and Rust.
+const PYTHON_EXTRA_TAGS: &str = r#"
+(class_definition
+  body: (block
+    (function_definition
+      name: (identifier) @name))) @definition.method
+
+(class_definition
+  body: (block
+    (decorated_definition
+      definition: (function_definition
+        name: (identifier) @name)) @definition.method))
+
+(class_definition
+  body: (block
+    (expression_statement
+      (assignment
+        left: (identifier) @name)))) @definition.constant
+
+(type_alias_statement
+  left: (type
+    (identifier) @name)) @definition.type
 "#;
 
 fn build_config(
@@ -797,6 +842,78 @@ mod tests {
     }
 
     #[test]
+    fn indexes_python_constructs() {
+        let temp = TempDir::new().unwrap();
+        write(
+            temp.path(),
+            "pkg/service.py",
+            "MAX_RETRIES = 3\n\
+             \n\
+             def free_function(value):\n\
+             \x20   def nested_helper():\n\
+             \x20       pass\n\
+             \x20   return value\n\
+             \n\
+             class Service:\n\
+             \x20   timeout = 30\n\
+             \n\
+             \x20   def __init__(self):\n\
+             \x20       pass\n\
+             \n\
+             \x20   @property\n\
+             \x20   def label(self):\n\
+             \x20       return 'svc'\n\
+             \n\
+             async def fetch_all():\n\
+             \x20   pass\n\
+             \n\
+             type Alias = list[int]\n",
+        );
+        let index = build(temp.path());
+
+        let function = index.goto_definition("free_function", None);
+        assert_eq!(function.len(), 1);
+        assert_eq!(function[0].kind, "function");
+        assert_eq!(function[0].file_path, "pkg/service.py");
+
+        // A `def` inside a class is a method, otherwise the candidate list
+        // labels it like a free function. The decorator must not hide it.
+        assert_eq!(index.goto_definition("__init__", None)[0].kind, "method");
+        let label = index.goto_definition("label", None);
+        assert_eq!(label.len(), 1);
+        assert_eq!(label[0].kind, "method");
+        assert_eq!(label[0].line, 14);
+
+        assert_eq!(index.goto_definition("Service", None)[0].kind, "class");
+        assert_eq!(index.goto_definition("Alias", None)[0].kind, "type");
+        // `MAX_RETRIES` and the class attribute are module/class constants.
+        assert_eq!(index.goto_definition("MAX_RETRIES", None).len(), 1);
+        assert_eq!(index.goto_definition("timeout", None)[0].kind, "constant");
+        // `async def` shares the `function_definition` node in this grammar.
+        assert_eq!(index.goto_definition("fetch_all", None).len(), 1);
+
+        // A `def` nested inside a function stays a plain function, the same as
+        // nested JavaScript and Rust functions: only locals in variable form
+        // are suppressed, and only for the JS/TS grammar.
+        let nested = index.goto_definition("nested_helper", None);
+        assert_eq!(nested.len(), 1);
+        assert_eq!(nested[0].kind, "function");
+    }
+
+    #[test]
+    fn indexes_python_stub_files() {
+        let temp = TempDir::new().unwrap();
+        write(
+            temp.path(),
+            "stubs/api.pyi",
+            "class Client:\n    def send(self, payload: str) -> None: ...\n",
+        );
+        let index = build(temp.path());
+        assert_eq!(index.goto_definition("Client", None).len(), 1);
+        assert_eq!(index.goto_definition("send", None)[0].kind, "method");
+    }
+
+    #[test]
     fn ranks_same_file_then_same_directory_first() {
         let temp = TempDir::new().unwrap();
         write(temp.path(), "src/deep/other.ts", "export function target() {}\n");
@@ -886,6 +1003,9 @@ mod tests {
         assert_eq!(Lang::from_path("a/b.tsx"), Some(Lang::Tsx));
         assert_eq!(Lang::from_path("a/b.jsx"), Some(Lang::JavaScript));
         assert_eq!(Lang::from_path("a/b.cjs"), Some(Lang::JavaScript));
+        assert_eq!(Lang::from_path("a/b.py"), Some(Lang::Python));
+        assert_eq!(Lang::from_path("a/b.pyi"), Some(Lang::Python));
+        assert_eq!(Lang::from_path("a/b.PY"), Some(Lang::Python));
         assert_eq!(Lang::from_path("a/b.RS"), Some(Lang::Rust));
         assert_eq!(Lang::from_path("a/b.txt"), None);
         assert_eq!(Lang::from_path("Makefile"), None);

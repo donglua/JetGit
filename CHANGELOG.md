@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### 新增功能
+
+- **符号跳转支持 Python**：符号索引新增 Python（`.py` / `.pyi`），跳转到定义覆盖自由函数、类、类方法与类属性，以及 PEP 695 `type` 别名。类内 `def` 在候选列表中标注为 `method` 而非 `function`，带装饰器的方法同样可跳转。`async def` 复用同一 `function_definition` 节点，无需额外规则。
+
 ## [0.6.0] - 2026-12-09
 
 自 `v0.5.0` 发布以来，JetGit 新增基于 `tree-sitter` 的本地符号索引与 `Cmd+Click` / `Ctrl+Click` 跳转到定义能力，启用 macOS Ad-Hoc 签名，并修复了并排 Diff 长文件滚动与快捷键穿透问题。

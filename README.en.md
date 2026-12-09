@@ -18,7 +18,7 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 - **Quick Open & Find in Files**: Fuzzy-match and jump to repository files (`Cmd+P` / `Cmd+Shift+O`), or search across tracked and working files (`Cmd+Shift+F`) with case sensitivity, glob filters, and jump-to-line navigation.
 - **File Management**: Create files and folders, rename, delete, and reveal entries in Finder.
 - **Multi-Tab Code Editor**: Powered by CodeMirror 6 with Dark (Darcula), Light, and System themes, supporting preview and pinned tabs, line numbers, bracket matching, find and replace (`Cmd+F`), and external disk-change detection with conflict prompts.
-- **Go to Definition**: Backed by a `tree-sitter` repository symbol index (Rust, TypeScript, TSX, and JavaScript, updated incrementally on file changes); hold `Cmd` (macOS) or `Ctrl` to preview a symbol's signature and click to jump or pick from multiple definitions.
+- **Go to Definition**: Backed by a `tree-sitter` repository symbol index (Rust, TypeScript, TSX, JavaScript, and Python, updated incrementally on file changes); hold `Cmd` (macOS) or `Ctrl` to preview a symbol's signature and click to jump or pick from multiple definitions.
 - **Markdown Source / Split / Preview**: `.md` and `.markdown` tabs support `Source`, `Split`, and `Preview` modes with remembered preference, GFM rendering, syntax-highlighted code blocks with copy, heading anchors, repo-relative file links (`#L<line>`), safe local image loading, and external links via the system browser.
 - **On-Demand Syntax Highlighting**: Supports Kotlin, Java, Dart, Swift, Rust, TypeScript, JavaScript, Python, Shell, Groovy / Gradle, XML, JSON, YAML, HTML, CSS, and Markdown.
 
@@ -116,7 +116,7 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 ## Scope & Limitations
 
 - Targets macOS desktop (via Tauri v2 and native `WKWebView`); Windows and Linux packaging configurations are not included in v1.
-- Focused on lightweight code browsing and Git workflows—does not include a build system, debugger, built-in terminal, or full LSP semantic analysis (lightweight `tree-sitter` go-to-definition is included for Rust, TS, and JS).
+- Focused on lightweight code browsing and Git workflows—does not include a build system, debugger, built-in terminal, or full LSP semantic analysis (lightweight `tree-sitter` go-to-definition is included for Rust, TS, JS, and Python).
 - Interactive rebase editor and remote SSH editing are out of scope for v1.
 
 ## Installation
