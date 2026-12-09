@@ -261,7 +261,7 @@ export default function WorkbenchLayout() {
     const selected = sidebarVisible && sidebarMode === mode;
     return <IconButton label={label} selected={selected} onClick={() => useWorkspaceStore.getState().toggleSidebar(mode)} className={`relative h-10 w-10 rounded-lg ${selected ? "shadow-[inset_2px_0_0_var(--accent)]" : ""}`}>
       <Icon size={18} strokeWidth={1.7} />
-      {!!badge && <span className="absolute right-0 top-0 min-w-4 rounded-full bg-accent px-1 text-[10px] font-medium leading-4 text-white ring-2 ring-chrome">{badge}</span>}
+      {!!badge && <span className="absolute right-0 top-0 min-w-4 rounded-full bg-accent px-1 text-[10px] font-medium leading-4 text-white ring-2 ring-rail">{badge}</span>}
     </IconButton>;
   };
 

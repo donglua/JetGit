@@ -48,12 +48,21 @@
 }
 
 /*
- * Surfaces are ordered by depth, darkest to lightest in the dark theme and
- * lightest to darkest in the light theme, so adjacent regions separate by tone
- * rather than by stacked 1px borders: rail (activity bar) < panel (sidebar) <
- * editor (canvas) < chrome (toolbars) < overlay (floating). Borders are
- * translucent so they blend into whichever surface they sit on instead of
- * drawing a grid. Every text token clears WCAG AA (4.5:1) against all five
+ * Surfaces are ordered by depth. The canvas is the recessed plane and chrome
+ * rests above it, but "above" resolves differently per theme because each one
+ * mirrors a different physical model:
+ *
+ *   dark  — a lit screen: the frame is a solid panel laid on the canvas, so it
+ *           is *lighter*. Ordering it darker (panel below editor) turns the
+ *           sidebar into a pit and the workbench looks carved out.
+ *   light — paper on a desk: the canvas is the brightest sheet, so the frame is
+ *           *darker*, like the surface it rests on.
+ *
+ * Both directions give the same reading — frame in front of canvas — which is
+ * why neither theme may be flipped to match the other.
+ *
+ * Borders are translucent so they blend into whichever surface they sit on
+ * instead of drawing a grid. Every text token clears WCAG AA (4.5:1) against all
  * surfaces plus the hover/active/selected row backgrounds;
  * `src/utils/__tests__/contrast.test.ts` enforces it and fails the build if a
  * palette tweak regresses legibility.
@@ -61,14 +70,19 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --surface-rail: #141518;
-  --surface-panel: #181a1f;
+  /* The frame plane (rail ≈ panel) sits just above the canvas, exactly as
+     Darcula did: side panels read as resting on the editor, not sunk into it.
+     Going darker inverted that relationship and made the workbench look carved
+     out. rail differs from panel by one step only so the depth test still sees
+     four distinct surfaces. */
+  --surface-rail: #23252a;
+  --surface-panel: #24262a;
   --surface-editor: #1e2026;
-  --surface-chrome: #22252c;
-  --surface-overlay: #262932;
-  --surface-input: #141518;
-  --surface-hover: #2c3038;
-  --surface-active: #343941;
+  --surface-chrome: #282a2e;
+  --surface-overlay: #2d3035;
+  --surface-input: #1b1c1f;
+  --surface-hover: #33363b;
+  --surface-active: #3a3e44;
   --surface-selected: #2b3e5d;
   --border-subtle: rgb(255 255 255 / 0.07);
   --border-hairline: rgb(255 255 255 / 0.045);
@@ -88,13 +102,15 @@
   --vcs-deleted: #a8aeb8;
   --vcs-untracked: #e3aa83;
   --vcs-conflict: #f5939d;
-  --syntax-keyword: #d8a06f;
-  --syntax-string: #a5c88f;
-  --syntax-number: #8fb8d9;
-  --syntax-comment: #8b9097;
-  --syntax-type: #c5cdd8;
-  --syntax-function: #e8c985;
-  --syntax-variable: #c5cdd8;
+  /* High-separation code palette: each token stays distinct while keeping
+     small source text legible against the recessed editor canvas. */
+  --syntax-keyword: #f0b985;
+  --syntax-string: #b9de9f;
+  --syntax-number: #a9d3f5;
+  --syntax-comment: #b7bec8;
+  --syntax-type: #d9e2ee;
+  --syntax-function: #f6d996;
+  --syntax-variable: #d9e2ee;
   --graph-1: #82aaff;
   --graph-2: #83bd8b;
   --graph-3: #d99a73;
@@ -163,13 +179,15 @@
   --vcs-deleted: #575e68;
   --vcs-untracked: #874a23;
   --vcs-conflict: #a93140;
-  --syntax-keyword: #9a4f16;
-  --syntax-string: #467629;
-  --syntax-number: #28648f;
-  --syntax-comment: #68717c;
-  --syntax-type: #344657;
-  --syntax-function: #856014;
-  --syntax-variable: #344657;
+  /* Keep semantic colours saturated enough to scan, with stronger separation
+     from the white canvas for the editor's small monospace glyphs. */
+  --syntax-keyword: #85410d;
+  --syntax-string: #356420;
+  --syntax-number: #175879;
+  --syntax-comment: #56616d;
+  --syntax-type: #293c4e;
+  --syntax-function: #6e4a08;
+  --syntax-variable: #293c4e;
   --graph-1: #346db2;
   --graph-2: #367844;
   --graph-3: #9b5c32;
@@ -379,8 +397,9 @@
  * Only the frame becomes translucent: rail (activity bar), panel (sidebars) and
  * chrome (toolbars). --surface-editor — the source and diff canvas — stays
  * fully opaque by design, because code legibility beats native texture. The
- * alphas sit high (0.58-0.78) so text contrast against the blurred backdrop
- * stays close to the opaque baseline that contrast.test.ts verifies.
+ * alphas sit high (0.70 backing + 0.72 material) so text contrast against the
+ * blurred backdrop stays close to the opaque baseline that contrast.test.ts
+ * verifies.
  */
 html[data-native-frame="true"],
 html[data-native-frame="true"] body,
@@ -389,22 +408,29 @@ html[data-native-frame="true"] #root {
 }
 
 /*
- * Frame surfaces are painted as TWO stacked translucent layers of the same hue:
- * a denser backing ("--frame-backing", ~0.85) under the material (~0.72).
+ * Frame surfaces are painted as TWO stacked translucent layers:
+ * a denser backing ("--frame-backing", 0.70) under the material (0.72).
  *
  * A single translucent layer is not safe here. With one layer the frame takes on
  * whatever is behind the window, so over a bright wallpaper the dark theme's
  * panels washed out to ~#767576 and muted text fell to 2.0:1 — far below AA. The
  * backing caps that drift: whatever is behind, the composited surface stays
- * within a few percent of the opaque token, while ~28% of the backdrop still
+ * within a few percent of the opaque token, while ~8.4% of the backdrop still
  * shows through for the vibrancy effect. The alphas were solved against pure
  * black AND pure white backdrops so the worst case still clears 4.5:1.
+ *
+ * CSS paints `background-image` ABOVE `background-color`, so the backing must be
+ * the `background-color` and each surface's material is painted over it as a
+ * gradient — otherwise `--frame-backing` covers the surface hue and flattens
+ * rail, panel and chrome together.
  */
 html[data-native-frame="true"][data-theme="dark"] {
-  --frame-backing: rgb(24 26 31 / 0.70);
-  --surface-rail: rgb(20 21 24 / 0.72);
-  --surface-panel: rgb(24 26 31 / 0.72);
-  --surface-chrome: rgb(34 37 44 / 0.72);
+  /* Same hues as the opaque tokens above, so vibrancy only adds translucency —
+     it must never change the depth relationship between frame and canvas. */
+  --frame-backing: rgb(35 37 42 / 0.70);
+  --surface-rail: rgb(35 37 42 / 0.72);
+  --surface-panel: rgb(36 38 42 / 0.72);
+  --surface-chrome: rgb(40 42 46 / 0.72);
   /* Canvas stays solid: no alpha here, ever. */
   --surface-editor: #1e2026;
 }
@@ -417,9 +443,36 @@ html[data-native-frame="true"][data-theme="light"] {
   --surface-editor: #ffffff;
 }
 
-/* The backing sits beneath the material, so the two alphas compose. */
-html[data-native-frame="true"] :is(.bg-rail, .bg-panel, .bg-chrome) {
-  background-image: linear-gradient(var(--frame-backing), var(--frame-backing));
+/* The backing sits beneath the material while focused; unfocused windows drop it. */
+html[data-native-frame="true"]:not([data-window-focused="false"]) :is(.bg-rail, .bg-panel, .bg-chrome) {
+  background-color: var(--frame-backing);
+}
+html[data-native-frame="true"]:not([data-window-focused="false"]) .bg-rail {
+  background-image: linear-gradient(var(--surface-rail), var(--surface-rail));
+}
+html[data-native-frame="true"]:not([data-window-focused="false"]) .bg-panel {
+  background-image: linear-gradient(var(--surface-panel), var(--surface-panel));
+}
+html[data-native-frame="true"]:not([data-window-focused="false"]) .bg-chrome {
+  background-image: linear-gradient(var(--surface-chrome), var(--surface-chrome));
+}
+
+/*
+ * Nested surfaces (toolbar buttons, sidebar cards, editor headers and dialogs)
+ * already sit on a backed or opaque container, so omit the extra backing layer
+ * instead of double-compositing or darkening modal panels.
+ */
+html[data-native-frame="true"]:not([data-window-focused="false"]) :is(.bg-rail, .bg-panel, .bg-chrome, .bg-editor, .bg-overlay, dialog) .bg-rail {
+  background-color: var(--surface-rail);
+  background-image: none;
+}
+html[data-native-frame="true"]:not([data-window-focused="false"]) :is(.bg-rail, .bg-panel, .bg-chrome, .bg-editor, .bg-overlay, dialog) .bg-panel {
+  background-color: var(--surface-panel);
+  background-image: none;
+}
+html[data-native-frame="true"]:not([data-window-focused="false"]) :is(.bg-rail, .bg-panel, .bg-chrome, .bg-editor, .bg-overlay, dialog) .bg-chrome {
+  background-color: var(--surface-chrome);
+  background-image: none;
 }
 
 /*
@@ -433,9 +486,9 @@ html[data-native-frame="true"] :is(.bg-rail, .bg-panel, .bg-chrome) {
  * calmer one.
  */
 html[data-window-focused="false"][data-native-frame="true"][data-theme="dark"] {
-  --surface-rail: #1a1b1f;
-  --surface-panel: #1d1f24;
-  --surface-chrome: #24272e;
+  --surface-rail: #22242a;
+  --surface-panel: #232529;
+  --surface-chrome: #26282c;
 }
 
 html[data-window-focused="false"][data-native-frame="true"][data-theme="light"] {

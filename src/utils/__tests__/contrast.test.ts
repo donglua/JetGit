@@ -119,11 +119,20 @@ describe.each(themes)("$name theme tokens", ({ selector }) => {
   it("orders surfaces by depth so panels separate without borders", () => {
     // The editor canvas must stay distinct from the chrome above and the
     // sidebar beside it, otherwise the workbench reads as one flat plane.
+    // Dark puts the frame in front of the recessed canvas; light keeps paper
+    // brightest and steps the frame down.
     const editor = relativeLuminance(theme["--surface-editor"]);
     const panel = relativeLuminance(theme["--surface-panel"]);
     const chrome = relativeLuminance(theme["--surface-chrome"]);
     const rail = relativeLuminance(theme["--surface-rail"]);
     expect(new Set([editor, panel, chrome, rail]).size).toBe(4);
+    if (selector.includes('"dark"')) {
+      expect(editor).toBeLessThan(panel);
+      expect(panel).toBeLessThan(chrome);
+    } else {
+      expect(editor).toBeGreaterThan(panel);
+      expect(panel).toBeGreaterThan(chrome);
+    }
   });
 });
 
@@ -189,5 +198,35 @@ describe.each(themes)("$name theme native vibrancy", ({ selector, nativeSelector
       }
     }
     expect(failures).toEqual([]);
+  });
+
+  it("keeps frame depth order over any backdrop and paints backing beneath material", () => {
+    const backing = readLayer("--frame-backing");
+    if (!backing) throw new Error("--frame-backing missing");
+    const compositeHex = (surfaceToken: string, backdrop: number) => {
+      const material = readLayer(surfaceToken)!;
+      const under = backing.rgb.map((channel) => channel * backing.alpha + backdrop * (1 - backing.alpha));
+      const composited = material.rgb.map((channel, index) => channel * material.alpha + under[index] * (1 - material.alpha));
+      return `#${composited.map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
+    };
+
+    const editor = relativeLuminance(theme["--surface-editor"]);
+    for (const backdrop of [0, 255]) {
+      const panel = relativeLuminance(compositeHex("--surface-panel", backdrop));
+      const chrome = relativeLuminance(compositeHex("--surface-chrome", backdrop));
+      if (selector.includes('"dark"')) {
+        expect(editor).toBeLessThan(panel);
+        expect(panel).toBeLessThan(chrome);
+      } else {
+        expect(editor).toBeGreaterThan(panel);
+        expect(panel).toBeGreaterThan(chrome);
+      }
+    }
+
+    // CSS paints background-image over background-color, so the backing must be
+    // background-color and excluded when the window is unfocused.
+    expect(css).toContain('html[data-native-frame="true"]:not([data-window-focused="false"]) :is(.bg-rail, .bg-panel, .bg-chrome)');
+    expect(css).toContain("background-color: var(--frame-backing);");
+    expect(css).not.toContain("linear-gradient(var(--frame-backing)");
   });
 });
