@@ -9,6 +9,7 @@ pub mod commands;
 pub mod error;
 pub mod fs;
 pub mod git;
+pub mod symbols;
 pub mod window;
 
 const MENU_CLOSE_ACTIVE_ID: &str = "close-active";
@@ -476,6 +477,10 @@ pub fn run() {
             commands::fs::watch_repo,
             commands::fs::list_repo_files,
             commands::fs::search_in_files,
+            commands::fs::prepare_symbol_index,
+            commands::fs::get_symbol_index_status,
+            commands::fs::goto_definition,
+            commands::fs::get_file_symbols,
             commands::git::get_git_version,
             commands::git::set_git_executable,
             commands::git::get_status,

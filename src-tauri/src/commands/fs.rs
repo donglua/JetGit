@@ -29,6 +29,40 @@ struct RepoChangedPayload {
     paths: Vec<String>,
 }
 
+/// Tells the frontend that cached go-to-definition answers are stale. Only a
+/// boolean crosses the boundary: the frontend cache is keyed by symbol, so it
+/// cannot be patched selectively anyway.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SymbolIndexPayload {
+    repo_path: String,
+}
+
+/// Keeps the symbol index in step with the filesystem. The existing watcher has
+/// already debounced and filtered `paths`, so this reuses that batch instead of
+/// running a second FSEvents stream over the same repository. Parsing happens on
+/// a blocking thread: it is CPU bound and must stay off the async runtime.
+fn refresh_symbol_index(window: tauri::WebviewWindow, repo_path: String, paths: Vec<String>) {
+    let repo = std::path::PathBuf::from(&repo_path);
+    tauri::async_runtime::spawn(async move {
+        let changed = if paths.is_empty() {
+            // An empty path list means the watcher dropped events (a branch
+            // switch can touch thousands of files), so re-scan instead of
+            // guessing which files changed.
+            crate::symbols::rebuild_cached(&repo).await
+        } else {
+            crate::symbols::apply_changes(&repo, paths).await
+        };
+        if changed {
+            let _ = window.emit_to(
+                window.label(),
+                "symbols:changed",
+                SymbolIndexPayload { repo_path },
+            );
+        }
+    });
+}
+
 #[tauri::command]
 pub async fn list_directory(
     repo_path: String,
@@ -84,9 +118,15 @@ pub async fn watch_repo(
     repo_path: String,
 ) -> AppResult<()> {
     let label = window.label().to_string();
+    let watch_path = repo_path.clone();
     let watcher = RepoWatcher::watch(
         Path::new(&repo_path),
         move |fs_changed, git_changed, paths| {
+            // The index only cares about working-tree files, so a git-only
+            // event (ref update, commit) re-parses nothing.
+            if fs_changed {
+                refresh_symbol_index(window.clone(), watch_path.clone(), paths.clone());
+            }
             let _ = window.emit_to(
                 window.label(),
                 "repo:changed",
@@ -123,4 +163,41 @@ pub async fn search_in_files(
         max_results,
     )
     .await
+}
+
+/// Builds (or reuses) the repository's symbol index. Called when a repository is
+/// activated, so the first `Cmd`-click does not pay the full parse.
+#[tauri::command]
+pub async fn prepare_symbol_index(repo_path: String) -> AppResult<crate::symbols::SymbolIndexStatus> {
+    let index = crate::symbols::ensure_index(Path::new(&repo_path)).await?;
+    Ok(index.status())
+}
+
+#[tauri::command]
+pub fn get_symbol_index_status(
+    repo_path: String,
+) -> AppResult<Option<crate::symbols::SymbolIndexStatus>> {
+    Ok(crate::symbols::cached_index(Path::new(&repo_path)).map(|index| index.status()))
+}
+
+/// Resolves every definition site of `symbol`, best candidate first. Returns an
+/// empty list when the language is unsupported or the index is not built yet,
+/// which the editor treats as "nothing to jump to" rather than an error.
+#[tauri::command]
+pub async fn goto_definition(
+    repo_path: String,
+    symbol: String,
+    current_file: Option<String>,
+) -> AppResult<Vec<crate::symbols::SymbolLocation>> {
+    let index = crate::symbols::ensure_index(Path::new(&repo_path)).await?;
+    Ok(index.goto_definition(&symbol, current_file.as_deref()))
+}
+
+#[tauri::command]
+pub async fn get_file_symbols(
+    repo_path: String,
+    rel_path: String,
+) -> AppResult<Vec<crate::symbols::SymbolLocation>> {
+    let index = crate::symbols::ensure_index(Path::new(&repo_path)).await?;
+    Ok(index.file_outline(&rel_path))
 }
