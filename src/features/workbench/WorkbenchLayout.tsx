@@ -19,8 +19,7 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { refreshCoordinator, resolveAffectedDirs } from "../../utils/refreshCoordinator";
 import { shouldRefreshHistory } from "../../utils/repoEvents";
 import {
-  canOpenPushDialog, isCloseShortcut, isNewWindowShortcut, isRecentFilesShortcut,
-  isToggleAiReviewShortcut, resolveCloseAction, resolveExitConfirmation, resolveKShortcut,
+  canOpenPushDialog, resolveCloseAction, resolveExitConfirmation, resolveWorkbenchShortcut,
 } from "../../utils/shortcuts";
 import AiReviewPanel from "../ai-review/AiReviewPanel";
 import CommitPanel from "../commit-panel/CommitPanel";
@@ -191,58 +190,72 @@ export default function WorkbenchLayout() {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey)) return;
-      const key = event.key.toLowerCase();
       const workspace = useWorkspaceStore.getState();
-      if (isNewWindowShortcut(event)) {
-        event.preventDefault();
-        if (!("__TAURI_INTERNALS__" in window)) {
-          void workspace.openRepoInNewWindow(null);
-        }
-        return;
-      }
-      if (isCloseShortcut(event)) { event.preventDefault(); triggerClose("keydown"); return; }
-      if (isRecentFilesShortcut(event)) {
-        // While the dialog is open it handles `Cmd/Ctrl+E` itself (cycling the
-        // highlight) and has already prevented the default action.
-        if (event.defaultPrevented) return;
-        if (activeRepo) {
-          event.preventDefault();
-          workspace.setRecentFilesVisible(true);
-        }
-        return;
-      }
-      if (key === "1") { event.preventDefault(); workspace.toggleSidebar("project"); }
-      if (key === "2") { event.preventDefault(); workspace.toggleSidebar("stash"); }
-      if (key === "0") { event.preventDefault(); workspace.toggleSidebar("commit"); }
-      if (key === "9") { event.preventDefault(); workspace.toggleLog(); }
-      if (isToggleAiReviewShortcut(event)) {
-        if (activeRepo) { event.preventDefault(); workspace.toggleAiReview(); }
-      }
-      if (key === "p" || (key === "o" && event.shiftKey)) {
-        if (activeRepo) { event.preventDefault(); workspace.setQuickOpenVisible(true); }
-      } else if (key === "o") {
-        event.preventDefault();
-        void open({ directory: true, multiple: false }).then((path) => { if (typeof path === "string") void workspace.openRepo(path); });
-      }
-      if (key === "f" && event.shiftKey && activeRepo) { event.preventDefault(); workspace.setFindInFilesVisible(true); }
-      if (key === "s") { if (event.defaultPrevented) return; event.preventDefault(); void useEditorStore.getState().saveActiveTab(); }
-      if (key === ",") { event.preventDefault(); useSettingsStore.getState().setSettingsOpen(true); }
-      const kAction = resolveKShortcut(event);
-      if (kAction && activeRepo) {
-        event.preventDefault();
-        if (kAction === "push") {
-          const { status: currentStatus, busyAction } = useGitStore.getState();
-          if (canOpenPushDialog(currentStatus, busyAction)) {
-            workspace.setPushDialogOpen(true);
+      const action = resolveWorkbenchShortcut(event, {
+        recentFilesVisible: workspace.recentFilesVisible,
+        hasActiveRepo: Boolean(activeRepo),
+      });
+      if (!action) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      switch (action.type) {
+        case "new-window":
+          if (!("__TAURI_INTERNALS__" in window)) {
+            void workspace.openRepoInNewWindow(null);
           }
-        } else {
-          workspace.setSidebarMode("commit");
-          void useGitStore.getState().commitWithReview(activeRepo, kAction === "commit-push");
-        }
+          return;
+        case "close":
+          triggerClose("keydown");
+          return;
+        case "recent-files":
+          workspace.setRecentFilesVisible(true);
+          return;
+        case "toggle-sidebar":
+          workspace.toggleSidebar(action.mode);
+          return;
+        case "toggle-log":
+          workspace.toggleLog();
+          return;
+        case "toggle-ai-review":
+          workspace.toggleAiReview();
+          return;
+        case "quick-open":
+          workspace.setQuickOpenVisible(true);
+          return;
+        case "open-repo":
+          void open({ directory: true, multiple: false }).then((path) => {
+            if (typeof path === "string") void workspace.openRepo(path);
+          });
+          return;
+        case "find-in-files":
+          workspace.setFindInFilesVisible(true);
+          return;
+        case "save":
+          void useEditorStore.getState().saveActiveTab();
+          return;
+        case "settings":
+          useSettingsStore.getState().setSettingsOpen(true);
+          return;
+        case "k-action":
+          if (!activeRepo) return;
+          if (action.action === "push") {
+            const { status: currentStatus, busyAction } = useGitStore.getState();
+            if (canOpenPushDialog(currentStatus, busyAction)) {
+              workspace.setPushDialogOpen(true);
+            }
+          } else {
+            workspace.setSidebarMode("commit");
+            void useGitStore.getState().commitWithReview(activeRepo, action.action === "commit-push");
+          }
+          return;
       }
     };
-    window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler);
+    // Capture phase claims global workbench shortcuts before CodeMirror runs
+    // overlapping editor bindings (e.g. Shift+Mod+K -> deleteLine).
+    window.addEventListener("keydown", handler, { capture: true });
+    return () => window.removeEventListener("keydown", handler, { capture: true });
   }, [activeRepo]);
 
   useEffect(() => {

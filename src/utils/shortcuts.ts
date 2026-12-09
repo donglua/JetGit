@@ -1,6 +1,7 @@
 import type { ConfirmOptions } from "../stores/dialogStore";
 import type { RepoStatus } from "../types/ipc";
 import { describeBusyAction } from "./busyLabel";
+import { isMacPlatform } from "./platform";
 
 export type KShortcutAction = "commit" | "commit-push" | "push";
 export type CommitComposerAction =
@@ -12,6 +13,19 @@ export type CommitComposerAction =
   | "ai-generate"
   | "close-history";
 export type CloseAction = "dialog" | "tab" | "none";
+export type WorkbenchShortcutAction =
+  | { type: "new-window" }
+  | { type: "close" }
+  | { type: "recent-files" }
+  | { type: "toggle-sidebar"; mode: "project" | "stash" | "commit" }
+  | { type: "toggle-log" }
+  | { type: "toggle-ai-review" }
+  | { type: "quick-open" }
+  | { type: "open-repo" }
+  | { type: "find-in-files" }
+  | { type: "save" }
+  | { type: "settings" }
+  | { type: "k-action"; action: KShortcutAction };
 
 export interface ShortcutKeyEvent {
   metaKey: boolean;
@@ -27,9 +41,29 @@ export interface CommitComposerKeyEvent extends ShortcutKeyEvent {
   keyCode?: number;
 }
 
+export interface WorkbenchKeyEvent extends CommitComposerKeyEvent {
+  defaultPrevented?: boolean;
+}
+
 export interface CommitHistoryNavigationState {
   index: number;
   draft: string;
+}
+
+/**
+ * Returns whether the platform primary shortcut modifier (`Cmd` on macOS,
+ * `Ctrl` elsewhere) is pressed exclusively. On macOS this leaves `Ctrl+<key>`
+ * free for Cocoa/Emacs editor bindings (e.g. `Ctrl+K`, `Ctrl+P`, `Ctrl+N`).
+ */
+export function hasPrimaryModifier(
+  event: Pick<ShortcutKeyEvent, "metaKey" | "ctrlKey">,
+  isMac: boolean = isMacPlatform(),
+): boolean {
+  return isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+}
+
+function isComposingEvent(event: CommitComposerKeyEvent): boolean {
+  return Boolean(event.isComposing || event.key === "Process" || event.keyCode === 229);
 }
 
 /**
@@ -38,8 +72,11 @@ export interface CommitHistoryNavigationState {
  * - `Cmd+Shift+K`: Open Push dialog
  * - `Cmd+Option+K`: Commit & Push (uses `event.code` fallback because macOS Option+K emits `˚`)
  */
-export function resolveKShortcut(event: ShortcutKeyEvent): KShortcutAction | null {
-  if (!(event.metaKey || event.ctrlKey)) return null;
+export function resolveKShortcut(
+  event: ShortcutKeyEvent,
+  isMac: boolean = isMacPlatform(),
+): KShortcutAction | null {
+  if (!hasPrimaryModifier(event, isMac)) return null;
   const isK = event.key.toLowerCase() === "k" || (event.altKey && event.code === "KeyK");
   if (!isK) return null;
   if (event.shiftKey && event.altKey) return null;
@@ -60,13 +97,16 @@ export function resolveKShortcut(event: ShortcutKeyEvent): KShortcutAction | nul
  */
 export function resolveCommitComposerShortcut(
   event: CommitComposerKeyEvent,
-  options?: { historyOpen?: boolean },
+  options?: { historyOpen?: boolean; isMac?: boolean },
 ): CommitComposerAction | null {
-  if (event.isComposing || event.key === "Process" || event.keyCode === 229) return null;
+  if (isComposingEvent(event)) return null;
 
-  const hasPrimary = event.metaKey || event.ctrlKey;
+  const isMac = options?.isMac ?? isMacPlatform();
+  const hasPrimary = hasPrimaryModifier(event, isMac);
+  const hasAnyCmdOrCtrl = event.metaKey || event.ctrlKey;
+
   if (event.key === "Escape" || event.code === "Escape") {
-    return options?.historyOpen && !hasPrimary && !event.altKey && !event.shiftKey ? "close-history" : null;
+    return options?.historyOpen && !hasAnyCmdOrCtrl && !event.altKey && !event.shiftKey ? "close-history" : null;
   }
 
   const isEnter = event.key === "Enter" || event.code === "Enter" || event.code === "NumpadEnter";
@@ -75,7 +115,7 @@ export function resolveCommitComposerShortcut(
     return event.shiftKey || event.altKey ? "commit-push" : "commit";
   }
 
-  if (event.altKey && !hasPrimary && !event.shiftKey) {
+  if (event.altKey && !hasAnyCmdOrCtrl && !event.shiftKey) {
     if (event.key === "ArrowUp" || event.code === "ArrowUp") return "history-prev";
     if (event.key === "ArrowDown" || event.code === "ArrowDown") return "history-next";
     if (event.key.toLowerCase() === "a" || event.code === "KeyA") return "toggle-amend";
@@ -116,8 +156,11 @@ export function stepCommitHistory(
 /**
  * Returns whether the event represents the `Cmd/Ctrl + W` close shortcut.
  */
-export function isCloseShortcut(event: ShortcutKeyEvent): boolean {
-  if (!(event.metaKey || event.ctrlKey)) return false;
+export function isCloseShortcut(
+  event: ShortcutKeyEvent,
+  isMac: boolean = isMacPlatform(),
+): boolean {
+  if (!hasPrimaryModifier(event, isMac)) return false;
   if (event.shiftKey || event.altKey) return false;
   return event.key.toLowerCase() === "w";
 }
@@ -125,8 +168,11 @@ export function isCloseShortcut(event: ShortcutKeyEvent): boolean {
 /**
  * Returns whether the event represents the `Cmd/Ctrl + N` new-window shortcut.
  */
-export function isNewWindowShortcut(event: ShortcutKeyEvent): boolean {
-  if (!(event.metaKey || event.ctrlKey)) return false;
+export function isNewWindowShortcut(
+  event: ShortcutKeyEvent,
+  isMac: boolean = isMacPlatform(),
+): boolean {
+  if (!hasPrimaryModifier(event, isMac)) return false;
   if (event.shiftKey || event.altKey) return false;
   return event.key.toLowerCase() === "n";
 }
@@ -134,8 +180,11 @@ export function isNewWindowShortcut(event: ShortcutKeyEvent): boolean {
 /**
  * Returns whether the event represents the `Cmd/Ctrl + E` recent-files shortcut.
  */
-export function isRecentFilesShortcut(event: ShortcutKeyEvent): boolean {
-  if (!(event.metaKey || event.ctrlKey)) return false;
+export function isRecentFilesShortcut(
+  event: ShortcutKeyEvent,
+  isMac: boolean = isMacPlatform(),
+): boolean {
+  if (!hasPrimaryModifier(event, isMac)) return false;
   if (event.shiftKey || event.altKey) return false;
   return event.key.toLowerCase() === "e";
 }
@@ -145,10 +194,64 @@ export function isRecentFilesShortcut(event: ShortcutKeyEvent): boolean {
  * The digit row is used so the shortcut cannot collide with WebView reload, which
  * takes `Cmd/Ctrl + R` in this host.
  */
-export function isToggleAiReviewShortcut(event: ShortcutKeyEvent): boolean {
-  if (!(event.metaKey || event.ctrlKey)) return false;
+export function isToggleAiReviewShortcut(
+  event: ShortcutKeyEvent,
+  isMac: boolean = isMacPlatform(),
+): boolean {
+  if (!hasPrimaryModifier(event, isMac)) return false;
   if (event.shiftKey || event.altKey) return false;
   return event.key === "8" || event.code === "Digit8";
+}
+
+/**
+ * Resolves global workbench shortcuts handled in window capture phase so
+ * overlapping CodeMirror bindings (such as `Shift+Mod+K` -> `deleteLine`) never
+ * execute alongside a workbench action. Returns `null` for non-matching chords,
+ * IME composition events, `Ctrl+<key>` on macOS, and `Mod+E` while Recent Files
+ * is already open (letting the dialog cycle its selection).
+ */
+export function resolveWorkbenchShortcut(
+  event: WorkbenchKeyEvent,
+  options?: { isMac?: boolean; recentFilesVisible?: boolean; hasActiveRepo?: boolean },
+): WorkbenchShortcutAction | null {
+  if (event.defaultPrevented || isComposingEvent(event)) return null;
+  const isMac = options?.isMac ?? isMacPlatform();
+  if (!hasPrimaryModifier(event, isMac)) return null;
+  const hasActiveRepo = options?.hasActiveRepo ?? true;
+
+  if (isNewWindowShortcut(event, isMac)) return { type: "new-window" };
+  if (isCloseShortcut(event, isMac)) return { type: "close" };
+  if (isRecentFilesShortcut(event, isMac)) {
+    if (options?.recentFilesVisible || !hasActiveRepo) return null;
+    return { type: "recent-files" };
+  }
+  if (isToggleAiReviewShortcut(event, isMac)) {
+    return hasActiveRepo ? { type: "toggle-ai-review" } : null;
+  }
+
+  const kAction = resolveKShortcut(event, isMac);
+  if (kAction) {
+    return hasActiveRepo ? { type: "k-action", action: kAction } : null;
+  }
+
+  const key = event.key.toLowerCase();
+  if (!event.shiftKey && !event.altKey) {
+    if (key === "1") return { type: "toggle-sidebar", mode: "project" };
+    if (key === "2") return { type: "toggle-sidebar", mode: "stash" };
+    if (key === "0") return { type: "toggle-sidebar", mode: "commit" };
+    if (key === "9") return { type: "toggle-log" };
+    if (key === "p") return hasActiveRepo ? { type: "quick-open" } : null;
+    if (key === "o") return { type: "open-repo" };
+    if (key === "s") return { type: "save" };
+    if (key === ",") return { type: "settings" };
+  }
+
+  if (event.shiftKey && !event.altKey) {
+    if (key === "o") return hasActiveRepo ? { type: "quick-open" } : null;
+    if (key === "f") return hasActiveRepo ? { type: "find-in-files" } : null;
+  }
+
+  return null;
 }
 
 /**

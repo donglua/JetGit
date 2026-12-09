@@ -1,4 +1,4 @@
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching } from "@codemirror/language";
 import { searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, StateField } from "@codemirror/state";
@@ -13,6 +13,7 @@ import { confirmAction } from "../../stores/dialogStore";
 import { useGitStore } from "../../stores/gitStore";
 import { acceptAllNonConflictingText, assembleResolvedText, countRemainingConflicts, createMergeState, resolveConflict, type ConflictChoice, type MergeState } from "../../utils/mergeState";
 import { createEditorTheme, useResolvedTheme } from "../editor/darculaTheme";
+import { editorDefaultKeymap } from "../editor/editorKeymap";
 import { loadLanguageExtension } from "../editor/languages";
 
 function buildConflictDecorations(doc: EditorState["doc"], ranges: [number, number][]): DecorationSet {
@@ -82,7 +83,7 @@ export default function ThreeWayMergeView({ tab, isActive = true }: { tab: Workb
     void loadLanguageExtension(tab.path).then((language) => {
       if (disposed || !leftHost.current || !centerHost.current || !rightHost.current) return;
       const conflicts = data.regions.flatMap((region) => "conflict" in region ? [region.conflict] : []);
-      const common = [lineNumbers(), highlightActiveLine(), history(), bracketMatching(), themeCompartment.current.of(createEditorTheme(resolvedThemeRef.current === "dark")), language, EditorView.lineWrapping, keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap])];
+      const common = [lineNumbers(), highlightActiveLine(), history(), bracketMatching(), themeCompartment.current.of(createEditorTheme(resolvedThemeRef.current === "dark")), language, EditorView.lineWrapping, keymap.of([...editorDefaultKeymap, ...historyKeymap, ...searchKeymap])];
       const leftView = new EditorView({ parent: leftHost.current, state: EditorState.create({ doc: data.ours, extensions: [common, EditorState.readOnly.of(true), conflictDecorations(conflicts.map((item) => [item.oursStartLine + 1, item.oursEndLine]))] }) });
       const rightView = new EditorView({ parent: rightHost.current, state: EditorState.create({ doc: data.theirs, extensions: [common, EditorState.readOnly.of(true), conflictDecorations(conflicts.map((item) => [item.theirsStartLine + 1, item.theirsEndLine]))] }) });
       const centerView = new EditorView({

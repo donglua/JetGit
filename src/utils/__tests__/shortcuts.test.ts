@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RepoStatus } from "../../types/ipc";
 import {
   canOpenPushDialog,
+  hasPrimaryModifier,
   isCloseShortcut,
   isNewWindowShortcut,
   isRecentFilesShortcut,
@@ -10,6 +11,7 @@ import {
   resolveCommitComposerShortcut,
   resolveExitConfirmation,
   resolveKShortcut,
+  resolveWorkbenchShortcut,
   stepCommitHistory,
 } from "../shortcuts";
 
@@ -38,26 +40,40 @@ const baseStatus: RepoStatus = {
   conflicts: [],
 };
 
+describe("hasPrimaryModifier", () => {
+  it("accepts only Cmd on macOS and only Ctrl elsewhere", () => {
+    expect(hasPrimaryModifier({ metaKey: true, ctrlKey: false }, true)).toBe(true);
+    expect(hasPrimaryModifier({ metaKey: false, ctrlKey: true }, true)).toBe(false);
+    expect(hasPrimaryModifier({ metaKey: true, ctrlKey: true }, true)).toBe(false);
+
+    expect(hasPrimaryModifier({ metaKey: false, ctrlKey: true }, false)).toBe(true);
+    expect(hasPrimaryModifier({ metaKey: true, ctrlKey: false }, false)).toBe(false);
+    expect(hasPrimaryModifier({ metaKey: true, ctrlKey: true }, false)).toBe(false);
+  });
+});
+
 describe("resolveKShortcut", () => {
-  it("maps Cmd+K and Ctrl+K to commit", () => {
-    expect(resolveKShortcut({ ...baseEvent, metaKey: true })).toBe("commit");
-    expect(resolveKShortcut({ ...baseEvent, ctrlKey: true, key: "K" })).toBe("commit");
+  it("maps Cmd+K on macOS and Ctrl+K elsewhere to commit", () => {
+    expect(resolveKShortcut({ ...baseEvent, metaKey: true }, true)).toBe("commit");
+    expect(resolveKShortcut({ ...baseEvent, ctrlKey: true, key: "K" }, true)).toBeNull();
+    expect(resolveKShortcut({ ...baseEvent, ctrlKey: true, key: "K" }, false)).toBe("commit");
+    expect(resolveKShortcut({ ...baseEvent, metaKey: true }, false)).toBeNull();
   });
 
-  it("maps Cmd+Shift+K to push", () => {
-    expect(resolveKShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "K" })).toBe("push");
-    expect(resolveKShortcut({ ...baseEvent, ctrlKey: true, shiftKey: true, key: "k" })).toBe("push");
+  it("maps Shift+Mod+K to push", () => {
+    expect(resolveKShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "K" }, true)).toBe("push");
+    expect(resolveKShortcut({ ...baseEvent, ctrlKey: true, shiftKey: true, key: "k" }, false)).toBe("push");
   });
 
   it("maps Cmd+Option+K to commit-push including macOS Option+K dead character", () => {
-    expect(resolveKShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "˚", code: "KeyK" })).toBe("commit-push");
-    expect(resolveKShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "k" })).toBe("commit-push");
+    expect(resolveKShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "˚", code: "KeyK" }, true)).toBe("commit-push");
+    expect(resolveKShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "k" }, true)).toBe("commit-push");
   });
 
   it("ignores unrelated keys, missing primary modifier, or combined Shift+Option+K", () => {
-    expect(resolveKShortcut(baseEvent)).toBeNull();
-    expect(resolveKShortcut({ ...baseEvent, metaKey: true, key: "p", code: "KeyP" })).toBeNull();
-    expect(resolveKShortcut({ ...baseEvent, metaKey: true, shiftKey: true, altKey: true })).toBeNull();
+    expect(resolveKShortcut(baseEvent, true)).toBeNull();
+    expect(resolveKShortcut({ ...baseEvent, metaKey: true, key: "p", code: "KeyP" }, true)).toBeNull();
+    expect(resolveKShortcut({ ...baseEvent, metaKey: true, shiftKey: true, altKey: true }, true)).toBeNull();
   });
 });
 
@@ -73,12 +89,13 @@ describe("canOpenPushDialog", () => {
 });
 
 describe("isCloseShortcut", () => {
-  it("matches Cmd+W and Ctrl+W without extra modifiers", () => {
-    expect(isCloseShortcut({ ...baseEvent, metaKey: true, key: "w", code: "KeyW" })).toBe(true);
-    expect(isCloseShortcut({ ...baseEvent, ctrlKey: true, key: "W", code: "KeyW" })).toBe(true);
-    expect(isCloseShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "w" })).toBe(false);
-    expect(isCloseShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "w" })).toBe(false);
-    expect(isCloseShortcut({ ...baseEvent, key: "w" })).toBe(false);
+  it("matches Cmd+W on macOS and Ctrl+W elsewhere without extra modifiers", () => {
+    expect(isCloseShortcut({ ...baseEvent, metaKey: true, key: "w", code: "KeyW" }, true)).toBe(true);
+    expect(isCloseShortcut({ ...baseEvent, ctrlKey: true, key: "W", code: "KeyW" }, true)).toBe(false);
+    expect(isCloseShortcut({ ...baseEvent, ctrlKey: true, key: "W", code: "KeyW" }, false)).toBe(true);
+    expect(isCloseShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "w" }, true)).toBe(false);
+    expect(isCloseShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "w" }, true)).toBe(false);
+    expect(isCloseShortcut({ ...baseEvent, key: "w" }, true)).toBe(false);
   });
 });
 
@@ -91,36 +108,88 @@ describe("resolveCloseAction", () => {
 });
 
 describe("isNewWindowShortcut", () => {
-  it("matches Cmd+N and Ctrl+N without extra modifiers", () => {
-    expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, key: "n", code: "KeyN" })).toBe(true);
-    expect(isNewWindowShortcut({ ...baseEvent, ctrlKey: true, key: "N", code: "KeyN" })).toBe(true);
-    expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "n", code: "KeyN" })).toBe(false);
-    expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "n", code: "KeyN" })).toBe(false);
-    expect(isNewWindowShortcut({ ...baseEvent, key: "n", code: "KeyN" })).toBe(false);
-    expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, key: "m", code: "KeyM" })).toBe(false);
+  it("matches Cmd+N on macOS and Ctrl+N elsewhere without extra modifiers", () => {
+    expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, key: "n", code: "KeyN" }, true)).toBe(true);
+    expect(isNewWindowShortcut({ ...baseEvent, ctrlKey: true, key: "N", code: "KeyN" }, true)).toBe(false);
+    expect(isNewWindowShortcut({ ...baseEvent, ctrlKey: true, key: "N", code: "KeyN" }, false)).toBe(true);
+    expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "n", code: "KeyN" }, true)).toBe(false);
+    expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "n", code: "KeyN" }, true)).toBe(false);
+    expect(isNewWindowShortcut({ ...baseEvent, key: "n", code: "KeyN" }, true)).toBe(false);
+    expect(isNewWindowShortcut({ ...baseEvent, metaKey: true, key: "m", code: "KeyM" }, true)).toBe(false);
   });
 });
 
 describe("isRecentFilesShortcut", () => {
-  it("matches Cmd+E and Ctrl+E without extra modifiers", () => {
-    expect(isRecentFilesShortcut({ ...baseEvent, metaKey: true, key: "e", code: "KeyE" })).toBe(true);
-    expect(isRecentFilesShortcut({ ...baseEvent, ctrlKey: true, key: "E", code: "KeyE" })).toBe(true);
-    expect(isRecentFilesShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "e", code: "KeyE" })).toBe(false);
-    expect(isRecentFilesShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "e", code: "KeyE" })).toBe(false);
-    expect(isRecentFilesShortcut({ ...baseEvent, key: "e", code: "KeyE" })).toBe(false);
-    expect(isRecentFilesShortcut({ ...baseEvent, metaKey: true, key: "p", code: "KeyP" })).toBe(false);
+  it("matches Cmd+E on macOS and Ctrl+E elsewhere without extra modifiers", () => {
+    expect(isRecentFilesShortcut({ ...baseEvent, metaKey: true, key: "e", code: "KeyE" }, true)).toBe(true);
+    expect(isRecentFilesShortcut({ ...baseEvent, ctrlKey: true, key: "E", code: "KeyE" }, true)).toBe(false);
+    expect(isRecentFilesShortcut({ ...baseEvent, ctrlKey: true, key: "E", code: "KeyE" }, false)).toBe(true);
+    expect(isRecentFilesShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "e", code: "KeyE" }, true)).toBe(false);
+    expect(isRecentFilesShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "e", code: "KeyE" }, true)).toBe(false);
+    expect(isRecentFilesShortcut({ ...baseEvent, key: "e", code: "KeyE" }, true)).toBe(false);
+    expect(isRecentFilesShortcut({ ...baseEvent, metaKey: true, key: "p", code: "KeyP" }, true)).toBe(false);
   });
 });
 
 describe("isToggleAiReviewShortcut", () => {
-  it("matches Cmd+8 and Ctrl+8 without extra modifiers", () => {
-    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, key: "8", code: "Digit8" })).toBe(true);
-    expect(isToggleAiReviewShortcut({ ...baseEvent, ctrlKey: true, key: "8", code: "Digit8" })).toBe(true);
-    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, key: "*", code: "Digit8" })).toBe(true);
-    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "*", code: "Digit8" })).toBe(false);
-    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "8", code: "Digit8" })).toBe(false);
-    expect(isToggleAiReviewShortcut({ ...baseEvent, key: "8", code: "Digit8" })).toBe(false);
-    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, key: "9", code: "Digit9" })).toBe(false);
+  it("matches Cmd+8 on macOS and Ctrl+8 elsewhere without extra modifiers", () => {
+    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, key: "8", code: "Digit8" }, true)).toBe(true);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, ctrlKey: true, key: "8", code: "Digit8" }, true)).toBe(false);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, ctrlKey: true, key: "8", code: "Digit8" }, false)).toBe(true);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, key: "*", code: "Digit8" }, true)).toBe(true);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "*", code: "Digit8" }, true)).toBe(false);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "8", code: "Digit8" }, true)).toBe(false);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, key: "8", code: "Digit8" }, true)).toBe(false);
+    expect(isToggleAiReviewShortcut({ ...baseEvent, metaKey: true, key: "9", code: "Digit9" }, true)).toBe(false);
+  });
+});
+
+describe("resolveWorkbenchShortcut", () => {
+  it("resolves global shortcuts using the platform primary modifier", () => {
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "s" }, { isMac: true })).toEqual({ type: "save" });
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "K" }, { isMac: true })).toEqual({ type: "k-action", action: "push" });
+    expect(resolveWorkbenchShortcut({ ...baseEvent, ctrlKey: true, shiftKey: true, key: "k" }, { isMac: false })).toEqual({ type: "k-action", action: "push" });
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "1" }, { isMac: true })).toEqual({ type: "toggle-sidebar", mode: "project" });
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "2" }, { isMac: true })).toEqual({ type: "toggle-sidebar", mode: "stash" });
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "0" }, { isMac: true })).toEqual({ type: "toggle-sidebar", mode: "commit" });
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "9" }, { isMac: true })).toEqual({ type: "toggle-log" });
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "p" }, { isMac: true })).toEqual({ type: "quick-open" });
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "O" }, { isMac: true })).toEqual({ type: "quick-open" });
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "o" }, { isMac: true })).toEqual({ type: "open-repo" });
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "F" }, { isMac: true })).toEqual({ type: "find-in-files" });
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "," }, { isMac: true })).toEqual({ type: "settings" });
+  });
+
+  it("leaves macOS Ctrl+<key> Emacs bindings and CodeMirror Mod+F untouched", () => {
+    for (const key of ["k", "p", "n", "e", "o", "s", "w", "1"]) {
+      expect(resolveWorkbenchShortcut({ ...baseEvent, ctrlKey: true, key }, { isMac: true })).toBeNull();
+    }
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "f" }, { isMac: true })).toBeNull();
+  });
+
+  it("rejects unintended extra modifiers on single-modifier shortcuts", () => {
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "S", code: "KeyS" }, { isMac: true })).toBeNull();
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, altKey: true, key: "s", code: "KeyS" }, { isMac: true })).toBeNull();
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "P", code: "KeyP" }, { isMac: true })).toBeNull();
+    expect(resolveWorkbenchShortcut({ ...baseEvent, ctrlKey: true, altKey: true, key: "o", code: "KeyO" }, { isMac: false })).toBeNull();
+    expect(resolveWorkbenchShortcut({ ...baseEvent, ctrlKey: true, shiftKey: true, altKey: true, key: "F", code: "KeyF" }, { isMac: false })).toBeNull();
+    expect(resolveWorkbenchShortcut({ ...baseEvent, ctrlKey: true, shiftKey: true, key: "1", code: "Digit1" }, { isMac: false })).toBeNull();
+  });
+
+  it("yields Mod+E when Recent Files is open and suppresses repo shortcuts without an active repo", () => {
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "e" }, { isMac: true, recentFilesVisible: true })).toBeNull();
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "e" }, { isMac: true, recentFilesVisible: false })).toEqual({ type: "recent-files" });
+
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "p" }, { isMac: true, hasActiveRepo: false })).toBeNull();
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "F" }, { isMac: true, hasActiveRepo: false })).toBeNull();
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, shiftKey: true, key: "K" }, { isMac: true, hasActiveRepo: false })).toBeNull();
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "o" }, { isMac: true, hasActiveRepo: false })).toEqual({ type: "open-repo" });
+  });
+
+  it("ignores defaultPrevented and IME composition events", () => {
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "s", defaultPrevented: true }, { isMac: true })).toBeNull();
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "s", isComposing: true }, { isMac: true })).toBeNull();
+    expect(resolveWorkbenchShortcut({ ...baseEvent, metaKey: true, key: "Process", keyCode: 229 }, { isMac: true })).toBeNull();
   });
 });
 
@@ -193,19 +262,20 @@ describe("resolveCommitComposerShortcut", () => {
     code: "Enter",
   };
 
-  it("maps Cmd+Enter and Ctrl+Enter to commit", () => {
-    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true })).toBe("commit");
-    expect(resolveCommitComposerShortcut({ ...enterEvent, ctrlKey: true })).toBe("commit");
-    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, code: "NumpadEnter" })).toBe("commit");
+  it("maps Cmd+Enter on macOS and Ctrl+Enter elsewhere to commit", () => {
+    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true }, { isMac: true })).toBe("commit");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, ctrlKey: true }, { isMac: true })).toBeNull();
+    expect(resolveCommitComposerShortcut({ ...enterEvent, ctrlKey: true }, { isMac: false })).toBe("commit");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, code: "NumpadEnter" }, { isMac: true })).toBe("commit");
   });
 
   it("maps Shift+Mod+Enter and Alt+Mod+Enter to commit-push, rejecting Shift+Alt+Mod+Enter", () => {
-    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, shiftKey: true })).toBe("commit-push");
-    expect(resolveCommitComposerShortcut({ ...enterEvent, ctrlKey: true, shiftKey: true })).toBe("commit-push");
-    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, altKey: true })).toBe("commit-push");
-    expect(resolveCommitComposerShortcut({ ...enterEvent, ctrlKey: true, altKey: true })).toBe("commit-push");
-    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, shiftKey: true, altKey: true })).toBeNull();
-    expect(resolveCommitComposerShortcut(enterEvent)).toBeNull();
+    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, shiftKey: true }, { isMac: true })).toBe("commit-push");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, ctrlKey: true, shiftKey: true }, { isMac: false })).toBe("commit-push");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, altKey: true }, { isMac: true })).toBe("commit-push");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, ctrlKey: true, altKey: true }, { isMac: false })).toBe("commit-push");
+    expect(resolveCommitComposerShortcut({ ...enterEvent, metaKey: true, shiftKey: true, altKey: true }, { isMac: true })).toBeNull();
+    expect(resolveCommitComposerShortcut(enterEvent, { isMac: true })).toBeNull();
   });
 
   it("maps Alt+ArrowUp and Alt+ArrowDown to history navigation without extra modifiers", () => {

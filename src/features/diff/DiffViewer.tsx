@@ -1,4 +1,4 @@
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching } from "@codemirror/language";
 import {
   getOriginalDoc,
@@ -53,6 +53,7 @@ import {
 import { evaluateDiffLargeFilePolicy, type LargeFilePolicy } from "../../utils/largeFileMode";
 import { formatShortcut } from "../../utils/platform";
 import { createEditorTheme, useResolvedTheme } from "../editor/darculaTheme";
+import { editorDefaultKeymap } from "../editor/editorKeymap";
 import { loadLanguageExtension } from "../editor/languages";
 import BinaryDiffCard from "./BinaryDiffCard";
 import {
@@ -554,7 +555,7 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
           { key: "Mod-s", preventDefault: true, run: save },
           { key: "F7", preventDefault: true, run: () => { if (editor.current) goToNextChunk(editor.current); return true; } },
           { key: "Shift-F7", preventDefault: true, run: () => { if (editor.current) goToPreviousChunk(editor.current); return true; } },
-          ...defaultKeymap, ...historyKeymap, ...searchKeymap,
+          ...editorDefaultKeymap, ...historyKeymap, ...searchKeymap,
         ]),
       ];
       const selectionGutter = selectionGutterCompartment.current.of(buildSelectionGutter(diff, readOnly));

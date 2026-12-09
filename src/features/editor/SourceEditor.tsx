@@ -1,4 +1,4 @@
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension, type StateEffect } from "@codemirror/state";
@@ -27,6 +27,7 @@ import { isMarkdownFile } from "../../utils/markdown";
 import { openPathHistory } from "../../utils/openHistory";
 import { blameGutter } from "./blameGutter";
 import { createEditorTheme, useResolvedTheme } from "./darculaTheme";
+import { editorDefaultKeymap } from "./editorKeymap";
 import { loadLanguageExtension } from "./languages";
 import {
   resolveInitialMarkdownMode,
@@ -325,7 +326,7 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
             largeFileCompartment.current.of(largeFileExtensions(initialPolicy.lightweight)),
             keymap.of([
               { key: "Mod-s", preventDefault: true, run: () => { void useEditorStore.getState().saveActiveTab(); return true; } },
-              indentWithTab, ...defaultKeymap, ...historyKeymap, ...searchKeymap,
+              indentWithTab, ...editorDefaultKeymap, ...historyKeymap, ...searchKeymap,
             ]),
             EditorView.updateListener.of((update) => {
               if (update.docChanged && !suppressDirtyRef.current) {
