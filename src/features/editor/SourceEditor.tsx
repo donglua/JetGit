@@ -3,8 +3,8 @@ import { bracketMatching } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension, type StateEffect } from "@codemirror/state";
 import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view";
-import { AlertTriangle, History, LoaderCircle, Users } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, Columns2, Eye, FileCode2, History, LoaderCircle, Users } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
 import { IconButton, Button } from "../../components/ui";
 import { asAppError, type TextFileContent } from "../../types/ipc";
@@ -17,15 +17,35 @@ import {
   type WorkbenchTab,
 } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
+import { useSettingsStore, type MarkdownViewMode } from "../../stores/settingsStore";
 import { useStatusStore } from "../../stores/statusStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { buildBlameMeta } from "../../utils/blameFormat";
 import { computeIncrementalChange } from "../../utils/editorIncremental";
 import { evaluateLargeFilePolicy, type LargeFilePolicy } from "../../utils/largeFileMode";
+import { isMarkdownFile } from "../../utils/markdown";
 import { openPathHistory } from "../../utils/openHistory";
 import { blameGutter } from "./blameGutter";
 import { createEditorTheme, useResolvedTheme } from "./darculaTheme";
 import { loadLanguageExtension } from "./languages";
+import {
+  resolveInitialMarkdownMode,
+  resolveModeForBlame,
+  resolveModeForRevealLine,
+  shouldMountCodeMirror,
+  splitSyncDebounceMs,
+} from "./markdownMode";
+
+// The whole Markdown render pipeline (react-markdown, rehype, remark) is only
+// fetched the first time a Markdown tab renders a preview, so non-Markdown
+// files keep paying nothing for it.
+const MarkdownPreview = lazy(() => import("./MarkdownPreview"));
+
+const MARKDOWN_VIEW_MODES = [
+  { id: "source", label: "Source", icon: FileCode2 },
+  { id: "split", label: "Split", icon: Columns2 },
+  { id: "preview", label: "Preview", icon: Eye },
+] as const;
 
 function largeFileExtensions(lightweight: boolean): Extension {
   return lightweight ? [] : [EditorView.lineWrapping, bracketMatching(), highlightSelectionMatches()];
@@ -33,6 +53,7 @@ function largeFileExtensions(lightweight: boolean): Extension {
 
 export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchTab; isActive?: boolean }) {
   const repo = tab.repoPath;
+  const isMarkdown = isMarkdownFile(tab.path);
   const dirty = useEditorStore((state) => isTabDirty(state, tab.id));
   const externalConflict = useEditorStore((state) => state.externalConflictMtime[tab.id] !== undefined);
   const isGitRepo = useGitStore((state) => state.status?.isGitRepo ?? false);
@@ -53,6 +74,7 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
   const languageRef = useRef<{ path: string; ext: Extension } | null>(null);
   const languageAttachedRef = useRef(false);
   const lastRevealTokenRef = useRef<number | undefined>(undefined);
+  const lastRevealModeTokenRef = useRef<number | undefined>(undefined);
   const blameAppliedRef = useRef(false);
   const blameKeyRef = useRef<{ repo: string; path: string; mtimeMs: number | undefined; viewVersion: number } | null>(null);
   const resolvedTheme = useResolvedTheme();
@@ -64,11 +86,28 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
   const [blameOn, setBlameOn] = useState(false);
   const [blameLoading, setBlameLoading] = useState(false);
   const [viewVersion, setViewVersion] = useState(0);
+  // Each kept-alive tab owns its mode, so switching tabs never rewrites the
+  // other tab's view, and the remembered preference only seeds new tabs.
+  const [viewMode, setViewMode] = useState<MarkdownViewMode>(() =>
+    resolveInitialMarkdownMode(isMarkdownFile(tab.path), useSettingsStore.getState().markdownViewMode));
+  // One-way latch: an existing EditorView is only ever hidden, never destroyed,
+  // so undo history, cursor and scroll position survive a trip through Preview.
+  const [editorMounted, setEditorMounted] = useState(() =>
+    !isMarkdownFile(tab.path) || useSettingsStore.getState().markdownViewMode !== "preview");
+  const [previewContent, setPreviewContent] = useState("");
+  const [loadedMtimeMs, setLoadedMtimeMs] = useState<number | undefined>(tab.mtimeMs);
+  const previewSyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showSource = viewMode !== "preview";
+  const showPreview = isMarkdown && viewMode !== "source";
+  const showSourceRef = useRef(showSource);
+  showSourceRef.current = showSource;
   const loadRequest = useRef(0);
   const blameRequest = useRef(0);
 
   const syncStatus = useCallback(() => {
     if (!isActiveRef.current) return;
+    // In pure Preview the source pane is hidden, so its last coordinates would be stale.
+    if (!showSourceRef.current) return;
     const current = view.current;
     if (!current) return;
     const main = current.state.selection.main;
@@ -83,6 +122,37 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
     }
   }, []);
 
+  const schedulePreviewSync = useCallback((nextDoc: string) => {
+    if (previewSyncTimer.current !== null) clearTimeout(previewSyncTimer.current);
+    previewSyncTimer.current = setTimeout(() => {
+      previewSyncTimer.current = null;
+      setPreviewContent(nextDoc);
+    }, splitSyncDebounceMs(policyRef.current.lightweight));
+  }, []);
+
+  /**
+   * Feeds freshly read text to the preview. A pending debounced sync is dropped
+   * first: it captured pre-reload text and would otherwise land afterwards and
+   * resurrect the old document. Nothing in here runs for non-Markdown files, so
+   * their render behavior is unchanged. The large-file policy is only evaluated
+   * when no EditorView exists yet: a live view reconfigures its own compartments
+   * in `load`, and overwriting `policyRef` here would hide that lightweight or
+   * syntax change from the comparison it relies on.
+   */
+  const applyLoadedText = useCallback((text: string, mtimeMs: number) => {
+    if (!isMarkdown) return;
+    if (previewSyncTimer.current !== null) {
+      clearTimeout(previewSyncTimer.current);
+      previewSyncTimer.current = null;
+    }
+    setPreviewContent(text);
+    setLoadedMtimeMs(mtimeMs);
+    if (view.current) return;
+    const policy = evaluateLargeFilePolicy(text);
+    policyRef.current = policy;
+    setLargeFileReason(policy.reason);
+  }, [isMarkdown]);
+
   const load = useCallback(async (discardDirty = false) => {
     const request = ++loadRequest.current;
     try {
@@ -90,11 +160,12 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
       if (request !== loadRequest.current) return;
       const store = useEditorStore.getState();
       if (!discardDirty && isTabDirty(store, tab.id)) {
+        const buffered = readDirtyBuffer(tab.id) ?? content.content;
         if (!fileRef.current) {
-          const buffered = readDirtyBuffer(tab.id) ?? content.content;
           fileRef.current = { ...content, content: buffered };
           setHasFile(true);
         }
+        applyLoadedText(buffered, content.mtimeMs);
         setError(null);
         return;
       }
@@ -102,6 +173,8 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
       setError(null);
       store.setExternalConflict(tab.id);
       if (discardDirty) store.markTabDirty(tab.id, false);
+      // `markTabDirty(false)` above already dropped the discarded buffer.
+      const loadedText = readDirtyBuffer(tab.id) ?? content.content;
 
       const currentView = view.current;
       if (currentView) {
@@ -146,15 +219,17 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
             suppressDirtyRef.current = false;
           }
         }
+        applyLoadedText(loadedText, content.mtimeMs);
         if (isActiveRef.current) syncStatus();
         return;
       }
 
+      applyLoadedText(loadedText, content.mtimeMs);
       setHasFile(true);
     } catch (reason) {
       if (request === loadRequest.current) setError(asAppError(reason).message);
     }
-  }, [repo, tab.path, tab.id, syncStatus]);
+  }, [repo, tab.path, tab.id, syncStatus, applyLoadedText]);
 
   useEffect(() => {
     if (!isActiveRef.current) {
@@ -178,10 +253,42 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
     }
   }, [isActive, load, syncStatus]);
 
+  // Leaving pure Preview for Source/Split re-shows a host that CodeMirror last
+  // laid out at zero height, so ask it to measure the now-visible viewport.
+  useEffect(() => {
+    if (!showSource || !isActive) return;
+    view.current?.requestMeasure();
+    syncStatus();
+  }, [showSource, isActive, viewVersion, syncStatus]);
+
+  // Pure Preview has no source pane to read coordinates from, and inactive
+  // kept-alive tabs must never clear the active tab's status bar cursor.
+  useEffect(() => {
+    if (!isActive || showSource) return;
+    useStatusStore.getState().setCursor(null);
+  }, [isActive, showSource]);
+
+  useEffect(() => () => {
+    if (previewSyncTimer.current !== null) {
+      clearTimeout(previewSyncTimer.current);
+      previewSyncTimer.current = null;
+    }
+  }, []);
+
+  // A tab pointing at a new file re-derives its mode from the remembered
+  // preference instead of inheriting the previous file's. Keyed on id/path only:
+  // an mtime bump after a save must not reset the mode picked for this tab.
+  useEffect(() => {
+    const markdown = isMarkdownFile(tab.path);
+    const mode = resolveInitialMarkdownMode(markdown, useSettingsStore.getState().markdownViewMode);
+    setViewMode(mode);
+    setEditorMounted((mounted) => shouldMountCodeMirror(markdown, mode, mounted));
+  }, [tab.id, tab.path]);
+
   useEffect(() => () => { loadRequest.current += 1; }, []);
 
   useEffect(() => {
-    if (!hasFile || !fileRef.current || !host.current) return;
+    if (!hasFile || !fileRef.current || !host.current || !editorMounted) return;
     let disposed = false;
     let unregisterLiveBuffer: (() => void) | undefined;
     const initialDoc = readDirtyBuffer(tab.id) ?? fileRef.current.content;
@@ -224,6 +331,10 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
               if (update.docChanged && !suppressDirtyRef.current) {
                 useEditorStore.getState().markTabDirty(tab.id, true);
               }
+              // Typing in Source must also keep a later Preview/Split truthful.
+              if (update.docChanged && isMarkdown) {
+                schedulePreviewSync(update.state.doc.toString());
+              }
               if (isActiveRef.current && (update.selectionSet || update.docChanged || update.focusChanged)) {
                 const main = update.state.selection.main;
                 const line = update.state.doc.lineAt(main.head);
@@ -254,7 +365,7 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
         useStatusStore.getState().setLineEnding(null);
       }
     };
-  }, [hasFile, tab.id, tab.path, syncStatus]);
+  }, [hasFile, tab.id, tab.path, editorMounted, isMarkdown, schedulePreviewSync, syncStatus]);
 
   useEffect(() => {
     const current = view.current;
@@ -314,6 +425,18 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
     });
   }, [blameOn, viewVersion, repo, tab.path, tab.mtimeMs, hasFile, isActive]);
 
+  // Jumping to a line needs the editor on screen: pure Preview opens Split for
+  // this tab only. `viewVersion` bumps once the view exists, which is when the
+  // reveal effect below finally has something to scroll. Keyed on the token so
+  // re-activating the tab later does not resurrect Split on a Preview tab.
+  useEffect(() => {
+    if (!isActive || !isMarkdown || !tab.revealLine) return;
+    if (lastRevealModeTokenRef.current === tab.revealLine.token) return;
+    lastRevealModeTokenRef.current = tab.revealLine.token;
+    setViewMode((mode) => resolveModeForRevealLine(true, mode));
+    setEditorMounted(true);
+  }, [tab.revealLine, isActive, isMarkdown]);
+
   useEffect(() => {
     const current = view.current;
     if (!current || !tab.revealLine || !isActive) return;
@@ -327,6 +450,21 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
     });
     current.focus();
   }, [viewVersion, tab.revealLine, isActive]);
+
+  const selectViewMode = (next: MarkdownViewMode) => {
+    setViewMode(next);
+    if (next !== "preview") setEditorMounted(true);
+    useSettingsStore.getState().setMarkdownViewMode(next);
+  };
+
+  // Blame draws into the source gutter, so Preview has to open Split first.
+  const toggleBlame = () => {
+    if (isMarkdown && !blameOn) {
+      setViewMode((mode) => resolveModeForBlame(true, mode));
+      setEditorMounted(true);
+    }
+    setBlameOn((value) => !value);
+  };
 
   if (error) return <div role="alert" className="flex h-full items-center justify-center gap-2 bg-editor p-8 text-center text-danger"><AlertTriangle size={18} />{error}</div>;
   return (
@@ -342,8 +480,30 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
           </span>
         )}
         {dirty && blameOn && <span className="shrink-0 text-muted">(annotations reflect saved file)</span>}
-        {isGitRepo && <div className="ml-auto flex shrink-0 items-center gap-1">
-          <IconButton label="Annotate (Blame)" title={isUntracked ? "Annotate is unavailable for untracked files" : "Annotate (Blame)"} size="sm" selected={blameOn} disabled={blameLoading || isUntracked} onClick={() => setBlameOn((value) => !value)}>
+        {isMarkdown && (
+          <div role="radiogroup" aria-label="Markdown view mode" className="ml-auto flex shrink-0 items-center rounded-md border border-line bg-input p-0.5">
+            {MARKDOWN_VIEW_MODES.map(({ id, label, icon: ModeIcon }) => {
+              const active = viewMode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => selectViewMode(id)}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors duration-[var(--motion-fast)] ${
+                    active ? "bg-selected text-primary" : "text-secondary hover:bg-hover hover:text-primary"
+                  }`}
+                >
+                  <ModeIcon size={12} />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {isGitRepo && <div className={`flex shrink-0 items-center gap-1${isMarkdown ? "" : " ml-auto"}`}>
+          <IconButton label="Annotate (Blame)" title={isUntracked ? "Annotate is unavailable for untracked files" : "Annotate (Blame)"} size="sm" selected={blameOn} disabled={blameLoading || isUntracked} onClick={toggleBlame}>
             {blameLoading ? <LoaderCircle size={13} className="animate-spin" /> : <Users size={13} />}
           </IconButton>
           <IconButton label="Show File History" size="sm" onClick={() => openPathHistory(repo, tab.path)}><History size={13} /></IconButton>
@@ -357,7 +517,31 @@ export default function SourceEditor({ tab, isActive = true }: { tab: WorkbenchT
             <Button size="sm" variant="ghost" onClick={() => useEditorStore.getState().setExternalConflict(tab.id)}>Keep My Changes</Button>
           </div>
         )}
-        <div ref={host} className="h-full overflow-hidden select-text" />
+        <div className="flex h-full min-h-0">
+          {/* Kept mounted and only hidden: destroying it would drop undo history,
+              cursor and scroll position on every trip through Preview. */}
+          <div
+            ref={host}
+            className={showSource
+              ? showPreview
+                ? "min-w-0 flex-1 overflow-hidden border-r border-line select-text"
+                : "min-w-0 flex-1 overflow-hidden select-text"
+              : "hidden"}
+          />
+          {isMarkdown && showPreview && hasFile && (
+            <div className="min-w-0 flex-1 overflow-hidden">
+              <Suspense fallback={<div className="h-full bg-editor p-6 text-xs text-muted">Loading preview...</div>}>
+                <MarkdownPreview
+                  repoPath={repo}
+                  filePath={tab.path}
+                  content={previewContent}
+                  mtimeMs={loadedMtimeMs}
+                  fullWidth={viewMode === "split"}
+                />
+              </Suspense>
+            </div>
+          )}
+        </div>
         {!hasFile && !error && <div className="absolute inset-0 space-y-3 bg-editor p-5" aria-busy="true" aria-label="Loading file">
           <div className="h-4 w-1/3 animate-pulse rounded bg-hover" />
           <div className="h-4 w-3/4 animate-pulse rounded bg-hover opacity-70" />
