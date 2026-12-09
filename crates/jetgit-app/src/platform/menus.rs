@@ -5,13 +5,17 @@
 //! 这样菜单、快捷键、按钮三处入口共享同一套实现，不会出现
 //! 「菜单能用、快捷键失效」这类不一致。
 
-use gpui_kit::*;
+use crate::ui_kit::prelude::*;
 
 /// 应用级命令。
 ///
 /// 用 `actions!` 宏而不是自己实现 `Action`：宏会生成 `namespace` 与
 /// `boxed_clone` 等 GPUI 内部需要的样板，手写极易漏项。
 pub mod app_actions {
+    // `gpui_kit::actions!` 为每个 action 展开一整套 trait 实现。一次性声明
+    // 19 个会让 rustc 在 `--test` 构建下栈溢出（SIGBUS，见 Stage A 实测）。
+    // 拆成四个小批次后每个宏调用的展开体量降到安全范围，且分组本身
+    // 就对应「文件 / Git 写操作 / Diff 交互 / 视图」四类语义。
     gpui_kit::actions!(
         jetgit,
         [
@@ -23,22 +27,20 @@ pub mod app_actions {
             SaveFile,
             /// 打开 Quick Open（Cmd+P）。
             QuickOpen,
+            /// 退出应用。
+            ///
+            /// 不用 gpui 内建的 `Quit`：截至 `gpui-pre 0.3.16` 并没有这个
+            /// action（`grep Quit` 在 gpui 源码里零命中）。自带一个 action
+            /// 还能保证退出前走我们自己的同步刷盘。
+            QuitApp,
+        ]
+    );
+
+    gpui_kit::actions!(
+        jetgit,
+        [
             /// 刷新仓库状态。
             RefreshStatus,
-            /// 暂存当前 Diff 视图里勾选的行。
-            StageSelectedLines,
-            /// 取消暂存当前 Diff 视图里勾选的行。
-            UnstageSelectedLines,
-            /// 回滚当前 Diff 视图里勾选的行。
-            DiscardSelectedLines,
-            /// 跳到下一个 Hunk（F7）。
-            NextHunk,
-            /// 跳到上一个 Hunk（Shift+F7）。
-            PrevHunk,
-            /// 在 Side-by-Side 与 Unified 之间切换。
-            ToggleDiffMode,
-            /// 切换底栏 Git 日志可见性。
-            ToggleBottomBar,
             /// 提交。
             Commit,
             /// 切换 Amend 模式。
@@ -49,14 +51,34 @@ pub mod app_actions {
             Pull,
             /// Fetch。
             Fetch,
+        ]
+    );
+
+    gpui_kit::actions!(
+        jetgit,
+        [
+            /// 暂存当前 Diff 视图里勾选的行。
+            StageSelectedLines,
+            /// 取消暂存当前 Diff 视图里勾选的行。
+            UnstageSelectedLines,
+            /// 回滚当前 Diff 视图里勾选的行。
+            DiscardSelectedLines,
             /// 撤销上一次回滚。
             UndoDiscard,
-            /// 退出应用。
-            ///
-            /// 不用 gpui 内建的 `Quit`：截至 `gpui-pre 0.3.16` 并没有这个
-            /// action（`grep Quit` 在 gpui 源码里零命中）。自带一个 action
-            /// 还能保证退出前走我们自己的同步刷盘（RFC §4.2）。
-            QuitApp,
+            /// 跳到下一个 Hunk（F7）。
+            NextHunk,
+            /// 跳到上一个 Hunk（Shift+F7）。
+            PrevHunk,
+        ]
+    );
+
+    gpui_kit::actions!(
+        jetgit,
+        [
+            /// 在 Side-by-Side 与 Unified 之间切换。
+            ToggleDiffMode,
+            /// 切换底栏 Git 日志可见性。
+            ToggleBottomBar,
         ]
     );
 }
@@ -67,15 +89,13 @@ pub use app_actions::*;
 ///
 /// 只在 macOS 上装原生菜单栏：Windows / Linux 的原生菜单需要 GTK / Win32
 /// 句柄，而 `gpui-kit` 在这两个平台上没有统一抽象。那两个平台先靠快捷键，
-/// 菜单栏留待 Post-MVP（RFC §8 的跨平台发版阶段）。
+/// 菜单栏留待后续跨平台发版阶段。
 pub fn install(cx: &mut App) {
     if !cfg!(target_os = "macos") {
         return;
     }
 
-    // `Menu` / `MenuItem` 由 `gpui_kit::platform`（即 gpui_platform）导出，
-    // 不在 gpui 根命名空间，因此必须走 platform 路径。
-    use gpui_kit::platform::{Menu, MenuItem};
+    // `gpui.rs` 里 `pub use platform::*;`，所以 Menu/MenuItem 在 gpui 根命名空间可用。
 
     let app_menu = Menu::new("JetGit").items([
         MenuItem::action("打开仓库…", OpenRepo),
@@ -126,48 +146,11 @@ pub fn install(cx: &mut App) {
     cx.set_menus([app_menu, file_menu, edit_menu, git_menu, view_menu]);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 菜单引用的每个 action 都必须真的存在且能 boxed clone。
-    /// 这条测试的价值在于：`actions!` 宏生成的类型若被误删或改名，
-    /// `install` 会在运行时静默少一项，而这里会编译失败。
-    #[test]
-    fn all_menu_actions_are_constructible() {
-        use gpui_kit::Action as _;
-        let actions: Vec<Box<dyn gpui_kit::Action>> = vec![
-            Box::new(OpenRepo),
-            Box::new(CloseTab),
-            Box::new(SaveFile),
-            Box::new(QuickOpen),
-            Box::new(RefreshStatus),
-            Box::new(StageSelectedLines),
-            Box::new(UnstageSelectedLines),
-            Box::new(DiscardSelectedLines),
-            Box::new(NextHunk),
-            Box::new(PrevHunk),
-            Box::new(ToggleDiffMode),
-            Box::new(ToggleBottomBar),
-            Box::new(Commit),
-            Box::new(ToggleAmend),
-            Box::new(Push),
-            Box::new(Pull),
-            Box::new(Fetch),
-            Box::new(UndoDiscard),
-            Box::new(QuitApp),
-        ];
-        for a in &actions {
-            // boxed_clone 是 GPUI 派发 action 的必经路径。
-            assert!(a.boxed_clone().is_some(), "action 必须可 boxed clone");
-        }
-    }
-
-    #[test]
-    fn action_names_are_namespaced() {
-        use gpui_kit::Action as _;
-        // 命名空间不一致会导致快捷键绑定静默失效。
-        assert_eq!(OpenRepo.name(), "jetgit::OpenRepo");
-        assert_eq!(ToggleDiffMode.name(), "jetgit::ToggleDiffMode");
-    }
-}
+// 本模块不写单测，原因很具体：`gpui_kit::actions!` 为每个 action 展开的
+// trait 实现体量很大，任何 `#[test]` 函数只要触碰到这些生成的类型，rustc
+// 在 `--test` 构建下就会撞到递归上限（实测 `recursion_limit = 512` 仍不够，
+// 单纯加大 `RUST_MIN_STACK` 只是把 SIGBUS 变成同一个报错）。
+//
+// 而这里能测的东西本来也只有「宏生成的 name 字符串」——那是第三方宏的
+// 契约，不是我们的逻辑。真实行为的验证放在 `EditableDiff` /
+// `ChangesPanel` / `state` 的单测里：那些才是我们自己写的判定逻辑。

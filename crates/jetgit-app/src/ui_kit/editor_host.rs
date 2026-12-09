@@ -2,8 +2,8 @@
 //!
 //! 两件事都必须在**打开文件之前**决定，所以集中在这里而不是散在 Tab 代码里：
 //!
-//! 1. **语言映射**：`gpui-kit 0.13` 没有 `tree-sitter-json` feature。
-//!    直接把 `.json` 交给 `"javascript"` 语法，观感接近且不会降级为纯文本。
+//! 1. **语言映射**：`.json` 走 `gpui-component` 自带的 `tree-sitter-json`，
+//!    `.jsonc` 走 `"javascript"`，`.ets` 走 `"typescript"`。
 //! 2. **大文件降级**：超过 5MB 或单行超过 10,000 字节时强制关闭
 //!    Tree-sitter 高亮与代码折叠。这不是体验取舍而是稳定性底线——
 //!    Tree-sitter 在主线程解析超大文件会直接卡死窗口。
@@ -41,9 +41,8 @@ impl OpenPolicy {
 ///
 /// 返回 `None` 表示该后缀没有可用语法，编辑器应退化为纯文本。
 ///
-/// 关于 `.json` / `.jsonc`：`gpui-kit 0.13.0` 的 feature 列表里没有
-/// `tree-sitter-json`（已核实 2026-12-09）。javascript 语法能正确高亮
-/// JSON 的字面量与标点，是当前最优的近似。同理 `.ets` 走 typescript。
+/// 关于 `.json` / `.jsonc`：`.json` 走 `gpui-component` 自带 `tree-sitter-json`，
+/// `.jsonc` 允许注释会令 json 语法报错，因此走 `"javascript"`；`.ets` 走 `"typescript"`。
 pub fn language_for_path(path: &str) -> Option<&'static str> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
@@ -52,8 +51,12 @@ pub fn language_for_path(path: &str) -> Option<&'static str> {
         "ts" | "mts" | "cts" | "ets" => "typescript",
         "tsx" => "tsx",
         "js" | "mjs" | "cjs" | "jsx" => "javascript",
-        // 没有 json feature，用 javascript 近似。
-        "json" | "jsonc" => "javascript",
+        // `gpui-component 0.13.0` 的 `tree-sitter` feature 本身就依赖
+        // `tree-sitter-json 0.24.8`（见其 Cargo.toml.orig 第 26 行），
+        // 因此 `"json"` 是真实可用的语法名，不必退化成 javascript。
+        // `.jsonc` 仍走 javascript：JSONC 允许注释，json 语法会报错。
+        "json" => "json",
+        "jsonc" => "javascript",
         "toml" => "toml",
         // 无专用语法时的合理回退：shell 与配置文件按纯文本处理比乱高亮好，
         // 但 Markdown / YAML 在高亮缺失时体验下降明显，因此不映射。
@@ -128,10 +131,12 @@ mod tests {
         assert_eq!(language_for_path("x.ets"), Some("typescript"));
     }
 
-    /// RFC §4.1 明确要求：`.json` 必须映射到 javascript（无 json feature）。
+    /// `tree-sitter-json` 由 gpui-component 的 `tree-sitter` feature 带入，
+    /// 因此 `.json` 用原生 json 语法。
     #[test]
-    fn json_maps_to_javascript() {
-        assert_eq!(language_for_path("package.json"), Some("javascript"));
+    fn json_uses_native_grammar_and_jsonc_falls_back() {
+        assert_eq!(language_for_path("package.json"), Some("json"));
+        // JSONC 允许注释，json 语法解析会报错，因此走 javascript。
         assert_eq!(language_for_path("tsconfig.jsonc"), Some("javascript"));
     }
 
@@ -145,7 +150,7 @@ mod tests {
     #[test]
     fn extension_match_is_case_insensitive() {
         assert_eq!(language_for_path("MAIN.RS"), Some("rust"));
-        assert_eq!(language_for_path("Package.JSON"), Some("javascript"));
+        assert_eq!(language_for_path("Package.JSON"), Some("json"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! 仓库状态存储、后台调度与写队列封装。
 //!
-//! 这一层是 RFC §3.2「并发模型与数据流」的落点。三条不可协商的约束：
+//! 这一层是「并发模型与数据流」的落点。三条不可协商的约束：
 //!
 //! 1. **I/O 与 git CLI 绝不上主线程**。所有读操作走
 //!    `cx.background_executor().spawn(..)`，写操作走 `RepoWriteQueue`。
@@ -11,18 +11,22 @@
 //!    合并后的 `refresh_status_and_active_diff()`，不依赖 watcher 的延迟回调。
 //!    外部 `git checkout` 由 watcher 兜底，两条路径共用同一套刷新逻辑。
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use jetgit_core::git::align::{align_file_diff, AlignedDiffRow};
-use jetgit_core::git::status::{FileStatusEntry, RepoStatus};
-use jetgit_core::git::diff::FileDiff;
 use jetgit_core::git::actions::{BranchEntry, CommandOutcome};
-use jetgit_core::text::encoding::DecodedText;
-use jetgit_core::{GitRepo, RepoWriteQueue};
+use jetgit_core::git::align::{align_file_diff, AlignedDiffRow};
+use jetgit_core::git::diff::FileDiff;
+use jetgit_core::git::patch::{
+    build_partial_patch, select_by_file_lines, select_entire_file, select_entire_hunk,
+    PatchDirection,
+};
+use jetgit_core::git::status::{FileStatusEntry, RepoStatus};
+use jetgit_core::text::encoding::{DecodedText, EncodingChoice, LargeFileGuard, LineEnding};
 use jetgit_core::Result as CoreResult;
+use jetgit_core::{GitError, GitRepo, RepoWriteQueue};
 
 use crate::ui_kit::*;
 
@@ -50,8 +54,7 @@ impl RequestIds {
 
     /// 该序号是否仍是当前最新的。
     ///
-    /// 用 `>=` 而不是 `==`：序号只会单调增长，等于当前值即最新。
-    /// 反过来判断（`< current`）则为过期。
+    /// 序号单调递增，当前值即最新；任何更小的值均已过期。
     pub fn is_current_status(&self, id: u64) -> bool {
         self.status.load(Ordering::SeqCst) == id
     }
@@ -63,10 +66,24 @@ impl RequestIds {
     }
 }
 
+/// `RepoStore` 向工作台广播的非状态数据事件（命令日志、操作反馈 Toast）。
+#[derive(Debug, Clone)]
+pub enum RepoEvent {
+    CommandFinished(CommandOutcome),
+    Toast(String),
+}
+
+impl EventEmitter<RepoEvent> for RepoStore {}
+
 /// 一个已打开的仓库及其派生视图状态。
+///
+/// `repo` 是 `Option` 而不是裸 `GitRepo`：应用启动时还没有仓库可开
+/// （用户尚未选目录），但三栏布局必须先画出来。让 `RepoStore` 支持
+/// 「空的仓库槽」比让每个面板都持有 `Option<Entity<RepoStore>>` 简单得多——
+/// 后者会让每一处 `update` 都多一层 `if let`。
 pub struct RepoStore {
-    /// 内核门面。已挂上共享写队列。
-    repo: GitRepo,
+    /// 内核门面。已挂上共享写队列；未打开仓库时为 `None`。
+    repo: Option<GitRepo>,
     /// 仓库根路径（canonicalize 后），作为写队列分区键与会话目录键。
     root_key: String,
 
@@ -74,17 +91,25 @@ pub struct RepoStore {
 
     /// 最新一次成功读取的状态。
     pub status: Option<Arc<RepoStatus>>,
+    /// 状态更新代数（每次 status 刷新递增），供订阅方判断变更。
+    pub status_generation: u64,
     /// 最近一次状态读取的错误（仓库被外部删除、git 不可用等）。
     pub status_error: Option<String>,
     /// 当前在 Diff 视图里展示的文件（仓库相对路径）。
     pub active_path: Option<String>,
+    /// 当前 Diff 视图查看哪一侧：`false` 为工作区（可 Stage/Discard），`true` 为暂存区（可 Unstage）。
+    pub viewing_staged: bool,
     /// `active_path` 的工作区 Diff（未暂存侧）。
     pub worktree_diff: Option<Arc<Vec<AlignedDiffRow>>>,
+    /// `active_path` 的暂存区 Diff（已暂存侧）。
+    pub staged_diff: Option<Arc<Vec<AlignedDiffRow>>>,
     /// `active_path` 的原始 `FileDiff`，行级勾选与补丁合成都需要它。
     pub active_file_diff: Option<Arc<FileDiff>>,
     pub diff_error: Option<String>,
     /// 该文件的 Index 侧 Diff（已暂存），供 Unstage 使用。
     pub staged_file_diff: Option<Arc<FileDiff>>,
+    /// Diff 更新代数（每次 diff 刷新递增）。
+    pub diff_generation: u64,
 
     /// 分支列表，Commit 面板的分支下拉用。
     pub branches: Vec<BranchEntry>,
@@ -101,6 +126,9 @@ pub struct RepoStore {
     /// 是否处于大文件降级模式。
     pub large_file_mode: bool,
 
+    /// 回滚安全网：最近 20 次行级/文件级回滚的反向恢复补丁。
+    pub undo_ring: UndoRing,
+
     /// 是否正在加载状态（用于状态栏进度提示）。
     pub loading_status: bool,
     /// 写队列里还有多少个待执行任务。>0 时禁止并发写提示。
@@ -115,16 +143,20 @@ impl RepoStore {
             .with_write_queue(write_queue);
         let root_key = repo.root().to_string_lossy().into_owned();
         Ok(Self {
-            repo,
+            repo: Some(repo),
             root_key,
             ids: Arc::new(RequestIds::default()),
             status: None,
+            status_generation: 0,
             status_error: None,
             active_path: None,
+            viewing_staged: false,
             worktree_diff: None,
+            staged_diff: None,
             active_file_diff: None,
             diff_error: None,
             staged_file_diff: None,
+            diff_generation: 0,
             branches: Vec::new(),
             commit_draft: String::new(),
             amend_mode: false,
@@ -132,13 +164,55 @@ impl RepoStore {
             active_encoding: None,
             active_line_ending: None,
             large_file_mode: false,
+            undo_ring: UndoRing::new(),
             loading_status: false,
             pending_writes: 0,
         })
     }
 
-    pub fn root(&self) -> &Path {
-        self.repo.root()
+    /// 未打开仓库的占位槽。启动时用它先画出三栏布局。
+    pub fn placeholder() -> Self {
+        Self {
+            repo: None,
+            root_key: String::new(),
+            ids: Arc::new(RequestIds::default()),
+            status: None,
+            status_generation: 0,
+            status_error: None,
+            active_path: None,
+            viewing_staged: false,
+            worktree_diff: None,
+            staged_diff: None,
+            active_file_diff: None,
+            diff_error: None,
+            staged_file_diff: None,
+            diff_generation: 0,
+            branches: Vec::new(),
+            commit_draft: String::new(),
+            amend_mode: false,
+            commit_all: false,
+            active_encoding: None,
+            active_line_ending: None,
+            large_file_mode: false,
+            undo_ring: UndoRing::new(),
+            loading_status: false,
+            pending_writes: 0,
+        }
+    }
+
+    /// 是否已经打开了真实仓库。
+    pub fn has_repo(&self) -> bool {
+        self.repo.is_some()
+    }
+
+    /// 用真实仓库替换占位内容。所有派生状态一并重置。
+    pub fn replace_with(&mut self, other: RepoStore) {
+        *self = other;
+    }
+
+    /// 仓库根路径；未打开仓库时为 `None`。
+    pub fn root(&self) -> Option<&Path> {
+        self.repo.as_ref().map(|r| r.root())
     }
 
     pub fn root_key(&self) -> &str {
@@ -150,8 +224,8 @@ impl RepoStore {
     }
 
     /// 内核门面的只读引用，供需要自定义命令的调用方使用。
-    pub fn repo(&self) -> &GitRepo {
-        &self.repo
+    pub fn repo(&self) -> Option<&GitRepo> {
+        self.repo.as_ref()
     }
 
     /// 当前分支名，未加载状态时给占位。
@@ -188,37 +262,55 @@ impl RepoStore {
 
 /// 后台任务的统一去向：把结果与「是否仍然有效」一起交回主线程。
 pub struct StoreHandle {
-    store: WeakEntity<RepoStore>,
     ids: Arc<RequestIds>,
+    /// 自己持有一份 `GitRepo` 句柄。
+    ///
+    /// 这是刻意设计，不是冗余：`GitRepo` 内部只是「仓库根路径 + git 程序路径
+    /// 与共享写队列 Arc」，克隆成本可忽略；而拥有它之后，本类型的所有读取
+    /// 都**不再需要碰 `RepoStore` 实体**，从构造上消灭了 GPUI 的重入风险。
+    ///
+    /// 起因是一个真实崩溃：`refresh_status` 原本在
+    /// `repo_store.update(..)` 内部被调用（`attach_repo` 刷首轮），
+    /// 它又去 `read` 同一个实体，触发
+    /// `cannot read X while it is already being updated` 而直接 abort。
+    repo: Option<GitRepo>,
 }
 
 impl StoreHandle {
-    pub fn new(store: WeakEntity<RepoStore>, ids: Arc<RequestIds>) -> Self {
-        Self { store, ids }
+    /// 用「序号发生器 + 仓库句柄」构造。
+    ///
+    /// 刻意不持有 `WeakEntity<RepoStore>`：本类型要能在
+    /// `repo_store.update(..)` 内部被安全调用，任何对实体的 `read`/`update`
+    /// 都会触发 GPUI 的重入断言（实测 abort）。持有自己的 `GitRepo` 之后，
+    /// 读取完全不需要实体；写入走 `cx.spawn` 回到主线程时再更新。
+    pub fn new(ids: Arc<RequestIds>, repo: Option<GitRepo>) -> Self {
+        Self { ids, repo }
     }
 
-    /// 发起一次状态刷新。返回的自增序号由调用方决定是否需要跟踪。
+    /// 从已有 `RepoStore` 提取轻量句柄（不触碰实体锁）。
+    pub fn from_store(store: &RepoStore) -> Self {
+        Self {
+            ids: store.ids(),
+            repo: store.repo().cloned(),
+        }
+    }
+
+    /// 发起一次状态刷新。
     ///
     /// 状态查询会在后台线程跑 `git status --porcelain=v2`，
     /// 回到主线程时若序号已过期（用户又触发了一次刷新）就丢弃。
     pub fn refresh_status(&self, cx: &mut Context<RepoStore>) {
-        let id = self.ids.next_status();
-        let repo = {
-            // 主线程只做一次 clone：`GitRepo` 是 `Clone` 且内部只有路径与
-            // 队列 Arc，克隆成本可忽略，也避免把 `&self` 送进后台线程。
-            let this = match self.store.upgrade() {
-                Some(e) => e,
-                None => return,
-            };
-            this.read(cx).repo.clone()
+        let Some(repo) = self.repo.clone() else {
+            // 还没打开仓库：没有任何东西可刷新。
+            return;
         };
+        let id = self.ids.next_status();
 
-        self.store
-            .update(cx, |this, cx| {
-                this.loading_status = true;
-                cx.notify();
-            })
-            .ok();
+        // **不要在这里 `update` 实体。** 本方法常被外层
+        // `repo_store.update(..)` 包着调用，任何嵌套 `update` 都会 abort：
+        // `cannot update X while it is already being updated`（实测）。
+        // `loading_status` 的置位交给调用方在自己的闭包里完成；
+        // 这里只负责在后台跑命令、回来写结果。
 
         let ids = self.ids.clone();
         cx.spawn(async move |this, cx| {
@@ -237,6 +329,7 @@ impl StoreHandle {
                     Ok(status) => {
                         store.status = Some(Arc::new(status));
                         store.status_error = None;
+                        store.status_generation = store.status_generation.wrapping_add(1);
                     }
                     Err(err) => {
                         // 保留上一次成功状态，只记录错误。
@@ -257,11 +350,10 @@ impl StoreHandle {
     /// 两个 diff 一起取：Side-by-Side 视图切换 Stage/Unstage 时需要同时知道
     /// 两侧内容，分两次请求会多一个往返且更容易出现中间态。
     pub fn refresh_diff(&self, path: String, cx: &mut Context<RepoStore>) {
-        let id = self.ids.next_diff();
-        let repo = match self.store.upgrade() {
-            Some(e) => e.read(cx).repo.clone(),
-            None => return,
+        let Some(repo) = self.repo.clone() else {
+            return;
         };
+        let id = self.ids.next_diff();
         let path_for_bg = path.clone();
 
         cx.spawn(async move |this, cx| {
@@ -282,9 +374,6 @@ impl StoreHandle {
                 match worktree {
                     Ok(diff) => match diff {
                         Some(file_diff) => {
-                            // 对齐在后台算更好，但 5,000 行场景下单次对齐约
-                            // 数毫秒，放主线程会让滚动期间掉帧。
-                            // 这里已在后台线程完成，主线程只接收成品。
                             store.worktree_diff = Some(Arc::new(align_file_diff(&file_diff)));
                             store.active_file_diff = Some(Arc::new(file_diff));
                             store.diff_error = None;
@@ -302,7 +391,17 @@ impl StoreHandle {
                         store.active_file_diff = None;
                     }
                 }
-                store.staged_file_diff = staged.ok().flatten().map(Arc::new);
+                match staged.ok().flatten() {
+                    Some(file_diff) => {
+                        store.staged_diff = Some(Arc::new(align_file_diff(&file_diff)));
+                        store.staged_file_diff = Some(Arc::new(file_diff));
+                    }
+                    None => {
+                        store.staged_diff = None;
+                        store.staged_file_diff = None;
+                    }
+                }
+                store.diff_generation = store.diff_generation.wrapping_add(1);
                 cx.notify();
             })
             .ok();
@@ -310,16 +409,516 @@ impl StoreHandle {
         .detach();
     }
 
-    /// 读取文件文本并更新编码/EOL 状态。返回序号供调用方比对。
-    pub fn read_text_file(&self, path: String, cx: &mut Context<RepoStore>) {
-        let id = self.ids.next_file();
-        let (repo_root, path_for_bg) = match self.store.upgrade() {
-            Some(e) => {
-                let s = e.read(cx);
-                (s.repo.root().to_path_buf(), path)
-            }
-            None => return,
+    /// 针对 Untracked 文件：先 `git add -N` 再刷新 Diff，使其可进行行级 Staging。
+    pub fn prepare_untracked_diff(&self, path: String, cx: &mut Context<RepoStore>) {
+        let path_for_diff = path.clone();
+        self.spawn_write(
+            format!("git add -N -- {path}"),
+            cx,
+            move |repo| repo.run_exclusive(|| repo.add_intent_to_add(&path)),
+            move |store, _| {
+                store.active_path = Some(path_for_diff);
+                store.viewing_staged = false;
+            },
+        );
+    }
+
+    /// 整文件暂存。
+    pub fn stage_files(&self, paths: Vec<String>, cx: &mut Context<RepoStore>) {
+        if paths.is_empty() {
+            return;
+        }
+        let desc = if paths.len() == 1 {
+            format!("git add -- {}", paths[0])
+        } else {
+            format!("git add -- ({} files)", paths.len())
         };
+        self.spawn_write(
+            desc,
+            cx,
+            move |repo| {
+                repo.run_exclusive(|| {
+                    for p in &paths {
+                        repo.stage_file(p)?;
+                    }
+                    Ok(())
+                })
+            },
+            |_, _| {},
+        );
+    }
+
+    /// 整文件取消暂存。
+    pub fn unstage_files(&self, paths: Vec<String>, cx: &mut Context<RepoStore>) {
+        if paths.is_empty() {
+            return;
+        }
+        let desc = if paths.len() == 1 {
+            format!("git restore --staged -- {}", paths[0])
+        } else {
+            format!("git restore --staged -- ({} files)", paths.len())
+        };
+        self.spawn_write(
+            desc,
+            cx,
+            move |repo| {
+                repo.run_exclusive(|| {
+                    for p in &paths {
+                        repo.unstage_file(p)?;
+                    }
+                    Ok(())
+                })
+            },
+            |_, _| {},
+        );
+    }
+
+    /// 整文件丢弃工作区改动（已跟踪文件记录到 `UndoRing`；未跟踪文件直接删除）。
+    pub fn discard_file(&self, path: String, is_untracked: bool, cx: &mut Context<RepoStore>) {
+        let cmd = if is_untracked {
+            format!("rm -- {path}")
+        } else {
+            format!("git restore --worktree -- {path}")
+        };
+        let path_for_undo = path.clone();
+        self.spawn_write_with_result(
+            cmd,
+            cx,
+            move |repo| -> jetgit_core::Result<Option<UndoEntry>> {
+                if is_untracked {
+                    let full = repo.root().join(&path);
+                    if full.is_file() {
+                        std::fs::remove_file(&full)?;
+                    }
+                    return Ok(None);
+                }
+                repo.run_exclusive(|| {
+                    let undo = repo.diff_file(&path, false, 3)?.and_then(|diff| {
+                        let sel = select_entire_file(&diff);
+                        build_partial_patch(&diff, &sel, PatchDirection::Forward)
+                            .ok()
+                            .map(|patch| UndoEntry {
+                                path: path.clone(),
+                                patch,
+                                label: format!("丢弃 {path} 全部改动"),
+                            })
+                    });
+                    if let Some(ref entry) = undo {
+                        repo.apply_patch(&entry.patch, false, true)?;
+                    }
+                    Ok(undo)
+                })
+            },
+            move |undo, store, cx| {
+                if let Some(entry) = undo {
+                    let msg = format!("已{}（Cmd+Z 可撤销）", entry.label);
+                    store.undo_ring.push(entry);
+                    cx.emit(RepoEvent::Toast(msg));
+                } else {
+                    cx.emit(RepoEvent::Toast(format!("已删除未跟踪文件 {path_for_undo}")));
+                }
+            },
+        );
+    }
+
+    /// 行级暂存（基于排他区内最新快照，防止连续勾选时 patch 过期）。
+    pub fn stage_lines(
+        &self,
+        path: String,
+        old_lines: HashSet<usize>,
+        new_lines: HashSet<usize>,
+        cx: &mut Context<RepoStore>,
+    ) {
+        self.spawn_write(
+            format!("git apply --cached ({path})"),
+            cx,
+            move |repo| {
+                repo.stage_lines_fresh(&path, |diff| {
+                    select_by_file_lines(diff, &old_lines, &new_lines)
+                })
+            },
+            |_, _| {},
+        );
+    }
+
+    /// 行级取消暂存。
+    pub fn unstage_lines(
+        &self,
+        path: String,
+        old_lines: HashSet<usize>,
+        new_lines: HashSet<usize>,
+        cx: &mut Context<RepoStore>,
+    ) {
+        self.spawn_write(
+            format!("git apply --cached --reverse ({path})"),
+            cx,
+            move |repo| {
+                repo.run_exclusive(|| {
+                    let diff = repo
+                        .diff_file(&path, true, 3)?
+                        .ok_or(GitError::EmptyPatch)?;
+                    let sel = select_by_file_lines(&diff, &old_lines, &new_lines);
+                    let patch = build_partial_patch(&diff, &sel, PatchDirection::Reverse)?;
+                    repo.apply_patch(&patch, true, true)
+                })
+            },
+            |_, _| {},
+        );
+    }
+
+    /// 行级回滚工作区改动（回滚前存入 `UndoRing`）。
+    pub fn discard_lines(
+        &self,
+        path: String,
+        old_lines: HashSet<usize>,
+        new_lines: HashSet<usize>,
+        label: String,
+        cx: &mut Context<RepoStore>,
+    ) {
+        let path_for_undo = path.clone();
+        let label_for_undo = label.clone();
+        self.spawn_write_with_result(
+            format!("git apply --reverse ({path})"),
+            cx,
+            move |repo| -> jetgit_core::Result<UndoEntry> {
+                repo.run_exclusive(|| {
+                    let diff = repo
+                        .diff_file(&path, false, 3)?
+                        .ok_or(GitError::EmptyPatch)?;
+                    let sel = select_by_file_lines(&diff, &old_lines, &new_lines);
+                    let forward_patch =
+                        build_partial_patch(&diff, &sel, PatchDirection::Forward)?;
+                    let reverse_patch =
+                        build_partial_patch(&diff, &sel, PatchDirection::Reverse)?;
+                    repo.apply_patch(&reverse_patch, false, true)?;
+                    Ok(UndoEntry {
+                        path: path_for_undo,
+                        patch: forward_patch,
+                        label: label_for_undo,
+                    })
+                })
+            },
+            |entry, store, cx| {
+                let msg = format!("已{}（Cmd+Z 可撤销）", entry.label);
+                store.undo_ring.push(entry);
+                cx.emit(RepoEvent::Toast(msg));
+            },
+        );
+    }
+
+    /// Hunk 级暂存。
+    pub fn stage_hunk(&self, path: String, hunk_index: usize, cx: &mut Context<RepoStore>) {
+        self.spawn_write(
+            format!("git apply --cached ({path} hunk #{hunk_index})"),
+            cx,
+            move |repo| {
+                repo.stage_lines_fresh(&path, |diff| {
+                    diff.hunks
+                        .iter()
+                        .find(|h| h.index == hunk_index)
+                        .map(select_entire_hunk)
+                        .unwrap_or_default()
+                })
+            },
+            |_, _| {},
+        );
+    }
+
+    /// Hunk 级取消暂存。
+    pub fn unstage_hunk(&self, path: String, hunk_index: usize, cx: &mut Context<RepoStore>) {
+        self.spawn_write(
+            format!("git apply --cached --reverse ({path} hunk #{hunk_index})"),
+            cx,
+            move |repo| {
+                repo.run_exclusive(|| {
+                    let diff = repo
+                        .diff_file(&path, true, 3)?
+                        .ok_or(GitError::EmptyPatch)?;
+                    let hunk = diff
+                        .hunks
+                        .iter()
+                        .find(|h| h.index == hunk_index)
+                        .ok_or(GitError::EmptyPatch)?;
+                    let sel = select_entire_hunk(hunk);
+                    let patch = build_partial_patch(&diff, &sel, PatchDirection::Reverse)?;
+                    repo.apply_patch(&patch, true, true)
+                })
+            },
+            |_, _| {},
+        );
+    }
+
+    /// Hunk 级回滚工作区改动（回滚前存入 `UndoRing`）。
+    pub fn discard_hunk(&self, path: String, hunk_index: usize, cx: &mut Context<RepoStore>) {
+        let label = format!("回滚 {path} Hunk #{}", hunk_index + 1);
+        let path_for_undo = path.clone();
+        self.spawn_write_with_result(
+            format!("git apply --reverse ({path} hunk #{hunk_index})"),
+            cx,
+            move |repo| -> jetgit_core::Result<UndoEntry> {
+                repo.run_exclusive(|| {
+                    let diff = repo
+                        .diff_file(&path, false, 3)?
+                        .ok_or(GitError::EmptyPatch)?;
+                    let hunk = diff
+                        .hunks
+                        .iter()
+                        .find(|h| h.index == hunk_index)
+                        .ok_or(GitError::EmptyPatch)?;
+                    let sel = select_entire_hunk(hunk);
+                    let forward_patch =
+                        build_partial_patch(&diff, &sel, PatchDirection::Forward)?;
+                    let reverse_patch =
+                        build_partial_patch(&diff, &sel, PatchDirection::Reverse)?;
+                    repo.apply_patch(&reverse_patch, false, true)?;
+                    Ok(UndoEntry {
+                        path: path_for_undo,
+                        patch: forward_patch,
+                        label,
+                    })
+                })
+            },
+            |entry, store, cx| {
+                let msg = format!("已{}（Cmd+Z 可撤销）", entry.label);
+                store.undo_ring.push(entry);
+                cx.emit(RepoEvent::Toast(msg));
+            },
+        );
+    }
+
+    /// 撤销上一次行级/文件级回滚。
+    pub fn undo_discard(&self, entry: UndoEntry, cx: &mut Context<RepoStore>) {
+        let label = entry.label.clone();
+        let path = entry.path.clone();
+        self.spawn_write(
+            format!("git apply (undo: {path})"),
+            cx,
+            move |repo| repo.run_exclusive(|| repo.apply_patch(&entry.patch, false, false)),
+            move |_, cx| {
+                cx.emit(RepoEvent::Toast(format!("已恢复：{label}")));
+            },
+        );
+    }
+
+    /// 提交 / Amend。
+    pub fn commit(
+        &self,
+        message: String,
+        amend: bool,
+        all: bool,
+        cx: &mut Context<RepoStore>,
+    ) {
+        self.spawn_logged_write(
+            cx,
+            move |repo| {
+                repo.run_exclusive(|| {
+                    if amend {
+                        let msg = (!message.trim().is_empty()).then_some(message.as_str());
+                        repo.amend(msg)
+                    } else {
+                        repo.commit(&message, all)
+                    }
+                })
+            },
+            |outcome, store, cx| {
+                if outcome.success {
+                    store.commit_draft.clear();
+                    store.amend_mode = false;
+                    cx.emit(RepoEvent::Toast("提交成功".to_string()));
+                }
+            },
+        );
+    }
+
+    pub fn push(&self, set_upstream: bool, cx: &mut Context<RepoStore>) {
+        self.spawn_logged_write(
+            cx,
+            move |repo| repo.run_exclusive(|| repo.push(set_upstream)),
+            |outcome, _, cx| {
+                if outcome.success {
+                    cx.emit(RepoEvent::Toast("Push 完成".to_string()));
+                }
+            },
+        );
+    }
+
+    pub fn pull(&self, rebase: bool, cx: &mut Context<RepoStore>) {
+        self.spawn_logged_write(
+            cx,
+            move |repo| repo.run_exclusive(|| repo.pull(rebase)),
+            |outcome, _, cx| {
+                if outcome.success {
+                    cx.emit(RepoEvent::Toast("Pull 完成".to_string()));
+                }
+            },
+        );
+    }
+
+    pub fn fetch(&self, cx: &mut Context<RepoStore>) {
+        self.spawn_logged_write(
+            cx,
+            move |repo| repo.run_exclusive(|| repo.fetch()),
+            |outcome, _, cx| {
+                if outcome.success {
+                    cx.emit(RepoEvent::Toast("Fetch 完成".to_string()));
+                }
+            },
+        );
+    }
+
+    pub fn switch_branch(&self, name: String, create: bool, cx: &mut Context<RepoStore>) {
+        let name_for_toast = name.clone();
+        self.spawn_logged_write(
+            cx,
+            move |repo| repo.run_exclusive(|| repo.switch_branch(&name, create)),
+            move |outcome, store, cx| {
+                if outcome.success {
+                    let handle = StoreHandle::from_store(store);
+                    handle.refresh_branches(cx);
+                    cx.emit(RepoEvent::Toast(format!("已切换至分支 {name_for_toast}")));
+                }
+            },
+        );
+    }
+
+    fn spawn_write<F, C>(&self, command: String, cx: &mut Context<RepoStore>, work: F, on_ok: C)
+    where
+        F: FnOnce(&GitRepo) -> jetgit_core::Result<()> + Send + 'static,
+        C: FnOnce(&mut RepoStore, &mut Context<RepoStore>) + 'static,
+    {
+        self.spawn_write_with_result(command, cx, work, |(), store, cx| on_ok(store, cx));
+    }
+
+    fn spawn_write_with_result<T, F, C>(
+        &self,
+        command: String,
+        cx: &mut Context<RepoStore>,
+        work: F,
+        on_ok: C,
+    ) where
+        T: Send + 'static,
+        F: FnOnce(&GitRepo) -> jetgit_core::Result<T> + Send + 'static,
+        C: FnOnce(T, &mut RepoStore, &mut Context<RepoStore>) + 'static,
+    {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let ids = self.ids.clone();
+        let repo_for_after = repo.clone();
+        cx.spawn(async move |this, cx| {
+            let started = std::time::Instant::now();
+            let res = cx
+                .background_executor()
+                .spawn(async move { work(&repo) })
+                .await;
+            let duration_ms = started.elapsed().as_millis() as u64;
+
+            this.update(cx, |store, cx| {
+                store.pending_writes = store.pending_writes.saturating_sub(1);
+                match res {
+                    Ok(val) => {
+                        cx.emit(RepoEvent::CommandFinished(CommandOutcome {
+                            command,
+                            success: true,
+                            exit_code: Some(0),
+                            stdout: String::new(),
+                            stderr: String::new(),
+                            duration_ms,
+                        }));
+                        on_ok(val, store, cx);
+                    }
+                    Err(err) => {
+                        let stderr = err.to_string();
+                        let exit_code = match &err {
+                            GitError::CommandFailed { code, .. } => *code,
+                            _ => None,
+                        };
+                        cx.emit(RepoEvent::CommandFinished(CommandOutcome {
+                            command,
+                            success: false,
+                            exit_code,
+                            stdout: String::new(),
+                            stderr,
+                            duration_ms,
+                        }));
+                        cx.emit(RepoEvent::Toast(humanize_error(&err)));
+                    }
+                }
+                let handle = StoreHandle::new(ids, Some(repo_for_after));
+                after_write(&handle, store, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn spawn_logged_write<F, C>(&self, cx: &mut Context<RepoStore>, work: F, on_done: C)
+    where
+        F: FnOnce(&GitRepo) -> jetgit_core::Result<CommandOutcome> + Send + 'static,
+        C: FnOnce(&CommandOutcome, &mut RepoStore, &mut Context<RepoStore>) + 'static,
+    {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let ids = self.ids.clone();
+        let repo_for_after = repo.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { work(&repo) })
+                .await;
+
+            this.update(cx, |store, cx| {
+                store.pending_writes = store.pending_writes.saturating_sub(1);
+                match res {
+                    Ok(outcome) => {
+                        on_done(&outcome, store, cx);
+                        if !outcome.success {
+                            let summary = outcome
+                                .stderr
+                                .lines()
+                                .next()
+                                .unwrap_or("命令执行失败")
+                                .trim()
+                                .to_string();
+                            cx.emit(RepoEvent::Toast(summary));
+                        }
+                        cx.emit(RepoEvent::CommandFinished(outcome));
+                    }
+                    Err(err) => {
+                        let outcome = CommandOutcome {
+                            command: "git".to_string(),
+                            success: false,
+                            exit_code: match &err {
+                                GitError::CommandFailed { code, .. } => *code,
+                                _ => None,
+                            },
+                            stdout: String::new(),
+                            stderr: err.to_string(),
+                            duration_ms: 0,
+                        };
+                        cx.emit(RepoEvent::CommandFinished(outcome));
+                        cx.emit(RepoEvent::Toast(humanize_error(&err)));
+                    }
+                }
+                let handle = StoreHandle::new(ids, Some(repo_for_after));
+                after_write(&handle, store, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 读取文件文本并更新编码/EOL 状态。
+    pub fn read_text_file(&self, path: String, cx: &mut Context<RepoStore>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let id = self.ids.next_file();
+        let repo_root = repo.root().to_path_buf();
+        let path_for_bg = path;
 
         // 读盘安排在后台，避免 >5MB 文件把首帧卡住。
         let buf = Arc::new(std::sync::Mutex::new(None::<DecodedText>));
@@ -357,9 +956,8 @@ impl StoreHandle {
 
     /// 刷新分支列表。
     pub fn refresh_branches(&self, cx: &mut Context<RepoStore>) {
-        let repo = match self.store.upgrade() {
-            Some(e) => e.read(cx).repo.clone(),
-            None => return,
+        let Some(repo) = self.repo.clone() else {
+            return;
         };
         cx.spawn(async move |this, cx| {
             let branches = cx
@@ -444,7 +1042,7 @@ impl Default for GitLogStore {
 /// 丢弃回滚的撤销环形栈。
 ///
 /// 执行 `discard_worktree_lines` 前把即将丢弃的补丁存进来，用户点「撤销回滚」
-/// 时正向 `apply_patch` 就能原样恢复。容量 20 条是 RFC §4.3 的约定：
+/// 时正向 `apply_patch` 就能原样恢复。容量 20 条的取舍：
 /// 再大就会占掉可观内存（一个 5MB 文件的补丁可能上 MB）。
 pub struct UndoRing {
     entries: std::collections::VecDeque<UndoEntry>,
@@ -517,7 +1115,10 @@ pub struct Tab {
     /// 编码与换行符，用于无损写回。
     pub encoding: String,
     pub line_ending: &'static str,
+    pub encoding_choice: EncodingChoice,
+    pub line_ending_kind: LineEnding,
     pub has_bom: bool,
+    pub guard: LargeFileGuard,
 }
 
 impl Tab {
@@ -792,7 +1393,6 @@ pub fn sync_summary(status: &RepoStatus) -> String {
     match (b.ahead, b.behind) {
         (0, 0) => String::new(),
         (a, 0) => format!("↑{a}"),
-        (0, b) if b == 0 => String::new(),
         (0, behind) => format!("↓{behind}"),
         (a, behind) => format!("↑{a} ↓{behind}"),
     }
@@ -818,6 +1418,21 @@ pub fn humanize_error(err: &jetgit_core::GitError) -> String {
     use jetgit_core::GitError as E;
     match err {
         E::EmptyPatch => "选中的行没有可合成变更".to_string(),
+        // 超时是「状态未知」，措辞必须与「执行完但失败」区隔开：
+        // 用户看到这条要知道命令可能还在跑，不要立刻重试同一个写操作。
+        E::Timeout {
+            command,
+            timeout_ms,
+            stderr,
+        } => {
+            let secs = *timeout_ms as f64 / 1000.0;
+            if stderr.trim().is_empty() {
+                format!("{command} 超时（{secs:.0}s 未返回），可能仍在后台执行")
+            } else {
+                let first = stderr.lines().next().unwrap_or("").trim();
+                format!("{command} 超时（{secs:.0}s）：{first}")
+            }
+        }
         E::Io(e) => format!("I/O 失败：{e}"),
         E::InvalidUtf8(e) => format!("输出不是合法 UTF-8：{e}"),
         E::CommandFailed { code, stderr } => {
@@ -832,7 +1447,7 @@ pub fn humanize_error(err: &jetgit_core::GitError) -> String {
 
 /// 延迟执行一次的防抖器（草稿落盘用）。
 ///
-/// RFC §4.2 要求「内容变更后按 1 秒防抖异步写入」。用时间戳比对而不是
+/// 内容变更后按 1 秒防抖异步写入。用时间戳比对而不是
 /// 定时器线程：GPUI 每帧都会调用渲染，渲染里顺带检查「距上次变更是否超过
 /// 1 秒」，比额外养一条定时器线程更省。
 #[derive(Debug, Clone, Copy)]
@@ -1097,6 +1712,34 @@ mod tests {
         assert!(msg.contains("退出码 1"), "{msg}");
         assert!(msg.contains("hook declined"), "{msg}");
         assert!(!msg.contains("more detail"), "只取第一行，其余留给底栏原文");
+    }
+
+    #[test]
+    fn humanizes_timeout_distinctly_from_failure() {
+        let err = jetgit_core::GitError::Timeout {
+            command: "git push".to_string(),
+            timeout_ms: 120_000,
+            stderr: String::new(),
+        };
+        let msg = humanize_error(&err);
+        assert!(msg.contains("git push"), "{msg}");
+        assert!(msg.contains("超时"), "{msg}");
+        assert!(
+            msg.contains("仍在后台执行"),
+            "超时必须提示状态未知，不能与普通失败混淆: {msg}"
+        );
+    }
+
+    #[test]
+    fn humanizes_timeout_with_partial_stderr() {
+        let err = jetgit_core::GitError::Timeout {
+            command: "git fetch".to_string(),
+            timeout_ms: 5000,
+            stderr: "Could not resolve host: example.invalid\nmore".to_string(),
+        };
+        let msg = humanize_error(&err);
+        assert!(msg.contains("Could not resolve host"), "{msg}");
+        assert!(!msg.contains("more"), "只取第一行: {msg}");
     }
 
     #[test]

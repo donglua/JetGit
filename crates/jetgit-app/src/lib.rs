@@ -1,4 +1,10 @@
-//! JetGit GPUI 桌面壳（RFC-002）。
+//! JetGit GPUI 桌面壳。
+//!
+//! `recursion_limit` 提到 512 的原因：`gpui_kit::actions!` 宏为每个 action
+//! 展开一整套 `Action`/`boxed_clone`/`PartialEq`/`Debug` 实现，19 个 action
+//! 在测试构建下会超过默认的 128 递归上限（只在 `cfg(test)` 里爆，
+//! release 构建正常）。这不是代码质量问题，而是宏展开的固有深度。
+#![recursion_limit = "512"]
 //!
 //! 模块依赖方向是单向的，从上到下逐层依赖，禁止反向引用：
 //!
@@ -29,5 +35,6 @@ pub mod views;
 pub mod window_manager;
 pub mod ui_kit;
 
+pub use platform::menus::app_actions;
 pub use state::{GitLogStore, RepoStore, TabStore, UndoRing};
 pub use window_manager::WindowManager;

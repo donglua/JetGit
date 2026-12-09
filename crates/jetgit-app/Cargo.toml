@@ -9,17 +9,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # GPUI 门禁已实测通过（2026-12-09，rustc 1.100.1）：gpui-kit 0.13.0 在本机
-# 完整编译成功（dev profile 约 2m34s），因此 RFC-002 Stage A 的三条前置疑虑
-# 结论如下：
+# 完整编译成功（dev profile 约 2m34s），三条前置疑虑的结论如下：
 #
-# 1. **没有 `tree-sitter-json` feature**（0.13.0 的 51 个 feature 里确实不存在）。
-#    因此 `ui_kit/editor_host.rs::language_for_path` 显式把 `.json` / `.jsonc`
-#    映射到 `"javascript"`，`.ets` 映射到 `"typescript"` —— 见该文件注释。
 # 2. edition 为 2024，但本机 stable 1.100.1 可正常编译，无需固定更老工具链。
 # 3. 默认 backend 是 `gpui-pre`（upstream GPUI）；`gpui-fast` 作为 Stage C 的
 #    A/B 压测选项保留，通过 `--features gpui-fast` 切换。
 #
-# 只启用实际用到的树语法。json/yaml 走 javascript 映射，不额外拉 crate。
+# 只启用实际用到的树语法：`.json` 走 `tree-sitter` 自带的 `tree-sitter-json`，
+# `.jsonc` / `.ets` 在 `ui_kit/editor_host.rs` 显式映射至 js/ts。
 [dependencies.gpui-kit]
 version = "0.13"
 features = [

@@ -10,27 +10,49 @@
 pub mod editor_host;
 pub mod theme;
 
-// ---- 基础 UI 类型 ----
-pub use gpui_kit::{
-    div, entity, img, px, rgb, rgba, relative, size, transparent_black, white, App, AnyElement,
-    AnyView, AppContext as _, Bounds, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement as _, Pixels,
-    Render, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    WindowOptions,
-};
+/// 业务代码统一从这里拿 GPUI 类型。
+///
+/// **为什么不直接 `use gpui_kit::*`：** `gpui.rs` 第 94 行是
+/// `pub use test::*;`，其中包含一个也叫 `test` 的 proc-macro（GPUI 的 UI
+/// 测试框架入口）。glob 导入后它会**遮蔽 Rust 内置的 `#[test]` 属性**，
+/// 导致每个测试模块在 `--test` 构建下都走 proc-macro 展开路径，
+/// 最终撞到 rustc 递归上限（实测表现为 SIGBUS 或
+/// `recursion limit reached while expanding #[test]`）。
+///
+/// 显式列举同时把「业务代码可以用哪些 GPUI 类型」变成可审计的清单——
+/// 这正是防腐层该有的样子：上游新增类型不会自动流进来。
+pub mod prelude {
+    pub use gpui_kit::{
+        div, img, px, rgb, rgba, relative, size, transparent_black, white, AnyElement, AnyView,
+        App, AppContext as _, Bounds, ClickEvent, Context, Div, ElementId, Entity, EntityId,
+        EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyBinding,
+        KeyDownEvent, Menu, MenuItem, MouseButton, ParentElement as _, PathPromptOptions, Pixels, Point, Render,
+        RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity,
+        Window, WindowOptions,
+    };
 
-// ---- 组件库（gpui-component） ----
-pub use gpui_kit::component::button::{Button, ButtonVariants as _};
-pub use gpui_kit::component::checkbox::Checkbox;
-pub use gpui_kit::component::dock::{
-    register_panel, DockArea, DockAreaState, DockEvent, DockLayout, DockPlacement, Panel,
-};
-pub use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-pub use gpui_kit::component::label::Label;
-pub use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListItem};
-pub use gpui_kit::component::theme::Theme;
+    // 窗口句柄与标题栏选项在 `window.rs` / `platform.rs`，经 app::* 与
+    // platform::* 导出到 gpui 根命名空间。
+    pub use gpui_kit::{point, uniform_list, AnyWindowHandle, TaskExt as _, TitlebarOptions, WindowBounds};
 
-pub use crate::ui_kit::theme::JetGitColors;
+    // 组件库。只放业务代码实际用到的。
+    pub use gpui_kit::component::button::{Button, ButtonVariants as _};
+    pub use gpui_kit::component::dock::{
+        BasePanel, DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, Panel, PanelEvent,
+        PanelId, PanelStyle,
+    };
+    pub use gpui_kit::component::input::{
+        Editor, EditorState, Input, InputEvent, InputState, Textarea, TextareaState,
+    };
+    pub use gpui_kit::component::label::Label;
+    pub use gpui_kit::component::theme::Theme;
+    pub use gpui_kit::{ScrollStrategy, UniformListScrollHandle};
+
+    pub use crate::ui_kit::theme::JetGitColors;
+}
+
+/// 单个模块内的便捷别名，省掉每个文件重复写 `use crate::ui_kit::prelude::*`。
+pub(crate) use prelude::*;
 
 /// 一次性的 UI 图层初始化。
 ///
@@ -45,7 +67,7 @@ pub fn init(cx: &mut App) {
 ///
 /// macOS 上是 `~/Library/Application Support/JetGit`。
 /// 之所以自己拼而不引 `directories` crate：只需要拼装，不需要跨平台路径推导表，
-/// 多一个依赖会直接进包体（RFC §2.3 红线 `.dmg <= 15MB`）。
+/// 多一个依赖会直接进包体，而这里只需要拼路径。
 pub fn app_data_dir() -> std::path::PathBuf {
     #[cfg(target_os = "macos")]
     {

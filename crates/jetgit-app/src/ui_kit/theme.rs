@@ -9,7 +9,7 @@
 //! 把所有映射收敛到一处后，上游改动只需要修这个文件。
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::*;
+use crate::ui_kit::prelude::*;
 
 /// JetGit 的语义色板。
 ///
@@ -75,40 +75,70 @@ pub struct JetGitColors {
     pub log_error: Hsla,
 }
 
+/// `rgb()` 返回 `Rgba`，而 GPUI 的样式 API 消耗 `Hsla`。
+///
+/// 十六进制字面量写起来最接近设计稿（`#2b2d30`），因此保留 `rgb()` 写法，
+/// 在构造时统一转一次。转换是廉价的纯算术，启动时做一次，不进热路径。
+const fn c(hex: u32) -> Hsla {
+    let r = ((hex >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((hex >> 8) & 0xFF) as f32 / 255.0;
+    let b = (hex & 0xFF) as f32 / 255.0;
+
+    let max = if r > g { if r > b { r } else { b } } else if g > b { g } else { b };
+    let min = if r < g { if r < b { r } else { b } } else if g < b { g } else { b };
+    let l = (max + min) / 2.0;
+    let d = max - min;
+
+    if d == 0.0 {
+        return Hsla { h: 0.0, s: 0.0, l, a: 1.0 };
+    }
+
+    let s_ = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let h = if max == r {
+        ((g - b) / d + if g < b { 6.0 } else { 0.0 }) / 6.0
+    } else if max == g {
+        ((b - r) / d + 2.0) / 6.0
+    } else {
+        ((r - g) / d + 4.0) / 6.0
+    };
+
+    Hsla { h, s: s_, l, a: 1.0 }
+}
+
 impl JetGitColors {
     /// Darcula 深色版。当前只做深色，浅色留待 Post-MVP。
     pub const fn darcula() -> Self {
         Self {
-            editor_bg: rgb(0x2b2d30),
-            sidebar_bg: rgb(0x26282e),
-            chrome_bg: rgb(0x1e1f22),
-            border: rgb(0x393b40),
-            text: rgb(0xdfe1e5),
-            text_muted: rgb(0x8a8f98),
-            selection_bg: rgb(0x2e436e),
+            editor_bg: c(0x2b2d30),
+            sidebar_bg: c(0x26282e),
+            chrome_bg: c(0x1e1f22),
+            border: c(0x393b40),
+            text: c(0xdfe1e5),
+            text_muted: c(0x8a8f98),
+            selection_bg: c(0x2e436e),
 
-            diff_add_bg: rgb(0x2b3a2f),
-            diff_del_bg: rgb(0x3a2b2b),
-            diff_add_inline_bg: rgb(0x3f5c43),
-            diff_del_inline_bg: rgb(0x5c3f3f),
-            diff_filler_bg: rgb(0x232528),
-            diff_hunk_bg: rgb(0x33363c),
-            gutter_bg: rgb(0x26282e),
-            gutter_text: rgb(0x6b6f78),
+            diff_add_bg: c(0x2b3a2f),
+            diff_del_bg: c(0x3a2b2b),
+            diff_add_inline_bg: c(0x3f5c43),
+            diff_del_inline_bg: c(0x5c3f3f),
+            diff_filler_bg: c(0x232528),
+            diff_hunk_bg: c(0x33363c),
+            gutter_bg: c(0x26282e),
+            gutter_text: c(0x6b6f78),
 
-            status_modified: rgb(0xd5a44a),
-            status_added: rgb(0x6fb37a),
-            status_deleted: rgb(0xd1685f),
-            status_conflicted: rgb(0xc77dd6),
-            status_renamed: rgb(0x6aa9de),
+            status_modified: c(0xd5a44a),
+            status_added: c(0x6fb37a),
+            status_deleted: c(0xd1685f),
+            status_conflicted: c(0xc77dd6),
+            status_renamed: c(0x6aa9de),
 
-            accent: rgb(0x3574f0),
-            accent_fg: rgb(0xffffff),
-            danger: rgb(0xd1685f),
-            success: rgb(0x6fb37a),
-            warning: rgb(0xd5a44a),
+            accent: c(0x3574f0),
+            accent_fg: c(0xffffff),
+            danger: c(0xd1685f),
+            success: c(0x6fb37a),
+            warning: c(0xd5a44a),
 
-            log_error: rgb(0x8f3f3f),
+            log_error: c(0x8f3f3f),
         }
     }
 }
@@ -155,7 +185,7 @@ pub fn install(cx: &mut App) {
         theme.colors.caret = palette.text;
 
         // 等宽字体：Darcula 观感的关键是「代码用等宽、界面用系统字」。
-        // 不内置中文字体（RFC §2.3 红线：零外部运行时依赖），
+        // 不内置中文字体：避免把几 MB 字体打进包体，
         // 因此中文走系统字体回退。
         theme.mono_font_family = "Menlo".into();
         theme.mono_font_size = px(13.);
@@ -224,10 +254,28 @@ mod tests {
     }
 
     #[test]
-    fn darcula_matches_rfc_backgrounds() {
-        let c = JetGitColors::darcula();
-        // RFC §4.1 明确指定的两个值。
-        assert_eq!(c.editor_bg, rgb(0x2b2d30));
-        assert_eq!(c.sidebar_bg, rgb(0x26282e));
+    fn darcula_matches_expected_backgrounds() {
+        let palette = JetGitColors::darcula();
+        // 编辑器底与侧边栏的基准色。
+        assert_eq!(palette.editor_bg, c(0x2b2d30));
+        assert_eq!(palette.sidebar_bg, c(0x26282e));
+    }
+
+    /// 十六进制 → Hsla 的转换必须保真：写错通道会让整块界面偏色。
+    #[test]
+    fn hex_conversion_preserves_channels() {
+        // 纯白与纯黑是两个边界，任何通道顺序错误都会在这里暴露。
+        let white = c(0xffffff);
+        assert!((white.l - 1.0).abs() < 1e-5, "白色亮度应为 1.0，实际 {}", white.l);
+        assert!(white.s.abs() < 1e-5);
+
+        let black = c(0x000000);
+        assert!(black.l.abs() < 1e-5, "黑色亮度应为 0.0，实际 {}", black.l);
+
+        // 纯红：色相 0，饱和度 1，亮度 0.5。
+        let red = c(0xff0000);
+        assert!(red.h.abs() < 1e-5, "红色色相应为 0，实际 {}", red.h);
+        assert!((red.s - 1.0).abs() < 1e-5);
+        assert!((red.l - 0.5).abs() < 1e-5);
     }
 }

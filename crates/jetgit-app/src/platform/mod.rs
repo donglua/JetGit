@@ -50,9 +50,7 @@ pub fn normalize_repo_path(input: &str) -> Option<String> {
             "" | "." => continue,
             ".." => {
                 // 上跳一层；已经在顶层则越界。
-                if parts.pop().is_none() {
-                    return None;
-                }
+                parts.pop()?;
             }
             other => parts.push(other),
         }

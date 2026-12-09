@@ -1,7 +1,7 @@
 //! 多窗口注册表、窗口几何持久化与退出前同步刷盘。
 //!
 //! 替代旧 Tauri 壳里 1,717 行的 `src-tauri/src/window.rs`，职责收敛为三项
-//! （RFC §4.2）：
+//!：
 //!
 //! 1. **窗口注册表**：以 `canonicalize` 后的仓库根路径为键。重复打开同一仓库
 //!    时激活已有窗口，不重复创建——两个窗口共写同一个 `.git/index` 是
@@ -98,7 +98,10 @@ impl WindowManager {
     /// 返回 `false` 表示已达窗口上限且这是一个新仓库——调用方应提示用户
     /// 先关掉一个窗口，而不是静默建出第 17 个。
     pub fn register(&mut self, entry: WindowEntry) -> bool {
-        let key = entry.repo_root.to_string_lossy().into_owned();
+        // 键必须与 `existing` / `unregister` 用同一套归一化，
+        // 否则 macOS 上 `/var/...` 与 `/private/var/...` 会登记成两条记录，
+        // 「重复打开同一仓库」检测就会失效。这是登记失败过一次的教训。
+        let key = Self::key_for(&entry.repo_root);
         let is_new = !self.entries.contains_key(&key);
         if is_new && self.entries.len() >= self.max_windows {
             return false;
@@ -134,6 +137,10 @@ impl WindowManager {
 
     pub fn recent(&self) -> &[String] {
         &self.recent
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = &WindowEntry> {
+        self.entries.values()
     }
 
     /// 把当前所有窗口几何写成 `windows.json`。
@@ -202,7 +209,7 @@ pub fn snapshot_tabs(
 
 /// 退出前同步刷盘。
 ///
-/// RFC §4.2 明确要求**不弹**「是否保存未保存更改」：
+/// 刻意**不弹**「是否保存未保存更改」：
 /// 这是 Notepad++ 风格的顺手体验，关窗即走，草稿下次开还在。
 ///
 /// 顺序有意为之：先写草稿（数据），再写会话快照（索引），最后写窗口几何。
@@ -253,6 +260,14 @@ pub fn restore_session(
 ) -> Option<SessionSnapshot> {
     let mut snapshot = store.load_snapshot(repo_root_str)?;
 
+    // **必须在 retain 之前**记下被激活 Tab 的路径。retain 之后下标含义就变了，
+    // 再读 `tabs[old_index]` 拿到的是「下标碰巧相同的另一个文件」。
+    // 这是实际踩过的坑：先 retain 后取路径，恢复后激活的是错误的 Tab。
+    let active_path: Option<String> = snapshot
+        .active_index
+        .and_then(|i| snapshot.tabs.get(i))
+        .map(|t| t.path.clone());
+
     snapshot.tabs.retain(|tab| {
         // Scratch 缓冲没有对应文件，永远保留。
         if tab.path.starts_with("scratch:") {
@@ -265,11 +280,16 @@ pub fn restore_session(
         return None;
     }
 
-    // active_index 可能因 retain 而越界，重新夹取。
-    snapshot.active_index = snapshot
-        .active_index
-        .filter(|i| *i < snapshot.tabs.len())
-        .or(Some(0));
+    snapshot.active_index = match active_path {
+        // 被激活的 Tab 还在：用它的新下标。
+        Some(path) => snapshot
+            .tabs
+            .iter()
+            .position(|t| t.path == path)
+            .or(Some(0)),
+        // 被激活的 Tab 已删：回退到首项。
+        None => Some(0),
+    };
 
     Some(snapshot)
 }
@@ -288,8 +308,8 @@ pub struct AppExitState {
 impl AppExitState {
     pub fn new(session_store: Arc<SessionStore>) -> Self {
         Self {
-            session_store,
             window_manager: WindowManager::new().with_store((*session_store).clone()),
+            session_store,
             per_repo: HashMap::new(),
         }
     }
@@ -565,7 +585,14 @@ mod tests {
         let restored = restore_session(&store, &repo, &repo_str).expect("应能恢复");
         let paths: Vec<&str> = restored.tabs.iter().map(|t| t.path.as_str()).collect();
         assert_eq!(paths, vec!["src/main.rs", "scratch:1"], "已删除文件应被丢弃");
-        assert_eq!(restored.active_index, Some(2));
+        // 原 active_index 是 2（scratch:1），删掉 gone.rs 后它在第 1 位。
+        // 若沿用旧下标 2 就会越界，改成 0 又会跳到错误的 Tab，
+        // 因此必须按路径跟踪到新位置。
+        assert_eq!(
+            restored.tabs[restored.active_index.unwrap()].path,
+            "scratch:1",
+            "激活的 Tab 必须仍是原来那个，而不是下标碰巧相同的别的文件"
+        );
     }
 
     #[test]
