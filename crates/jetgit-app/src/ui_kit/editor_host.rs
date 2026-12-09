@@ -1,0 +1,207 @@
+//! 后缀语言映射与大文件安全降级。
+//!
+//! 两件事都必须在**打开文件之前**决定，所以集中在这里而不是散在 Tab 代码里：
+//!
+//! 1. **语言映射**：`gpui-kit 0.13` 没有 `tree-sitter-json` feature。
+//!    直接把 `.json` 交给 `"javascript"` 语法，观感接近且不会降级为纯文本。
+//! 2. **大文件降级**：超过 5MB 或单行超过 10,000 字节时强制关闭
+//!    Tree-sitter 高亮与代码折叠。这不是体验取舍而是稳定性底线——
+//!    Tree-sitter 在主线程解析超大文件会直接卡死窗口。
+
+use jetgit_core::text::encoding::{DecodedText, LargeFileGuard};
+
+/// 进入 `LargeFileMode` 的体积阈值：5MB。
+pub const LARGE_FILE_BYTES: usize = 5 * 1024 * 1024;
+/// 触发降级的单行字节阈值：10,000 字节。
+///
+/// 压缩过的 JSON、base64 数据块、webpack 打包产物都会命中这条。
+/// 这类文件的「一行」可能上百万字节，Tree-sitter 与等宽渲染都会爆。
+pub const OVERLONG_LINE_BYTES: usize = 10_000;
+
+/// 单个缓冲区在 UI 侧需要的打开策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenPolicy {
+    /// 传给 `EditorState::language` 的语言名；`None` 表示纯文本。
+    pub language: Option<&'static str>,
+    /// 是否启用代码折叠。
+    pub folding: bool,
+    /// 是否进入大文件安全模式。
+    pub large_file: bool,
+    /// 为何降级；用于状态栏提示。`None` 表示正常。
+    pub degrade_reason: Option<&'static str>,
+}
+
+impl OpenPolicy {
+    pub fn is_degraded(&self) -> bool {
+        self.degrade_reason.is_some()
+    }
+}
+
+/// 路径 → Tree-sitter 语言名。
+///
+/// 返回 `None` 表示该后缀没有可用语法，编辑器应退化为纯文本。
+///
+/// 关于 `.json` / `.jsonc`：`gpui-kit 0.13.0` 的 feature 列表里没有
+/// `tree-sitter-json`（已核实 2026-12-09）。javascript 语法能正确高亮
+/// JSON 的字面量与标点，是当前最优的近似。同理 `.ets` 走 typescript。
+pub fn language_for_path(path: &str) -> Option<&'static str> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
+    let lang = match ext.as_str() {
+        "rs" => "rust",
+        "ts" | "mts" | "cts" | "ets" => "typescript",
+        "tsx" => "tsx",
+        "js" | "mjs" | "cjs" | "jsx" => "javascript",
+        // 没有 json feature，用 javascript 近似。
+        "json" | "jsonc" => "javascript",
+        "toml" => "toml",
+        // 无专用语法时的合理回退：shell 与配置文件按纯文本处理比乱高亮好，
+        // 但 Markdown / YAML 在高亮缺失时体验下降明显，因此不映射。
+        _ => return None,
+    };
+    Some(lang)
+}
+
+/// 依据内核解码结果推导打开策略。
+///
+/// `decoded.guard` 已由 `jetgit_core::text::encoding::detect_encoding` 算好
+/// （体积与最长行），这里只做「策略映射」，不重复读盘。
+pub fn policy_for(path: &str, decoded: &DecodedText) -> OpenPolicy {
+    policy_for_guard(path, decoded.guard)
+}
+
+/// 只依赖 [`LargeFileGuard`] 的策略推导，便于单测与「无内容预览」场景。
+pub fn policy_for_guard(path: &str, guard: LargeFileGuard) -> OpenPolicy {
+    if guard.large_file_mode {
+        return OpenPolicy {
+            language: None,
+            folding: false,
+            large_file: true,
+            degrade_reason: Some("大文件模式：已关闭高亮与折叠"),
+        };
+    }
+    if guard.has_overlong_line {
+        return OpenPolicy {
+            language: None,
+            folding: false,
+            large_file: true,
+            degrade_reason: Some("存在超长行：已关闭高亮与折叠"),
+        };
+    }
+    OpenPolicy {
+        language: language_for_path(path),
+        folding: true,
+        large_file: false,
+        degrade_reason: None,
+    }
+}
+
+/// 体积与最长行的手工预判。
+///
+/// 用于**还没解码**时的快速分流（例如 Quick Open 预览、超大文件直接拒绝
+/// 富功能渲染）。避免为了判断大小而把 100MB 文件读进内存。
+pub fn should_degrade_now(byte_len: usize, longest_line_bytes: usize) -> bool {
+    byte_len > LARGE_FILE_BYTES || longest_line_bytes > OVERLONG_LINE_BYTES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jetgit_core::text::encoding::{detect_encoding, EncodingChoice, LineEnding};
+
+    fn guard(large: bool, overlong: bool) -> LargeFileGuard {
+        LargeFileGuard {
+            large_file_mode: large,
+            has_overlong_line: overlong,
+            byte_len: 0,
+            longest_line_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn maps_known_extensions() {
+        assert_eq!(language_for_path("src/main.rs"), Some("rust"));
+        assert_eq!(language_for_path("a/b/c.ts"), Some("typescript"));
+        assert_eq!(language_for_path("x.tsx"), Some("tsx"));
+        assert_eq!(language_for_path("x.js"), Some("javascript"));
+        assert_eq!(language_for_path("Cargo.toml"), Some("toml"));
+        assert_eq!(language_for_path("x.ets"), Some("typescript"));
+    }
+
+    /// RFC §4.1 明确要求：`.json` 必须映射到 javascript（无 json feature）。
+    #[test]
+    fn json_maps_to_javascript() {
+        assert_eq!(language_for_path("package.json"), Some("javascript"));
+        assert_eq!(language_for_path("tsconfig.jsonc"), Some("javascript"));
+    }
+
+    #[test]
+    fn unknown_extensions_are_plain_text() {
+        assert_eq!(language_for_path("README.md"), None);
+        assert_eq!(language_for_path("LICENSE"), None);
+        assert_eq!(language_for_path("a/b/"), None);
+    }
+
+    #[test]
+    fn extension_match_is_case_insensitive() {
+        assert_eq!(language_for_path("MAIN.RS"), Some("rust"));
+        assert_eq!(language_for_path("Package.JSON"), Some("javascript"));
+    }
+
+    #[test]
+    fn large_file_disables_language_and_folding() {
+        let p = policy_for_guard("src/big.rs", guard(true, false));
+        assert!(p.large_file);
+        assert_eq!(p.language, None, "大文件必须关掉高亮");
+        assert!(!p.folding, "大文件必须关掉折叠");
+        assert!(p.is_degraded());
+    }
+
+    #[test]
+    fn overlong_line_disables_language_and_folding() {
+        let p = policy_for_guard("src/min.js", guard(false, true));
+        assert!(p.large_file);
+        assert_eq!(p.language, None);
+        assert!(!p.folding);
+    }
+
+    #[test]
+    fn normal_file_keeps_language_and_folding() {
+        let p = policy_for_guard("src/main.rs", guard(false, false));
+        assert!(!p.large_file);
+        assert_eq!(p.language, Some("rust"));
+        assert!(p.folding);
+        assert!(!p.is_degraded());
+    }
+
+    #[test]
+    fn thresholds_degrade_at_the_right_boundary() {
+        // 恰好等于阈值不降级，超过才降级——边界写反会导致 5MB 文件全部走纯文本。
+        assert!(!should_degrade_now(LARGE_FILE_BYTES, OVERLONG_LINE_BYTES));
+        assert!(should_degrade_now(LARGE_FILE_BYTES + 1, 0));
+        assert!(should_degrade_now(0, OVERLONG_LINE_BYTES + 1));
+    }
+
+    /// 与内核解码链路对齐：真实超长行内容必须被判为降级。
+    #[test]
+    fn policy_follows_core_decoding_guard() {
+        let big_line = "x".repeat(OVERLONG_LINE_BYTES + 10);
+        let decoded = detect_encoding(big_line.as_bytes(), None);
+        assert!(decoded.guard.has_overlong_line, "内核应标记超长行");
+
+        let p = policy_for("min.js", &decoded);
+        assert_eq!(p.language, None);
+        assert!(p.is_degraded());
+    }
+
+    /// 正常小文件的策略不应被内核 guard 误判。
+    #[test]
+    fn normal_text_keeps_rust_highlighting() {
+        let decoded = detect_encoding(b"fn main() {}\n", None);
+        assert_eq!(decoded.encoding, EncodingChoice::Utf8);
+        assert_eq!(decoded.line_ending, LineEnding::Lf);
+        let p = policy_for("src/main.rs", &decoded);
+        assert_eq!(p.language, Some("rust"));
+        assert!(!p.is_degraded());
+    }
+}

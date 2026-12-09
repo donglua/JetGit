@@ -1,0 +1,233 @@
+//! Darcula 语义色令牌与系统字体配置。
+//!
+//! **这是全项目唯一允许触碰 `gpui_kit::component::theme` 的文件。**
+//! 业务代码（`workbench/`、`views/`）只读 [`JetGitColors`] 里的语义字段，
+//! 不直接引用 `gpui_kit` 的 `ThemeColor` / `ThemeTokens`。
+//!
+//! 隔离理由：`gpui-kit` 处于 `0.13.x` 周更阶段，`ThemeColor` 的字段名与
+//! `Theme::update` 的语义（tokens/colors 双写、gradient 覆盖规则）都在变。
+//! 把所有映射收敛到一处后，上游改动只需要修这个文件。
+
+use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::*;
+
+/// JetGit 的语义色板。
+///
+/// 取值来自 Darcula（JetBrains）体系：编辑器底 `#2b2d30`、侧栏 `#26282e`、
+/// 分隔线 `#1e1f22`。Diff 与 Git 状态色按「在深色底上能读懂」的对比度选取，
+/// 而不是照抄 IntelliJ 的浅色版本。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JetGitColors {
+    /// 编辑器 / 主内容区背景。
+    pub editor_bg: Hsla,
+    /// 侧边栏与 Dock 面板背景。
+    pub sidebar_bg: Hsla,
+    /// 顶栏 / 底栏背景。
+    pub chrome_bg: Hsla,
+    /// 分隔线与窗口边框。
+    pub border: Hsla,
+    /// 常规正文。
+    pub text: Hsla,
+    /// 次要文字（行号、状态栏提示、Hunk 头上下文）。
+    pub text_muted: Hsla,
+    /// 选中背景。
+    pub selection_bg: Hsla,
+
+    /// Diff 新增行底色。
+    pub diff_add_bg: Hsla,
+    /// Diff 删除行底色。
+    pub diff_del_bg: Hsla,
+    /// Diff 新增行的行内字符级高亮底色（比行底色更饱和）。
+    pub diff_add_inline_bg: Hsla,
+    /// Diff 删除行的行内字符级高亮底色。
+    pub diff_del_inline_bg: Hsla,
+    /// Diff 中虚拟 Filler 占位行底色（左右对齐留白）。
+    pub diff_filler_bg: Hsla,
+    /// Hunk 分隔条背景。
+    pub diff_hunk_bg: Hsla,
+    /// 行号栏背景与文字。
+    pub gutter_bg: Hsla,
+    pub gutter_text: Hsla,
+
+    /// Git 状态色：Modified。
+    pub status_modified: Hsla,
+    /// Git 状态色：Added / Untracked。
+    pub status_added: Hsla,
+    /// Git 状态色：Deleted。
+    pub status_deleted: Hsla,
+    /// Git 状态色：Conflicted。
+    pub status_conflicted: Hsla,
+    /// Git 状态色：Renamed。
+    pub status_renamed: Hsla,
+
+    /// 强调色（按钮、当前分支徽标）。
+    pub accent: Hsla,
+    /// 强调色上的前景色。
+    pub accent_fg: Hsla,
+    /// 危险操作（Discard、强制删分支）。
+    pub danger: Hsla,
+    /// 成功 / 通过。
+    pub success: Hsla,
+    /// 警告 / hook 报错。
+    pub warning: Hsla,
+
+    /// 底栏那条「有命令失败」的高亮入口色。
+    pub log_error: Hsla,
+}
+
+impl JetGitColors {
+    /// Darcula 深色版。当前只做深色，浅色留待 Post-MVP。
+    pub const fn darcula() -> Self {
+        Self {
+            editor_bg: rgb(0x2b2d30),
+            sidebar_bg: rgb(0x26282e),
+            chrome_bg: rgb(0x1e1f22),
+            border: rgb(0x393b40),
+            text: rgb(0xdfe1e5),
+            text_muted: rgb(0x8a8f98),
+            selection_bg: rgb(0x2e436e),
+
+            diff_add_bg: rgb(0x2b3a2f),
+            diff_del_bg: rgb(0x3a2b2b),
+            diff_add_inline_bg: rgb(0x3f5c43),
+            diff_del_inline_bg: rgb(0x5c3f3f),
+            diff_filler_bg: rgb(0x232528),
+            diff_hunk_bg: rgb(0x33363c),
+            gutter_bg: rgb(0x26282e),
+            gutter_text: rgb(0x6b6f78),
+
+            status_modified: rgb(0xd5a44a),
+            status_added: rgb(0x6fb37a),
+            status_deleted: rgb(0xd1685f),
+            status_conflicted: rgb(0xc77dd6),
+            status_renamed: rgb(0x6aa9de),
+
+            accent: rgb(0x3574f0),
+            accent_fg: rgb(0xffffff),
+            danger: rgb(0xd1685f),
+            success: rgb(0x6fb37a),
+            warning: rgb(0xd5a44a),
+
+            log_error: rgb(0x8f3f3f),
+        }
+    }
+}
+
+/// 读取当前生效的 JetGit 色板。
+///
+/// 之所以不把 `JetGitColors` 塞进 GPUI 的 global，是因为色板完全由本文件
+/// 决定、启动后不变；每次现算一个 `const` 结构体比多一处全局状态更简单。
+/// 将来要支持浅色主题时，改为读取 global 即可，调用点无需变动。
+pub fn colors(_cx: &App) -> JetGitColors {
+    JetGitColors::darcula()
+}
+
+/// 在 `gpui_kit::init(cx)` 之后调用，把 Darcula 色板与字体装进 GPUI 全局主题。
+///
+/// 分两步且顺序固定：
+/// 1. `Theme::change(ThemeMode::Dark, ..)` 先切到深色模式。`Theme::update` 的文档
+///    明确说：closing 里改 `mode` 会加载该模式注册的主题并**覆盖**颜色，
+///    所以模式切换必须发生在颜色编辑之前。
+/// 2. `Theme::update(..)` 在深色模式之上覆写语义色。`Theme::update` 是唯一
+///    不会让 `colors` / `tokens` / Base 投影三者漂移的写路径。
+pub fn install(cx: &mut App) {
+    Theme::change(ThemeMode::Dark, None, cx);
+
+    let palette = JetGitColors::darcula();
+    Theme::update(cx, move |theme| {
+        theme.colors.background = palette.editor_bg;
+        theme.colors.foreground = palette.text;
+        theme.colors.border = palette.border;
+        theme.colors.muted = palette.chrome_bg;
+        theme.colors.muted_foreground = palette.text_muted;
+        theme.colors.selection = palette.selection_bg;
+        theme.colors.accent = palette.accent;
+        theme.colors.accent_foreground = palette.accent_fg;
+        theme.colors.sidebar = palette.sidebar_bg;
+        theme.colors.sidebar_foreground = palette.text;
+        theme.colors.sidebar_border = palette.border;
+        theme.colors.tab_bar = palette.chrome_bg;
+        theme.colors.title_bar = palette.chrome_bg;
+        theme.colors.title_bar_border = palette.border;
+        theme.colors.danger = palette.danger;
+        theme.colors.success = palette.success;
+        theme.colors.warning = palette.warning;
+        theme.colors.caret = palette.text;
+
+        // 等宽字体：Darcula 观感的关键是「代码用等宽、界面用系统字」。
+        // 不内置中文字体（RFC §2.3 红线：零外部运行时依赖），
+        // 因此中文走系统字体回退。
+        theme.mono_font_family = "Menlo".into();
+        theme.mono_font_size = px(13.);
+        theme.font_size = px(13.);
+    });
+}
+
+/// Git 状态色查询：把内核的 `FileStatusKind` 映射到语义色。
+///
+/// 放在 `ui_kit` 而不是 `workbench`，因为 `file_tree` 与 `changes` 都要用，
+/// 而它们之间不该互相依赖。
+pub fn status_color(
+    colors: &JetGitColors,
+    kind: jetgit_core::git::status::FileStatusKind,
+) -> Hsla {
+    use jetgit_core::git::status::FileStatusKind as K;
+    match kind {
+        K::Modified | K::TypeChanged => colors.status_modified,
+        K::Added | K::Untracked | K::Copied => colors.status_added,
+        K::Deleted => colors.status_deleted,
+        K::Renamed => colors.status_renamed,
+        K::Conflicted => colors.status_conflicted,
+        K::Unmodified => colors.text_muted,
+    }
+}
+
+/// Git 状态的单字符标记，对齐 `git status --short` 的习惯。
+pub fn status_glyph(kind: jetgit_core::git::status::FileStatusKind) -> &'static str {
+    use jetgit_core::git::status::FileStatusKind as K;
+    match kind {
+        K::Modified => "M",
+        K::Added => "A",
+        K::Deleted => "D",
+        K::Renamed => "R",
+        K::Copied => "C",
+        K::TypeChanged => "T",
+        K::Untracked => "U",
+        K::Conflicted => "!",
+        K::Unmodified => " ",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 色板必须覆盖全部 Git 状态，不能有分支漏掉（漏掉会落到编译器错误，
+    /// 但这条测试锁住「新增状态时记得补颜色」的意图）。
+    #[test]
+    fn every_status_kind_has_a_glyph() {
+        use jetgit_core::git::status::FileStatusKind as K;
+        for kind in [
+            K::Unmodified,
+            K::Modified,
+            K::Added,
+            K::Deleted,
+            K::Renamed,
+            K::Copied,
+            K::TypeChanged,
+            K::Untracked,
+            K::Conflicted,
+        ] {
+            // 不会 panic 即为通过：match 是穷尽的。
+            let _ = status_glyph(kind);
+        }
+    }
+
+    #[test]
+    fn darcula_matches_rfc_backgrounds() {
+        let c = JetGitColors::darcula();
+        // RFC §4.1 明确指定的两个值。
+        assert_eq!(c.editor_bg, rgb(0x2b2d30));
+        assert_eq!(c.sidebar_bg, rgb(0x26282e));
+    }
+}

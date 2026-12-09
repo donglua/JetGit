@@ -13,8 +13,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
-use crate::git::repo::GitRepo;
+use crate::error::{GitError, Result};
+use crate::git::repo::{GitRepo, TimeoutClass};
 
 /// 区域类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,10 +100,18 @@ impl MergeRegion {
 }
 
 /// 整个文件的合并结果。
+///
+/// **`is_binary` 是新增字段（RFC-002 §5 加固）。** 二进制冲突时三个 stage
+/// 的内容不是可切分的文本行，强行 `build_merge_regions` 只会得到一堆乱码区域；
+/// UI 必须据此切换成「整文件二选一」而不是逐块选择。
+/// `#[serde(default)]` 让旧版序列化数据（无该字段）仍能反序列化。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeFile {
     pub path: String,
     pub regions: Vec<MergeRegion>,
+    /// 该冲突是否为二进制内容。
+    #[serde(default)]
+    pub is_binary: bool,
 }
 
 impl MergeFile {
@@ -432,32 +440,83 @@ fn line_edits(base: &[String], other: &[String]) -> Vec<LineEdit> {
 impl GitRepo {
     /// 读取冲突文件的三个版本并解析为区域。
     ///
-    /// 任一 stage 不存在时按空内容处理（例如新增/删除造成的冲突）。
+    /// # 缺失 stage 的处理
+    ///
+    /// 三类冲突必然缺失某个 stage，这是正常状态而非错误：
+    /// - Modify/Delete：一边改、一边删 → 缺失 `:2:`（ours 被删）或 `:3:`。
+    /// - Delete/Modify：反向，同样缺一侧。
+    /// - Add/Add：两边各自新增同名文件，没有共同祖先 → 缺失 `:1:`（base）。
+    ///
+    /// 缺失的 stage 一律当作**空内容**参与三方比对：空 base 会让「两边都新增」
+    /// 自然判为冲突，空 ours/theirs 会让「一边删空」自然判为冲突，
+    /// 语义正好正确，无需为每种组合写特判。
+    ///
+    /// # 二进制冲突
+    ///
+    /// 二进制文件没有可切分的文本行，三方比对没有意义。这里先看内容里是否含
+    /// `NUL` 字节，若是则直接返回一个带 `is_binary = true`、`regions` 为空的
+    /// [`MergeFile`]，由 UI 切换成整文件「保留我方 / 采用对方」二选一。
+    /// 这样比在二进制字节上跑行级 LCS 更诚实，也不会让 `render()` 产出损坏的数据。
     pub fn merge_file(&self, path: &str) -> Result<MergeFile> {
         let base = self.read_stage(path, 1)?;
         let ours = self.read_stage(path, 2)?;
         let theirs = self.read_stage(path, 3)?;
 
+        // 任一存在的 stage 含 NUL 即视为二进制。缺失的 stage 是空的，不参与判断。
+        let is_binary = [&base, &ours, &theirs]
+            .into_iter()
+            .flatten()
+            .any(|bytes| bytes.contains(&0u8));
+
+        if is_binary {
+            return Ok(MergeFile {
+                path: path.to_string(),
+                regions: Vec::new(),
+                is_binary: true,
+            });
+        }
+
+        // 到这里可以安全地按文本处理：`from_utf8_lossy` 只会影响极端编码，
+        // 且行级合并对少量替换字符是鲁棒的。
+        let decode = |b: Option<Vec<u8>>| {
+            b.map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default()
+        };
         Ok(MergeFile {
             path: path.to_string(),
-            regions: build_merge_regions(&base, &ours, &theirs),
+            regions: build_merge_regions(&decode(base), &decode(ours), &decode(theirs)),
+            is_binary: false,
         })
     }
 
     /// 读取 Index 中指定 stage 的文件内容（保留原始尾随空白，不做 trim）。
-    fn read_stage(&self, path: &str, stage: u8) -> Result<String> {
+    ///
+    /// 返回 `Ok(None)` 表示**该 stage 在 Index 中不存在**，`Ok(Some(bytes))`
+    /// 表示读到了内容。区分二者是本模块最关键的语义：
+    ///
+    /// 旧实现把所有非零退出都当「空内容」，于是 `git show` 的真实报错
+    /// （仓库损坏、路径非法、权限问题）也被静默吞掉，用户只会看到一份
+    /// 内容莫名缺失的冲突视图，无从排查。这里改为显式判定：
+    /// - stderr 命中「stage 不存在」的已知模式 → `Ok(None)`
+    /// - 其它任何失败 → `Err(GitError::CommandFailed)`，保留原始 stderr
+    fn read_stage(&self, path: &str, stage: u8) -> Result<Option<Vec<u8>>> {
         let spec = format!(":{stage}:{path}");
-        let output = std::process::Command::new(self.git_program())
-            .arg("-C")
-            .arg(self.root())
-            .args(["-c", "core.quotepath=false", "show", &spec])
-            .output()?;
+        let mut cmd = self.git_command();
+        cmd.args(["show", &spec]);
+        let output = self.run_command(cmd, TimeoutClass::Read, &["show", &spec])?;
+
         if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-        } else {
-            // stage 缺失（例如 add/add 冲突没有 base）按空内容处理。
-            Ok(String::new())
+            return Ok(Some(output.stdout));
         }
+
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if is_missing_stage_error(&stderr, stage) {
+            return Ok(None);
+        }
+        Err(GitError::CommandFailed {
+            code: output.status.code(),
+            stderr,
+        })
     }
 
     /// 写回解决后的内容并标记为已解决。

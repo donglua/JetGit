@@ -19,6 +19,26 @@ pub enum GitError {
 
     #[error("no selectable changes found in requested lines")]
     EmptyPatch,
+
+    /// 子进程在超时时间内没有退出，已被强制终止。
+    ///
+    /// 为什么必须是「错误」而不是 `CommandOutcome { success: false }`：
+    /// 超时意味着命令状态未知（可能仍在写 index / 仍占着网络连接），
+    /// 调用方必须能区分「命令执行完并失败」与「命令根本没执行完」。
+    /// 写队列依赖这一点感知挂死：`push`/`fetch` 因鉴权卡住时，
+    /// 只有 `Err` 才能让排他区正常退出释放锁，否则整条队列永久阻塞。
+    ///
+    /// `stderr` 保留超时前已捕获的部分输出：远端给出半截提示
+    ///（例如 `Could not resolve host`）时，底部日志面板要能原样回显。
+    #[error("git command timed out after {timeout_ms}ms: {command}")]
+    Timeout {
+        /// 触发超时的命令描述，例如 `git push`。
+        command: String,
+        /// 实际生效的超时毫秒数，便于用户判断是本地卡死还是远端太慢。
+        timeout_ms: u64,
+        /// 超时前已捕获的 stderr（可能为空）。
+        stderr: String,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, GitError>;

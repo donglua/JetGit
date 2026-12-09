@@ -12,17 +12,15 @@ resolver = "2"
 version = "0.1.0"
 edition = "2021"
 
-# 注意：`[profile.dev.package.gpui-kit]` 这类按包名细分的优化配置，只有在
-# gpui-kit 真正成为某个成员的依赖之后才会生效。当前 GUI 依赖尚未启用，
-# 提早写入只会让 cargo 每次构建都报 "profile package spec ... did not match"。
-# 等 crates/jetgit-app/Cargo.toml 里取消 gpui-kit 注释时，再一并加回：
-#
-# [profile.dev.package.gpui-kit]
-# opt-level = 3
-# [profile.dev.package.gpui-component]
-# opt-level = 3
-# [profile.dev.package.gpui-base]
-# opt-level = 3
+# GUI 依赖已在 crates/jetgit-app 启用（RFC-002 Stage A），因此这三项局部优化
+# 现在会真正命中。GPUI 快照依赖链在未优化时启动与滚动都达不到门禁，
+# 只给 UI 栈开 opt-level=3，业务 crate 保持 debug 便于断点调试。
+[profile.dev.package.gpui-kit]
+opt-level = 3
+[profile.dev.package.gpui-component]
+opt-level = 3
+[profile.dev.package.gpui-base]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

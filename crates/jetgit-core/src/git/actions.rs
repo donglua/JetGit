@@ -8,10 +8,9 @@
 //! SSH 认证失败、merge 冲突的信息都在这里，截断会让用户无从排查。
 
 use serde::{Deserialize, Serialize};
-use std::process::{Command, Stdio};
 
 use crate::error::{GitError, Result};
-use crate::git::repo::GitRepo;
+use crate::git::repo::{GitRepo, TimeoutClass};
 
 /// 一次命令执行的记录，供 `GitLogStore` 环形缓冲保存。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,40 +132,60 @@ impl GitRepo {
 
     /// 拉取当前分支的上游变更。`rebase = true` 时用 `--rebase`。
     pub fn pull(&self, rebase: bool) -> Result<CommandOutcome> {
-        if rebase {
-            self.run_logged(&["pull", "--rebase"])
+        let args: &[&str] = if rebase {
+            &["pull", "--rebase"]
         } else {
-            self.run_logged(&["pull"])
-        }
+            &["pull"]
+        };
+        self.run_logged_with_timeout(args, TimeoutClass::Network)
     }
 
     /// 推送当前分支。
     pub fn push(&self, set_upstream: bool) -> Result<CommandOutcome> {
-        if set_upstream {
-            self.run_logged(&["push", "-u", "origin", "HEAD"])
+        let args: &[&str] = if set_upstream {
+            &["push", "-u", "origin", "HEAD"]
         } else {
-            self.run_logged(&["push"])
-        }
+            &["push"]
+        };
+        self.run_logged_with_timeout(args, TimeoutClass::Network)
     }
 
     /// 抓取远端引用，不改工作区。
     pub fn fetch(&self) -> Result<CommandOutcome> {
-        self.run_logged(&["fetch", "--all", "--prune"])
+        self.run_logged_with_timeout(&["fetch", "--all", "--prune"], TimeoutClass::Network)
     }
 
     /// 执行并记录一次 git 命令。
     ///
-    /// 与 [`GitRepo::apply_patch`] 的区别：这里把失败也当作正常返回值，
-    /// 便于 UI 展示完整输出，而不是直接抛错中断流程。
+    /// 与 [`GitRepo::apply_patch`] 的区别：这里把**普通失败**也当作正常返回值
+    /// （`success: false`），便于 UI 展示完整输出，而不是直接抛错中断流程。
+    ///
+    /// 但**超时是错误**：见 [`Self::run_logged_with_timeout`]。
     pub fn run_logged(&self, args: &[&str]) -> Result<CommandOutcome> {
+        self.run_logged_with_timeout(args, TimeoutClass::Read)
+    }
+
+    /// 按指定超时类别执行并记录。
+    ///
+    /// `push`/`pull`/`fetch` 必须传 [`TimeoutClass::Network`] —— 它们的耗时
+    /// 取决于远端与网络，用本地的 60s 会误杀正常的大 pack 传输。
+    ///
+    /// **超时返回 `Err(GitError::Timeout)` 而不是 `Ok(success: false)`。**
+    /// 理由：`success: false` 的语义是「git 跑完了并报错」，日志面板照常展示即可；
+    /// 而超时的语义是「git 可能还卡在那里」，写队列必须靠 `Err` 退出排他区、
+    /// 释放锁，否则一个鉴权挂死的 push 会让后续所有写操作无限排队。
+    pub fn run_logged_with_timeout(
+        &self,
+        args: &[&str],
+        class: TimeoutClass,
+    ) -> Result<CommandOutcome> {
         let started = std::time::Instant::now();
-        let output = Command::new(self.git_program())
-            .arg("-C")
-            .arg(self.root())
-            .args(["-c", "core.quotepath=false"])
-            .args(args)
-            .stdin(Stdio::null())
-            .output()?;
+        // 统一走 `git_command()`：这里集中注入了 GIT_TERMINAL_PROMPT=0 等
+        // 非交互环境变量，杜绝 push/pull/fetch 在 GUI 里等用户输密码。
+        let mut cmd = self.git_command();
+        cmd.args(args);
+
+        let output = self.run_command(cmd, class, args)?;
 
         Ok(CommandOutcome {
             command: format!("git {}", args.join(" ")),

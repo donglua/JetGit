@@ -5,22 +5,35 @@ edition.workspace = true
 
 [dependencies]
 jetgit-core = { path = "../jetgit-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
-# Phase 0 要启用 GUI 壳时，取消下面这段注释，并在根 Cargo.toml 里同步加回
-# [profile.dev.package.gpui-kit] 等三项 opt-level 配置。
+# GPUI 门禁已实测通过（2026-12-09，rustc 1.100.1）：gpui-kit 0.13.0 在本机
+# 完整编译成功（dev profile 约 2m34s），因此 RFC-002 Stage A 的三条前置疑虑
+# 结论如下：
 #
-# 两个已核实的事实（crates.io API + crate 源码，2026-12-09）：
-# 1. gpui-kit 0.13.0 的 51 个 feature 里**没有** `tree-sitter-json`；
-#    可用的是 tree-sitter-rust / -typescript / -javascript / -toml / -tsx 等。
-# 2. gpui-kit 全部 19 个版本都未声明 rust-version，edition 为 2024，
-#    实际最低可用工具链需实测确认。
+# 1. **没有 `tree-sitter-json` feature**（0.13.0 的 51 个 feature 里确实不存在）。
+#    因此 `ui_kit/editor_host.rs::language_for_path` 显式把 `.json` / `.jsonc`
+#    映射到 `"javascript"`，`.ets` 映射到 `"typescript"` —— 见该文件注释。
+# 2. edition 为 2024，但本机 stable 1.100.1 可正常编译，无需固定更老工具链。
+# 3. 默认 backend 是 `gpui-pre`（upstream GPUI）；`gpui-fast` 作为 Stage C 的
+#    A/B 压测选项保留，通过 `--features gpui-fast` 切换。
 #
-# [dependencies.gpui-kit]
-# version = "0.13"
-# features = [
-#     "tree-sitter",
-#     "tree-sitter-rust",
-#     "tree-sitter-typescript",
-#     "tree-sitter-javascript",
-#     "tree-sitter-toml",
-# ]
+# 只启用实际用到的树语法。json/yaml 走 javascript 映射，不额外拉 crate。
+[dependencies.gpui-kit]
+version = "0.13"
+features = [
+    "tree-sitter",
+    "tree-sitter-rust",
+    "tree-sitter-typescript",
+    "tree-sitter-javascript",
+    "tree-sitter-toml",
+]
+
+# `gpui-fast` 是可选后端：`cargo build -p jetgit-app --features gpui-fast`。
+# 它替换整条 GPUI 实现，application imports 不变（见 gpui-kit README）。
+[features]
+gpui-fast = ["gpui-kit/gpui-fast"]
+
+# 注意：`[profile.*]` 只能在 workspace 根 manifest 里声明，
+# 因此 opt-level 局部优化配置放在根 `Cargo.toml`，不在本文件。

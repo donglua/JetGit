@@ -3,10 +3,87 @@ use crate::error::{GitError, Result};
 use crate::git::patch::{build_partial_patch, LineSelection, PatchDirection};
 use crate::git::status::{parse_porcelain_v2_z, RepoStatus};
 use crate::write_queue::RepoWriteQueue;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// 只读 / 本地写命令的默认超时。
+///
+/// 这类命令不碰网络，60 秒已经远超正常耗时（即使是大仓库的 `git status`
+/// 或 `git log`）。留这么长是因为首次运行时的索引重建可能确实很慢；
+/// 再长就没有意义了 —— 那说明仓库或磁盘已经出了问题。
+pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// 网络命令（`push` / `pull` / `fetch`）的默认超时。
+///
+/// 比只读命令宽松一倍，因为慢速网络下推送一个大 pack 可能耗时数分钟。
+/// 取舍：超时太短会误杀正常的大推送，太长则「鉴权挂死」会白等。
+/// 120 秒是可接受的分界点 —— 注入的 `GIT_TERMINAL_PROMPT=0` 已让绝大多数
+/// 鉴权失败**立刻**报错返回，超时只是兜底「ssh 卡在半开连接」这类无响应场景。
+pub const DEFAULT_NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 轮询子进程退出状态的间隔。
+///
+/// 10ms 在「超时判定精度」与「空转开销」之间取平衡：一次 `git status`
+/// 通常 20~50ms 内结束，此时最多多等 10ms，用户完全无感。
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// 子进程退出后，等待管道读线程把剩余数据搬完的宽限期。
+///
+/// 正常情况下子进程一退出管道即 EOF，读线程在微秒级完成；
+/// 给宽限期是为了防御「git 派生的孙进程仍持有 stdout 管道」这类极端情况 ——
+/// 宁可丢掉最后几 KB 输出，也不能让调用方永久阻塞。
+const READER_GRACE: Duration = Duration::from_millis(200);
+
+/// 命令的超时类别。只影响「用哪档默认超时」，不改变命令语义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TimeoutClass {
+    /// 纯本地操作。
+    Read,
+    /// 访问远端：延迟不可控，且鉴权可能挂死。
+    Network,
+}
+
+impl TimeoutClass {
+    fn default_duration(self) -> Duration {
+        match self {
+            Self::Read => DEFAULT_READ_TIMEOUT,
+            Self::Network => DEFAULT_NETWORK_TIMEOUT,
+        }
+    }
+}
+
+/// 给命令注入「绝不允许交互式输入」的环境变量。
+///
+/// 为什么必须集中注入：GUI 进程没有控制终端，一旦 git 需要凭据（HTTPS 用户密码、
+/// SSH passphrase、GCM 弹窗），它会尝试从 `/dev/tty` 读输入而**永久阻塞**。
+/// 用户看到的只是「点了 Push 没反应」，实际是整条 `RepoWriteQueue` 被一个
+/// 卡死的子进程锁住，后续所有暂存/提交全部排队。让 git 直接失败并返回
+/// `Authentication failed`，比静默挂死好得多。
+///
+/// 各变量的作用：
+/// - `GIT_TERMINAL_PROMPT=0`：禁止 git 在终端上索要凭据。
+/// - `GIT_ASKPASS=echo` / `SSH_ASKPASS=echo`：即使 git 走 askpass 通道，
+///   也只会拿到空串然后失败，而不是弹出系统对话框等待用户。
+/// - `GCM_INTERACTIVE=never`：Git Credential Manager 的交互开关。
+/// - `SSH_ASKPASS_REQUIRE=never`：新版 OpenSSH 用显式开关才认 askpass，
+///   这里明确关闭，避免某些发行版默认启用。
+fn inject_noninteractive_env(cmd: &mut Command) {
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "echo")
+        .env("GCM_INTERACTIVE", "never")
+        .env("SSH_ASKPASS", "echo")
+        .env("SSH_ASKPASS_REQUIRE", "never");
+
+    // `GIT_SSH_COMMAND` 会**覆盖**用户在 shell 里配置的自定义 ssh 命令，
+    // 因此只在外部未设置时才追加 BatchMode：BatchMode=yes 让 ssh 在需要
+    // passphrase / host key 确认时直接失败，而不是停下来等人。
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+}
 
 /// 系统 git CLI 的门面。
 ///
@@ -20,6 +97,10 @@ pub struct GitRepo {
     /// 可选的仓库级写队列。挂上后，所有会碰 `.git/index` 或工作区的
     /// 写操作都会自动串行化，避免并发触发 `index.lock` 冲突。
     write_queue: Option<Arc<RepoWriteQueue>>,
+    /// 本地/只读命令的超时。
+    read_timeout: Duration,
+    /// 网络命令（push/pull/fetch）的超时。
+    network_timeout: Duration,
 }
 
 impl GitRepo {
@@ -35,12 +116,15 @@ impl GitRepo {
     pub fn open_with_git(path: impl AsRef<Path>, git_program: impl Into<String>) -> Result<Self> {
         let git_program = git_program.into();
         let dir = path.as_ref();
-        let output = Command::new(&git_program)
-            .arg("-C")
+        // 探测仓库根同样是子进程调用，也必须带非交互环境与超时：
+        // 如果这里挂住，应用连「打开仓库」这一步都过不去。
+        let mut cmd = Command::new(&git_program);
+        cmd.arg("-C")
             .arg(dir)
-            .args(["rev-parse", "--show-toplevel"])
-            .output()
-            .map_err(GitError::Io)?;
+            .args(["rev-parse", "--show-toplevel"]);
+        inject_noninteractive_env(&mut cmd);
+        let describe = format!("git -C {} rev-parse --show-toplevel", dir.display());
+        let output = run_command_with_timeout(cmd, None, DEFAULT_READ_TIMEOUT, describe)?;
 
         if !output.status.success() {
             return Err(GitError::CommandFailed {
@@ -54,6 +138,8 @@ impl GitRepo {
             root: PathBuf::from(top),
             git_program,
             write_queue: None,
+            read_timeout: DEFAULT_READ_TIMEOUT,
+            network_timeout: DEFAULT_NETWORK_TIMEOUT,
         })
     }
 
@@ -64,6 +150,50 @@ impl GitRepo {
     /// 实际使用的 git 可执行文件路径，供上层构造自定义命令时复用。
     pub fn git_program(&self) -> &str {
         &self.git_program
+    }
+
+    /// 同时设置本地命令与网络命令的超时（builder 风格）。
+    ///
+    /// 主要用途是测试：单测里把超时压到几百毫秒，才能在秒级时间内
+    /// 验证「假 git 睡 5 秒会被杀掉，且写队列不残留锁」。
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.read_timeout = timeout;
+        self.network_timeout = timeout;
+        self
+    }
+
+    /// 分别设置本地与网络命令超时。
+    ///
+    /// 生产环境一般不需要改；默认 60s / 120s 已覆盖正常场景，
+    /// 保留这个入口是为了让上层能按仓库规模（巨型 monorepo）调大。
+    pub fn with_timeouts(mut self, read: Duration, network: Duration) -> Self {
+        self.read_timeout = read;
+        self.network_timeout = network;
+        self
+    }
+
+    /// 当前生效的本地命令超时。
+    pub fn read_timeout(&self) -> Duration {
+        self.read_timeout
+    }
+
+    /// 当前生效的网络命令超时。
+    pub fn network_timeout(&self) -> Duration {
+        self.network_timeout
+    }
+
+    /// 构造一条已注入非交互环境、已定位到仓库根的 git 命令。
+    ///
+    /// **所有**对 `git` 的子进程调用都必须经过这里（含 `merge.rs` 的
+    /// `read_stage`），否则就可能漏掉 `GIT_TERMINAL_PROMPT=0`，
+    /// 在无控制终端的 GUI 进程里触发鉴权挂死。
+    pub(crate) fn git_command(&self) -> Command {
+        let mut cmd = Command::new(&self.git_program);
+        cmd.arg("-C")
+            .arg(&self.root)
+            .args(["-c", "core.quotepath=false"]);
+        inject_noninteractive_env(&mut cmd);
+        cmd
     }
 
     /// 挂上仓库级写队列（builder 风格）。
@@ -215,15 +345,12 @@ impl GitRepo {
     ///
     /// `--unidiff-zero` 让 0 行的空区段写法合法；`--whitespace=nowarn`
     /// 避免行尾空白告警导致部分补丁被拒。
+    ///
+    /// 补丁正文由独立的写线程喂入，避免「父进程写 stdin 时管道缓冲满、
+    /// 同时子进程在写 stderr」造成的双向阻塞死锁。
     pub fn apply_patch(&self, patch: &str, cached: bool, reverse: bool) -> Result<()> {
-        let mut cmd = Command::new(&self.git_program);
-        cmd.arg("-C").arg(&self.root).args([
-            "-c",
-            "core.quotepath=false",
-            "apply",
-            "--unidiff-zero",
-            "--whitespace=nowarn",
-        ]);
+        let mut cmd = self.git_command();
+        cmd.args(["apply", "--unidiff-zero", "--whitespace=nowarn"]);
         if cached {
             cmd.arg("--cached");
         }
@@ -235,16 +362,21 @@ impl GitRepo {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = cmd.spawn()?;
-        {
-            let mut stdin = child.stdin.take().ok_or_else(|| {
-                GitError::Io(std::io::Error::other("git apply stdin unavailable"))
-            })?;
-            stdin.write_all(patch.as_bytes())?;
-            // 显式 drop 关闭管道，否则 git 会一直等待 EOF。
+        let mut args = vec!["apply".to_string()];
+        if cached {
+            args.push("--cached".into());
         }
+        if reverse {
+            args.push("--reverse".into());
+        }
+        let describe = format!("git {}", args.join(" "));
 
-        let output = child.wait_with_output()?;
+        let output = run_command_with_timeout(
+            cmd,
+            Some(patch.as_bytes().to_vec()),
+            self.read_timeout,
+            describe,
+        )?;
         if !output.status.success() {
             return Err(GitError::CommandFailed {
                 code: output.status.code(),
@@ -255,12 +387,11 @@ impl GitRepo {
     }
 
     fn run(&self, args: &[&str]) -> Result<Vec<u8>> {
-        let output = Command::new(&self.git_program)
-            .arg("-C")
-            .arg(&self.root)
-            .args(["-c", "core.quotepath=false"])
-            .args(args)
-            .output()?;
+        let mut cmd = self.git_command();
+        cmd.args(args);
+        // stdin 一律置空：只读命令若意外读到父进程终端，同样会卡住。
+        cmd.stdin(Stdio::null());
+        let output = self.run_command(cmd, TimeoutClass::Read, args)?;
 
         if !output.status.success() {
             return Err(GitError::CommandFailed {
@@ -274,6 +405,196 @@ impl GitRepo {
     fn run_string(&self, args: &[&str]) -> Result<String> {
         Ok(String::from_utf8(self.run(args)?)?)
     }
+
+    /// 用仓库配置的超时执行一条命令，命令描述按 `git <args>` 拼接。
+    pub(crate) fn run_command(
+        &self,
+        mut cmd: Command,
+        class: TimeoutClass,
+        args: &[&str],
+    ) -> Result<Output> {
+        // stdin 置空是安全默认值：真正需要喂数据的 `apply_patch` 自己会设成 piped。
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let timeout = match class {
+            TimeoutClass::Read => self.read_timeout,
+            TimeoutClass::Network => self.network_timeout,
+        };
+        let describe = format!("git {}", args.join(" "));
+        run_command_with_timeout(cmd, None, timeout, describe)
+    }
+}
+
+/// 执行子进程并在超时后强制终止，全程只用 `std`。
+///
+/// 为什么不能用 `Command::output()`：它会一直阻塞到子进程退出。`push`/`fetch`
+/// 遇到需要凭据的远端（或 ssh 卡在半开连接）时，子进程永不退出，调用方就永远
+/// 拿不到返回 —— 而调用方通常是 `RepoWriteQueue` 的持锁线程，于是整条写队列
+/// 被一个卡死的 git 进程锁住，用户后续的每一次暂存、提交都排队等待。
+///
+/// 实现选择「轮询 `try_wait`」而不是「另开线程 `wait_with_output`」：
+/// - `wait_with_output` 需要拿到 `Child` 的所有权，父线程就没法再 `kill`，
+///   只能靠 `Arc<Mutex<Child>>` 共享，反而引入锁竞争与 `kill` 时机的不确定性。
+/// - 轮询版由同一线程持有 `Child`，超时后 `kill` + `wait` 的因果完全确定。
+///
+/// 轮询本身的空转开销被 `POLL_INTERVAL` 摊薄，相对每次 git 调用的进程启动成本可忽略。
+///
+/// `stdin_data` 为 `Some` 时在写线程里喂入并立即关闭管道：既满足 `git apply`
+/// 通过 stdin 收补丁的需要，也避免父进程写大补丁时与子进程的输出互相阻塞。
+fn run_command_with_timeout(
+    mut cmd: Command,
+    stdin_data: Option<Vec<u8>>,
+    timeout: Duration,
+    describe: String,
+) -> Result<Output> {
+    // 统一在底层兜底：即使某个调用点忘了走 `git_command()`，也不会拿到可交互终端。
+    inject_noninteractive_env(&mut cmd);
+
+    let mut child = cmd.spawn().map_err(GitError::Io)?;
+
+    // stdout / stderr 各由一个线程搬空，父线程只负责计时与杀进程。
+    // 不这么做的话，子进程写满管道缓冲（约 64KB）后会被阻塞，永远等不到退出。
+    let stderr_sink: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let stdout_thread = spawn_stdout_reader(child.stdout.take());
+    let stderr_thread = spawn_stderr_reader(child.stderr.take(), stderr_sink.clone());
+    let stdin_thread = match (stdin_data, child.stdin.take()) {
+        (Some(data), Some(mut pipe)) => Some(std::thread::spawn(move || {
+            // 写完即 drop，关闭管道 —— git 读到 EOF 才开始处理补丁。
+            let _ = pipe.write_all(&data);
+        })),
+        _ => None,
+    };
+
+    let started = Instant::now();
+    let mut timed_out = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(e) => {
+                // 等待本身失败时先收拾干净，避免留下孤儿进程。
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(GitError::Io(e));
+            }
+        }
+        if started.elapsed() >= timeout {
+            timed_out = true;
+            break;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+
+    // 从 try_wait 拿到了退出状态后仍要 wait 一次，回收僵尸进程。
+    // 超时路径则先 kill 再 wait：只 kill 不 wait 会留僵尸，只 wait 不 kill 会永久阻塞。
+    let status = if timed_out {
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    } else {
+        // 这里不会阻塞：进程已退出，wait 只是回收资源。
+        child.wait().ok()
+    };
+
+    if timed_out {
+        // 关键：把「已经到达的部分 stderr」带进错误里再返回。远端可能已经吐了
+        // `Permission denied (publickey)`，直接丢掉会让用户面对一句干巴巴的超时。
+        let captured = collect_partial_stderr(stderr_thread, &stderr_sink);
+        let _ = collect_stdout(stdout_thread);
+        return Err(GitError::Timeout {
+            command: describe,
+            timeout_ms: timeout.as_millis() as u64,
+            stderr: String::from_utf8_lossy(&captured).trim_end().to_string(),
+        });
+    }
+
+    // 子进程已退出，stdin 写线程即使卡在 write_all 上也已失去意义：不等它。
+    drop(stdin_thread);
+
+    let stderr = collect_partial_stderr(stderr_thread, &stderr_sink);
+    Ok(Output {
+        status: status
+            .ok_or_else(|| GitError::Io(std::io::Error::other("git exited without a status")))?,
+        stdout: collect_stdout(stdout_thread),
+        stderr,
+    })
+}
+
+/// 把 stdout 读到 EOF 的后台线程。
+fn spawn_stdout_reader(
+    pipe: Option<impl Read + Send + 'static>,
+) -> Option<std::thread::JoinHandle<Vec<u8>>> {
+    pipe.map(|mut p| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = p.read_to_end(&mut buf);
+            buf
+        })
+    })
+}
+
+/// 把 stderr 读到 EOF、同时抄进共享缓冲的后台线程。
+///
+/// 与 stdout 分开是因为超时路径必须能读到「已经到达的部分 stderr」，
+/// 而那一刻 `JoinHandle` 可能永远不会返回（被 kill 的 git 若派生了 ssh，
+/// 孙进程仍攥着管道写端）。
+fn spawn_stderr_reader(
+    pipe: Option<impl Read + Send + 'static>,
+    sink: Arc<Mutex<Vec<u8>>>,
+) -> Option<std::thread::JoinHandle<()>> {
+    pipe.map(|mut p| {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match p.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if let Ok(mut guard) = sink.lock() {
+                            guard.extend_from_slice(&buf[..n]);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        })
+    })
+}
+
+/// 等 stdout 线程收尾；超过 `READER_GRACE` 就放弃，宁可丢尾部输出也不永久阻塞。
+fn collect_stdout(handle: Option<std::thread::JoinHandle<Vec<u8>>>) -> Vec<u8> {
+    let Some(handle) = handle else {
+        return Vec::new();
+    };
+    let deadline = Instant::now() + READER_GRACE;
+    while !handle.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if handle.is_finished() {
+        handle.join().unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+/// 取回 stderr：线程已结束就用它的完整结果，否则用共享缓冲里的部分内容。
+fn collect_partial_stderr(
+    handle: Option<std::thread::JoinHandle<()>>,
+    sink: &Arc<Mutex<Vec<u8>>>,
+) -> Vec<u8> {
+    if let Some(handle) = handle {
+        let deadline = Instant::now() + READER_GRACE;
+        while !handle.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if handle.is_finished() {
+            let _ = handle.join();
+        }
+        // 线程已结束则 sink 里就是全量；未结束则是超时前收到的部分。
+        // 两种情况都从 sink 取，避免两套数据源不一致。
+    }
+    sink.lock().map(|guard| guard.clone()).unwrap_or_default()
 }
 
 /// 探测可用的 git 可执行文件。
