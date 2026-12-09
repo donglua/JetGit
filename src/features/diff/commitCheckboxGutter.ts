@@ -1,6 +1,6 @@
-import { gutter, GutterMarker } from "@codemirror/view";
+import { gutter, GutterMarker, keymap, type EditorView } from "@codemirror/view";
 import { StateEffect, type Extension } from "@codemirror/state";
-import type { FileDiff } from "../../types/ipc";
+import type { DiffHunk, FileDiff } from "../../types/ipc";
 import type { FileSelectionState } from "../../utils/diffSelection";
 
 interface GutterOptions {
@@ -36,6 +36,95 @@ export interface CommitMarkerProps {
 
 /** Dispatched on diff editor views when commit line/hunk selection changes. */
 export const refreshCommitGutterEffect = StateEffect.define<void>();
+
+/** A change chunk mapped onto the working-tree document's line numbering. */
+export interface ChunkLineSpan {
+  hunk: DiffHunk;
+  index: number;
+  startLine: number;
+  lineCount: number;
+}
+
+/**
+ * Maps every displayed chunk onto the working-tree document so the overview
+ * ruler and the hunk shortcuts agree on one span per chunk.
+ *
+ * The span covers the *changed* lines only, not the three context lines a hunk
+ * carries on each side: context lines are unchanged text, and including them
+ * would make ruler marks far taller than the code they point at. A hunk whose
+ * changes are all deletions has no new-side lines of its own, so it gets a
+ * single-line footprint at its insertion point — otherwise it could never be
+ * targeted at all.
+ */
+export function buildChunkSpans(diff: FileDiff, totalLines: number): ChunkLineSpan[] {
+  const limit = Math.max(1, totalLines);
+  return diff.hunks.map((hunk, index) => {
+    const changedNewLines = hunk.lines
+      .filter((line) => line.tag !== "equal" && line.newLine !== null)
+      .map((line) => line.newLine as number);
+    const first = changedNewLines.length > 0 ? Math.min(...changedNewLines) : hunk.newStart;
+    const last = changedNewLines.length > 0 ? Math.max(...changedNewLines) : hunk.newStart;
+    const startLine = Math.min(limit, Math.max(1, first));
+    return {
+      hunk,
+      index,
+      startLine,
+      lineCount: Math.max(1, Math.min(last - first + 1, limit - startLine + 1)),
+    };
+  });
+}
+
+/**
+ * Resolves the chunk a 1-based working-tree line belongs to, falling back to
+ * the next chunk below the line and then to the last chunk, so `Alt+Enter`
+ * always has a target even between changes.
+ */
+export function resolveChunkSpanAtLine(spans: readonly ChunkLineSpan[], lineNumber: number): ChunkLineSpan | null {
+  if (spans.length === 0) return null;
+  let next: ChunkLineSpan | null = null;
+  for (const span of spans) {
+    if (lineNumber >= span.startLine && lineNumber < span.startLine + span.lineCount) return span;
+    if (!next && span.startLine > lineNumber) next = span;
+  }
+  return next ?? spans[spans.length - 1];
+}
+
+/** Resolves the chunk that owns the editor's cursor (the "current" chunk). */
+export function resolveCurrentChunkSpan(
+  view: EditorView,
+  diff: FileDiff,
+  spans?: readonly ChunkLineSpan[],
+): ChunkLineSpan | null {
+  const doc = view.state.doc;
+  const lineNumber = doc.lineAt(view.state.selection.main.head).number;
+  return resolveChunkSpanAtLine(spans ?? buildChunkSpans(diff, doc.lines), lineNumber);
+}
+
+export interface HunkKeymapOptions {
+  diff: FileDiff;
+  onToggleHunk: (hunkId: number) => void;
+  onRollbackHunk: (hunkId: number) => void;
+}
+
+/**
+ * Keyboard access to the chunk under the cursor, installed only on the editable
+ * working-tree side (read-only diffs never get this extension). Both chords are
+ * free in every keymap the diff editor installs: `Alt-Enter` is unbound
+ * (`defaultKeymap` only claims `Mod-Enter`), and the macOS group-delete chords
+ * claim `Alt-Backspace` / `Alt-Delete` but not their Shift variants.
+ */
+export function hunkKeymap(options: HunkKeymapOptions): Extension {
+  const run = (act: (hunkId: number) => void) => (view: EditorView) => {
+    const span = resolveCurrentChunkSpan(view, options.diff);
+    if (!span) return false;
+    act(span.hunk.id);
+    return true;
+  };
+  return keymap.of([
+    { key: "Alt-Enter", preventDefault: true, run: run(options.onToggleHunk) },
+    { key: "Shift-Alt-Backspace", preventDefault: true, run: run(options.onRollbackHunk) },
+  ]);
+}
 
 /** Precomputes an O(1) new-line-number lookup index for diff commit checkboxes. */
 export function buildCommitGutterIndex(diff: FileDiff): Map<number, CommitGutterLineInfo> {
