@@ -21,8 +21,10 @@ function readTheme(selector: string): Record<string, string> {
   if (start < 0) throw new Error(`theme block not found: ${selector}`);
   const block = css.slice(start, css.indexOf("}", start));
   const tokens: Record<string, string> = {};
-  for (const match of block.matchAll(/(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{3,8})\b/g)) {
-    tokens[match[1]] = match[2];
+  // Hex tokens (opaque surfaces) and `rgb(r g b / a)` tokens (the translucent
+  // vibrancy frame) both need capturing; the vibrancy assertions read the latter.
+  for (const match of block.matchAll(/(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{3,8}|rgb\(\s*\d+\s+\d+\s+\d+\s*\/\s*[\d.]+\s*\))/g)) {
+    tokens[match[1]] = match[2].replace(/\s+/g, " ").trim();
   }
   return tokens;
 }
@@ -79,8 +81,8 @@ const SURFACE_TOKENS = [
 ] as const;
 
 const themes = [
-  { name: "dark", selector: '[data-theme="dark"]' },
-  { name: "light", selector: '[data-theme="light"]' },
+  { name: "dark", selector: '[data-theme="dark"]', nativeSelector: 'html[data-native-frame="true"][data-theme="dark"]' },
+  { name: "light", selector: '[data-theme="light"]', nativeSelector: 'html[data-native-frame="true"][data-theme="light"]' },
 ] as const;
 
 describe.each(themes)("$name theme tokens", ({ selector }) => {
@@ -122,5 +124,70 @@ describe.each(themes)("$name theme tokens", ({ selector }) => {
     const chrome = relativeLuminance(theme["--surface-chrome"]);
     const rail = relativeLuminance(theme["--surface-rail"]);
     expect(new Set([editor, panel, chrome, rail]).size).toBe(4);
+  });
+});
+
+/**
+ * macOS vibrancy makes the frame translucent, so those surfaces take on the
+ * colour of whatever sits behind the window. A single translucent layer was not
+ * safe: over a bright wallpaper the dark theme's panels washed out to ~#767576
+ * and muted text fell to 2.0:1 — invisible in normal use, broken on the wrong
+ * desktop.
+ *
+ * The frame therefore composites TWO translucent layers (a dense backing under
+ * the material). This block solves the worst case: pure black and pure white
+ * backdrops, every body-text token, both themes.
+ */
+describe.each(themes)("$name theme native vibrancy", ({ selector, nativeSelector }) => {
+  // The translucent frame lives in its own block, so this suite reads that one
+  // (and falls back to the base block for the opaque canvas token).
+  const theme = { ...readTheme(selector), ...readTheme(nativeSelector) };
+
+  /** Parses an `rgb(r g b / a)` token; returns null for an opaque hex. */
+  function readLayer(token: string): { rgb: [number, number, number]; alpha: number } | null {
+    const match = /rgb\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\/\s*([\d.]+)\s*\)/.exec(theme[token] ?? "");
+    if (!match) return null;
+    return { rgb: [Number(match[1]), Number(match[2]), Number(match[3])], alpha: Number(match[4]) };
+  }
+
+  it("paints the frame as two translucent layers", () => {
+    expect(readLayer("--frame-backing"), "--frame-backing must be translucent").not.toBeNull();
+    for (const token of ["--surface-rail", "--surface-panel", "--surface-chrome"]) {
+      const layer = readLayer(token);
+      expect(layer, `${token} must be translucent inside a native window`).not.toBeNull();
+      expect(layer!.alpha).toBeLessThan(1);
+    }
+  });
+
+  it("keeps the canvas fully opaque", () => {
+    // Code and diff legibility outranks native texture: the editor surface must
+    // never carry alpha, or text would sample the wallpaper behind it.
+    expect(theme["--surface-editor"]).toMatch(/^#[0-9a-fA-F]{3,8}$/);
+    expect(readLayer("--surface-editor")).toBeNull();
+  });
+
+  it("keeps every text token at AA over any backdrop", () => {
+    const backing = readLayer("--frame-backing");
+    if (!backing) throw new Error("--frame-backing missing");
+    const failures: string[] = [];
+    for (const surfaceToken of ["--surface-rail", "--surface-panel", "--surface-chrome"]) {
+      const material = readLayer(surfaceToken);
+      if (!material) throw new Error(`${surfaceToken} is not translucent`);
+      // Composite backing over the extreme backdrop, then the material over that.
+      for (const backdrop of [0, 255]) {
+        const under = backing.rgb.map((channel) => channel * backing.alpha + backdrop * (1 - backing.alpha));
+        const composited = material.rgb.map((channel, index) => channel * material.alpha + under[index] * (1 - material.alpha));
+        const hex = `#${composited.map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
+        for (const text of TEXT_TOKENS) {
+          // Diff tokens are defined with alpha and are never body text.
+          if (!/^#[0-9a-fA-F]{6}$/.test(theme[text])) continue;
+          const ratio = contrastRatio(theme[text], hex);
+          if (ratio < 4.5) {
+            failures.push(`${text} on ${surfaceToken} over backdrop ${backdrop} = ${ratio.toFixed(2)}`);
+          }
+        }
+      }
+    }
+    expect(failures).toEqual([]);
   });
 });

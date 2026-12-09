@@ -380,6 +380,11 @@ const pluginHandlers: Record<string, Handler> = {
   "plugin:dialog|confirm": () => true,
   "plugin:path|resolve_directory": () => REPO_PATH,
   "plugin:opener|open_path": () => undefined,
+  // The demo is always a focused foreground tab; the workbench reads this to
+  // decide whether to draw the unfocused frame.
+  "plugin:window|is_focused": () => true,
+  "plugin:window|start_dragging": () => undefined,
+  "plugin:window|toggle_maximize": () => undefined,
 };
 
 let callbackId = 1;
@@ -410,5 +415,8 @@ export function installMockTauri() {
   const target = window as unknown as Record<string, unknown>;
   target.__TAURI_INTERNALS__ = internals;
   target.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
-
+  // The mock is not a native window: there is no NSVisualEffectView behind the
+  // webview, so translucent frame surfaces would composite over blank white.
+  // `useWindowFocusSync` checks this marker to keep the opaque palette here.
+  target.__JETGIT_DEMO__ = true;
 }

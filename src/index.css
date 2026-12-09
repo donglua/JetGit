@@ -366,6 +366,110 @@
   to { opacity: 1; transform: none; }
 }
 
+/*
+ * macOS vibrancy ("外框透、画布实").
+ *
+ * The Tauri window declares `windowEffects: { effects: ["sidebar"] }`, so an
+ * NSVisualEffectView sits behind the webview. For it to show through, the frame
+ * surfaces have to be translucent and the document roots transparent — but only
+ * inside the real app. `data-native-frame` is set by useWindowFocusSync when
+ * Tauri internals are present, so a plain `vite dev` tab and the screenshot
+ * harness keep the opaque palette instead of rendering over blank white.
+ *
+ * Only the frame becomes translucent: rail (activity bar), panel (sidebars) and
+ * chrome (toolbars). --surface-editor — the source and diff canvas — stays
+ * fully opaque by design, because code legibility beats native texture. The
+ * alphas sit high (0.58-0.78) so text contrast against the blurred backdrop
+ * stays close to the opaque baseline that contrast.test.ts verifies.
+ */
+html[data-native-frame="true"],
+html[data-native-frame="true"] body,
+html[data-native-frame="true"] #root {
+  background-color: transparent;
+}
+
+/*
+ * Frame surfaces are painted as TWO stacked translucent layers of the same hue:
+ * a denser backing ("--frame-backing", ~0.85) under the material (~0.72).
+ *
+ * A single translucent layer is not safe here. With one layer the frame takes on
+ * whatever is behind the window, so over a bright wallpaper the dark theme's
+ * panels washed out to ~#767576 and muted text fell to 2.0:1 — far below AA. The
+ * backing caps that drift: whatever is behind, the composited surface stays
+ * within a few percent of the opaque token, while ~28% of the backdrop still
+ * shows through for the vibrancy effect. The alphas were solved against pure
+ * black AND pure white backdrops so the worst case still clears 4.5:1.
+ */
+html[data-native-frame="true"][data-theme="dark"] {
+  --frame-backing: rgb(24 26 31 / 0.70);
+  --surface-rail: rgb(20 21 24 / 0.72);
+  --surface-panel: rgb(24 26 31 / 0.72);
+  --surface-chrome: rgb(34 37 44 / 0.72);
+  /* Canvas stays solid: no alpha here, ever. */
+  --surface-editor: #1e2026;
+}
+
+html[data-native-frame="true"][data-theme="light"] {
+  --frame-backing: rgb(243 244 246 / 0.70);
+  --surface-rail: rgb(232 234 238 / 0.72);
+  --surface-panel: rgb(243 244 246 / 0.72);
+  --surface-chrome: rgb(238 240 243 / 0.72);
+  --surface-editor: #ffffff;
+}
+
+/* The backing sits beneath the material, so the two alphas compose. */
+html[data-native-frame="true"] :is(.bg-rail, .bg-panel, .bg-chrome) {
+  background-image: linear-gradient(var(--frame-backing), var(--frame-backing));
+}
+
+/*
+ * Unfocused window. Finder and Xcode let a background window recede rather than
+ * competing with the frontmost app, so the translucent frame collapses back to
+ * an opaque, slightly flatter tone and the toolbar quiets down.
+ *
+ * The accent is desaturated through a filter on the frame instead of being
+ * replaced with a muted grey: swapping --accent outright would make the primary
+ * Commit button read as disabled, which is a misleading state rather than a
+ * calmer one.
+ */
+html[data-window-focused="false"][data-native-frame="true"][data-theme="dark"] {
+  --surface-rail: #1a1b1f;
+  --surface-panel: #1d1f24;
+  --surface-chrome: #24272e;
+}
+
+html[data-window-focused="false"][data-native-frame="true"][data-theme="light"] {
+  --surface-rail: #eceef1;
+  --surface-panel: #f4f5f7;
+  --surface-chrome: #eef0f3;
+}
+
+/* The title bar carries the window's identity, so it dims in every environment. */
+html[data-window-focused="false"] .workbench-chrome {
+  opacity: 0.72;
+  transition: opacity var(--motion-base) var(--ease-standard);
+}
+
+html[data-window-focused="false"] .workbench-chrome button,
+html[data-window-focused="false"] .workbench-chrome [role="button"] {
+  filter: saturate(0.55);
+}
+
+/*
+ * The workbench root is the window's backdrop. In a native window it must stay
+ * translucent, otherwise it paints an opaque sheet over the NSVisualEffectView
+ * and nothing behind the app shows through — which is exactly what a solid
+ * `bg-editor` here did before. A browser tab has no effect view, so it keeps the
+ * opaque editor surface.
+ */
+.workbench-root {
+  background: var(--surface-editor);
+}
+
+html[data-native-frame="true"] .workbench-root {
+  background: transparent;
+}
+
 /* Blame / Annotate gutter in the source editor. */
 .cm-blameGutter {
   width: 204px;

@@ -1,6 +1,7 @@
 import { useEffect, type CSSProperties } from "react";
 import { api } from "./api/tauri";
 import WorkbenchLayout from "./features/workbench/WorkbenchLayout";
+import { useWindowFocusSync } from "./hooks/useWindowFocusSync";
 import { useSettingsStore } from "./stores/settingsStore";
 
 export default function App() {
@@ -8,6 +9,7 @@ export default function App() {
   const editorFontSize = useSettingsStore((state) => state.editorFontSize);
   const theme = useSettingsStore((state) => state.theme);
   const gitExecutable = useSettingsStore((state) => state.gitExecutable);
+  useWindowFocusSync();
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: light)");

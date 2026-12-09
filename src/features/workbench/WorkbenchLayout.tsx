@@ -265,11 +265,14 @@ export default function WorkbenchLayout() {
     </IconButton>;
   };
 
-  return <div className="relative flex h-full w-full flex-col overflow-hidden bg-editor text-primary">
+  // The frame stays transparent so macOS vibrancy can show through; only the
+  // editor canvas paints an opaque surface. In a browser the root falls back to
+  // the solid editor surface instead (see .workbench-root in index.css).
+  return <div className="workbench-root relative flex h-full w-full flex-col overflow-hidden text-primary">
     <h1 className="sr-only">JetGit Workbench</h1>
     <TopToolbar />
     <div className="flex min-h-0 flex-1">
-      <nav aria-label="Workbench views" className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-line bg-chrome py-2">
+      <nav aria-label="Workbench views" className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-line-hairline bg-rail py-2">
         {railButton("project", "Project (⌘1)", Folder)}
         {railButton("commit", "Commit (⌘0)", GitCommitHorizontal, changesCount)}
         {railButton("stash", "Stashes (⌘2)", Archive, stashCount)}

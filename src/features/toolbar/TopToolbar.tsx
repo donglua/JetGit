@@ -1,9 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import {
-  ChevronDown, Download, FileSearch, FolderOpen, GitBranch, GitPullRequest, LoaderCircle, Play,
-  Search, Settings, ShieldCheck, SquarePlus, Upload,
-} from "lucide-react";
+import { ChevronDown, Download, FileSearch, FolderOpen, GitBranch, GitPullRequest, LoaderCircle, Play, Search, Settings, ShieldCheck, SquarePlus, Upload } from "lucide-react";
 import { useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import { Button, IconButton } from "../../components/ui";
 import { useContextMenu } from "../../components/useContextMenu";
@@ -61,8 +59,20 @@ export default function TopToolbar() {
       {busyAction === action ? <LoaderCircle size={14} className="animate-spin" /> : <Icon size={14} strokeWidth={1.7} />}<span className="max-[760px]:hidden">{label}</span>
     </Button>
   );
+  // macOS users expect a double-click on empty title-bar space to zoom the window.
+  // Only the drag region itself reacts, so double-clicking a control (or the
+  // repo/branch button that sits inside the bar) never maximises by accident.
+  const handleDoubleClick = (event: React.MouseEvent<HTMLElement>) => {
+    if (!(event.target as HTMLElement).hasAttribute("data-tauri-drag-region")) return;
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    void getCurrentWindow().toggleMaximize().catch(() => undefined);
+  };
   return (
-    <header className={`relative flex min-h-11 shrink-0 items-center gap-2 border-b border-line bg-chrome ${titleBarPadding} py-1 pr-3`} data-tauri-drag-region="deep">
+    <header
+      className={`workbench-chrome relative flex min-h-11 shrink-0 items-center gap-2 border-b border-line-hairline bg-chrome ${titleBarPadding} py-1 pr-3 select-none`}
+      data-tauri-drag-region="deep"
+      onDoubleClick={handleDoubleClick}
+    >
       <button
         type="button"
         ref={repoButtonRef}
