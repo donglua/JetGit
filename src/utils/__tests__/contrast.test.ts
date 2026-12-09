@@ -108,12 +108,17 @@ describe.each(themes)("$name theme tokens", ({ selector }) => {
   });
 
   it("keeps syntax colours at WCAG AA on the editor surface", () => {
-    const syntax = ["--syntax-keyword", "--syntax-string", "--syntax-number", "--syntax-comment", "--syntax-type", "--syntax-function", "--syntax-variable"];
+    const syntax = ["--syntax-keyword", "--syntax-string", "--syntax-number", "--syntax-comment", "--syntax-type", "--syntax-function", "--syntax-variable", "--syntax-operator"];
     const failures = syntax
       .map((token) => ({ token, ratio: contrastRatio(theme[token], theme["--surface-editor"]) }))
       .filter(({ ratio }) => ratio < 4.5)
       .map(({ token, ratio }) => `${token} = ${ratio.toFixed(2)}`);
     expect(failures).toEqual([]);
+    // Types and operators must stay distinct from identifiers, and comments must recede behind code.
+    expect(theme["--syntax-type"]).not.toBe(theme["--syntax-variable"]);
+    expect(theme["--syntax-operator"]).not.toBe(theme["--syntax-variable"]);
+    expect(contrastRatio(theme["--syntax-comment"], theme["--surface-editor"]))
+      .toBeLessThan(contrastRatio(theme["--syntax-variable"], theme["--surface-editor"]));
   });
 
   it("orders surfaces by depth so panels separate without borders", () => {

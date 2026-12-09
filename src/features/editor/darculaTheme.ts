@@ -7,15 +7,16 @@ import { useSettingsStore, type ThemeMode } from "../../stores/settingsStore";
 
 const colors = {
   keyword: "var(--syntax-keyword)", string: "var(--syntax-string)", number: "var(--syntax-number)", comment: "var(--syntax-comment)",
-  type: "var(--syntax-type)", function: "var(--syntax-function)", variable: "var(--syntax-variable)", operator: "var(--syntax-variable)",
+  type: "var(--syntax-type)", function: "var(--syntax-function)", variable: "var(--syntax-variable)", operator: "var(--syntax-operator)",
 };
 const highlight = HighlightStyle.define([
-  { tag: [tags.keyword, tags.modifier, tags.controlKeyword], color: colors.keyword },
+  { tag: [tags.keyword, tags.modifier, tags.controlKeyword, tags.self], color: colors.keyword },
   { tag: [tags.string, tags.special(tags.string), tags.regexp], color: colors.string },
-  { tag: [tags.number, tags.bool, tags.null], color: colors.number },
+  { tag: [tags.number, tags.bool, tags.null, tags.atom], color: colors.number },
   { tag: [tags.comment, tags.lineComment, tags.blockComment], color: colors.comment, fontStyle: "italic" },
   { tag: [tags.typeName, tags.className, tags.tagName], color: colors.type },
   { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: colors.function },
+  { tag: [tags.meta, tags.processingInstruction], color: colors.function },
   { tag: [tags.variableName, tags.propertyName, tags.attributeName], color: colors.variable },
   { tag: [tags.operator, tags.punctuation], color: colors.operator },
   { tag: tags.heading, color: colors.keyword, fontWeight: "500" },

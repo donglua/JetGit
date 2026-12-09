@@ -102,23 +102,25 @@
   --vcs-deleted: #a8aeb8;
   --vcs-untracked: #e3aa83;
   --vcs-conflict: #f5939d;
-  /* High-separation code palette: each token stays distinct while keeping
-     small source text legible against the recessed editor canvas. */
-  --syntax-keyword: #f0b985;
-  --syntax-string: #b9de9f;
-  --syntax-number: #a9d3f5;
-  --syntax-comment: #b7bec8;
-  --syntax-type: #d9e2ee;
-  --syntax-function: #f6d996;
-  --syntax-variable: #d9e2ee;
+  /* High-separation code palette: comments and punctuation recede slightly while
+     keywords, types, functions, strings and numbers stay distinct and crisp
+     against both the canvas and active-line highlight. */
+  --syntax-keyword: #f4925d;
+  --syntax-string: #8fd685;
+  --syntax-number: #79c0ff;
+  --syntax-comment: #8c96a6;
+  --syntax-type: #cfa6ff;
+  --syntax-function: #ffd470;
+  --syntax-variable: #e6ebf2;
+  --syntax-operator: #9aa6b8;
   --graph-1: #82aaff;
   --graph-2: #83bd8b;
   --graph-3: #d99a73;
   --graph-4: #b69ad2;
   --graph-5: #74b5b2;
   --graph-6: #d1b36b;
-  --editor-active-line: #27292e;
-  --editor-selection: #294b7c;
+  --editor-active-line: #272a32;
+  --editor-selection: #24436e;
   --merge-conflict-line: rgb(117 54 64 / 0.35);
   --diff-added-line: rgb(131 189 139 / 0.11);
   --diff-added-text: rgb(131 189 139 / 0.26);
@@ -179,15 +181,16 @@
   --vcs-deleted: #575e68;
   --vcs-untracked: #874a23;
   --vcs-conflict: #a93140;
-  /* Keep semantic colours saturated enough to scan, with stronger separation
-     from the white canvas for the editor's small monospace glyphs. */
-  --syntax-keyword: #85410d;
-  --syntax-string: #356420;
-  --syntax-number: #175879;
-  --syntax-comment: #56616d;
-  --syntax-type: #293c4e;
-  --syntax-function: #6e4a08;
-  --syntax-variable: #293c4e;
+  /* Keep semantic colours saturated enough to scan, with distinct hues across
+     keywords, types, functions, strings and numbers on the white canvas. */
+  --syntax-keyword: #b83c0c;
+  --syntax-string: #1a6b31;
+  --syntax-number: #0550ae;
+  --syntax-comment: #646e7a;
+  --syntax-type: #0a6c68;
+  --syntax-function: #6e38b5;
+  --syntax-variable: #1f242c;
+  --syntax-operator: #4f5966;
   --graph-1: #346db2;
   --graph-2: #367844;
   --graph-3: #9b5c32;
