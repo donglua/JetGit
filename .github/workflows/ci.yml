@@ -60,3 +60,59 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  # 纯 Rust 内核与 GPUI 新壳的独立门禁。
+  #
+  # 分成两个 job 而不是塞进上面的 `rust`：`jetgit-core` 零 UI 依赖，
+  # 几十秒就能跑完；`jetgit-app` 要拉 gpui-pre 整棵依赖树，缓存未命中时
+  # 要十几分钟。合成一个 job 会让内核的快速反馈被 GUI 编译时间拖住。
+  jetgit-core:
+    name: jetgit-core Test & Clippy
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          # 显式指定 workspace 的 target 目录。新 Workspace 与旧 Tauri 壳
+          # 各用各的 target，混用会导致缓存命中但产物不兼容。
+          workspaces: ". -> target"
+
+      - name: Run jetgit-core clippy
+        run: cargo clippy -p jetgit-core --all-targets -- -D warnings
+
+      - name: Run jetgit-core tests
+        run: cargo test -p jetgit-core
+
+  jetgit-app:
+    name: jetgit-app Test & Clippy (GPUI)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          # gpui 依赖树很大，缓存 key 带上 Cargo.lock 的哈希才能在依赖
+          # 变动时正确失效，而不是复用一份过期的 target。
+          key: ${{ hashFiles('Cargo.lock') }}
+
+      - name: Run jetgit-app clippy
+        run: cargo clippy -p jetgit-app --all-targets -- -D warnings
+
+      - name: Run jetgit-app tests
+        run: cargo test -p jetgit-app

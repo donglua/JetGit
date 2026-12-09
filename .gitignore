@@ -7,3 +7,6 @@ src-tauri/target/
 *.log
 *.tsbuildinfo
 docs/superpowers/
+
+# DSH 运行时缓存（含 Node 二进制），本机工具产物，不应入库。
+.dsh-corepack/
