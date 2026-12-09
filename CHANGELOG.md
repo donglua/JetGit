@@ -2,10 +2,12 @@
 
 ## [0.5.0] - 2026-12-09
 
-自 `v0.4.0` 发布以来，JetGit 完成了一轮以「降噪、原生质感、键盘可达」为目标的界面打磨：引入 macOS 原生毛玻璃与标题栏融合、重建语义化表面色阶、以自绘 Tooltip 取代原生提示，并补齐弱对比与热区等无障碍缺口。
+自 `v0.4.0` 发布以来，JetGit 完成了一轮以「降噪、原生质感、键盘可达」为目标的界面打磨，并新增 Markdown 实时预览能力：引入 macOS 原生毛玻璃与标题栏融合、重建语义化表面色阶、支持 Markdown `Source / Split / Preview` 三模式切换，以及 Diff 变更标尺与 Hunk 快捷键等改进。
 
 ### 新增功能
 
+- **Markdown 源码 / 分栏 / 预览模式**：打开 `.md` / `.markdown` 文件时，编辑器工具栏提供 `Source` / `Split` / `Preview` 切换（默认 `Preview` 并持久化偏好）；惰性加载 CodeMirror 与预览管线，切回 `Preview` 时仅隐藏编辑器实例以保留撤销历史与光标位置，按行跳转或开启 Annotate (Blame) 时自动展开为 `Split`。
+- **GFM 渲染与安全链接 / 图片路由**：支持 GFM（表格、任务列表、删除线）、受控内联 HTML 净化、代码块语法高亮与一键复制、标题锚点跳转、仓库内相对链接点击跳转（支持 `#L<行号>` 定位）、`http(s)` / `mailto` 链接调用系统浏览器打开，以及安全读取仓库内本地图片。
 - **macOS 原生窗口质感**：主窗口启用 `Overlay` 标题栏、红绿灯自定义位置与系统 `sidebar` 毛玻璃材质，外框（工具栏 / 导航条 / 侧边栏）透出桌面，中央源码与 Diff 画布保持完全不透明；窗口失焦时外框自动退回不透明低饱和底色并弱化工具栏。
 - **Diff 变更概览标尺**：Diff 右缘标尺按新增 / 删除 / 修改着色标记每处变更，工具栏显示 `Change X/N` 读数，点击可跳转。
 - **Diff Hunk 快捷键**：`Alt+Enter` 勾选 / 取消当前 Hunk，`Shift+Alt+Backspace` 回滚当前 Hunk（只读历史 Diff 自动禁用）。
@@ -15,7 +17,8 @@
 
 ### 改进与修复
 
-- **表面色阶与对比度**：以 5 级语义化表面（rail / panel / editor / chrome / overlay）与半透明发丝边框取代密集 1px 边框；所有正文文本在深浅两套主题下均达 WCAG AA (4.5:1)，并新增自动化对比度回归测试。毛玻璃外框采用双层叠色，即便叠加纯白壁纸也不低于 AA。
+- **表面色阶与对比度**：以 5 级语义化表面（rail / panel / editor / chrome / overlay）与半透明发丝边框取代密集 1px 边框；深色主题下抬升外框层级以突出编辑画布，修正毛玻璃叠加顺序并优化语法高亮色板区分度；所有正文文本在深浅两套主题下均达 WCAG AA (4.5:1)，并新增自动化对比度回归测试。毛玻璃外框采用双层叠色，即便叠加纯白壁纸也不低于 AA。
+- **分栏自适应保护**：`SplitPane` 在容器变窄时自动让固定窗格让步，为弹性面板保留至少 160px 宽度而不改动已保存的尺寸偏好。
 - **Tooltip 与热区**：以带延迟、可翻转、支持快捷键芯片的自绘 Tooltip 取代约 60 处原生 `title`；所有小于 24×24 的控件指针热区扩至 24×24 且不改变行高。
 - **工具栏与标签页**：工具栏右侧按「搜索 / 审查与设置 / 同步」分组成簇；标签页按源码、Diff、合并、分支对比着色区分，激活态更清晰。
 - **面板接缝**：分割线收敛为发丝线并附带约 5px 隐形拖拽热区，仅在悬停或拖拽时高亮。
@@ -25,13 +28,14 @@
 
 ## What's New in v0.5.0
 
+- **Markdown Source / Split / Preview**: `.md` and `.markdown` tabs offer a `Source` / `Split` / `Preview` toggle (defaulting to `Preview` and remembering the last mode), with lazy-loaded CodeMirror and preview rendering, preserved undo/cursor state across switches, automatic `Split` reveal on jump-to-line or Blame, GFM + sanitized HTML, highlighted code blocks with one-click copy, heading anchors, repo-relative file links (`#L<line>`), system-browser external links, and safe local repository image loading.
 - **Native macOS window**: overlay title bar, custom traffic-light position and the system `sidebar` vibrancy material. The frame (toolbar, activity rail, sidebars) shows the desktop through it while the source and diff canvas stay fully opaque; an unfocused window drops back to an opaque, desaturated frame.
 - **Diff overview ruler**: every change marked along the right edge by kind, a `Change X/N` readout in the toolbar, and click-to-jump.
 - **Diff hunk keys**: `Alt+Enter` stages the current hunk, `Shift+Alt+Backspace` rolls it back (both unavailable in read-only history).
 - **Narrow diff hint**: below 720px in side-by-side, a dismissible prompt offers the unified layout — never an automatic switch.
 - **Amend fail-safe**: with Amend on, the primary button switches to the warning tone and reads "Amend Commit".
 - **Recent projects in the empty state**, so a cold start no longer requires the system file picker.
-- **Accessibility and polish**: five-level surface scale with translucent hairlines replacing stacked borders, WCAG AA enforced by an automated contrast test (including the translucent frame over any wallpaper), self-drawn tooltips replacing ~60 native `title` bubbles, 24×24 minimum pointer targets, clustered toolbar groups, tab-kind colour identity, quiet panel seams with a hidden drag gutter, and window dragging restored while a modal dialog is open.
+- **Accessibility and polish**: five-level surface scale with translucent hairlines replacing stacked borders, elevated dark frame layering and sharper syntax token separation, WCAG AA enforced by an automated contrast test (including the translucent frame over any wallpaper), self-drawn tooltips replacing ~60 native `title` bubbles, 24×24 minimum pointer targets, narrow-container `SplitPane` protection (160px floor for the flexible pane), clustered toolbar groups, tab-kind colour identity, quiet panel seams with a hidden drag gutter, and window dragging restored while a modal dialog is open.
 
 ## [0.4.0] - 2026-12-08
 

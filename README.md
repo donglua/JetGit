@@ -18,6 +18,7 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 - **快速打开与全局搜索**：提供 Quick Open（`Cmd+P` / `Cmd+Shift+O`）模糊匹配跳转仓库文件，以及全局文本搜索 Find in Files（`Cmd+Shift+F`）按大小写或文件后缀过滤匹配行并直达目标行。
 - **文件管理操作**：支持新建文件与目录、重命名、删除及在 Finder 中定位。
 - **多标签代码编辑器**：基于 CodeMirror 6，提供深色（Darcula）、浅色与跟随系统主题切换，支持预览标签与固定标签、行号、括号匹配、查找替换（`Cmd+F`）以及外部文件变更检测与冲突提示。
+- **Markdown 源码 / 分栏 / 预览**：`.md` / `.markdown` 文件支持 `Source` / `Split` / `Preview` 三模式切换（按偏好记忆），支持 GFM、代码块高亮与一键复制、标题锚点、仓库内相对链接（含 `#L<行号>` 跳转）、本地图片安全加载与外部链接系统浏览器打开。
 - **按需加载语法高亮**：支持 Kotlin、Java、Dart、Swift、Rust、TypeScript、JavaScript、Python、Shell、Groovy / Gradle、XML、JSON、YAML、HTML、CSS 与 Markdown。
 
 ### 免手动暂存的提交工作流
