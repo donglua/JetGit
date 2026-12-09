@@ -101,7 +101,7 @@ impl MergeRegion {
 
 /// 整个文件的合并结果。
 ///
-/// **`is_binary` 是新增字段（RFC-002 §5 加固）。** 二进制冲突时三个 stage
+/// **`is_binary` 是后加的字段。** 二进制冲突时三个 stage
 /// 的内容不是可切分的文本行，强行 `build_merge_regions` 只会得到一堆乱码区域；
 /// UI 必须据此切换成「整文件二选一」而不是逐块选择。
 /// `#[serde(default)]` 让旧版序列化数据（无该字段）仍能反序列化。
@@ -437,6 +437,53 @@ fn line_edits(base: &[String], other: &[String]) -> Vec<LineEdit> {
     edits
 }
 
+/// 判定 `git show :<stage>:<path>` 的 stderr 是否属于「该 stage 本来就不存在」。
+///
+/// 这些报错来自真实 git，必须按 stage 号精确匹配 —— 因为同一个文件在不同
+/// stage 上的缺失是不同含义（缺 `:1:` 是 add/add，缺 `:2:`/`:3:` 是删改冲突），
+/// 而「报错里出现了别的 stage 号」恰恰说明当前 stage 应该存在，属于真实故障。
+///
+/// 收录的模式（实测自 git 2.x）：
+/// - `fatal: path 'x' is in the index, but not at stage 2`
+/// - `fatal: path 'x' exists on disk, but not in 'MERGE_HEAD'`
+/// - `fatal: path 'x' does not exist in 'MERGE_HEAD'`
+/// - `fatal: Path 'x' does not exist in 'HEAD'`
+/// - `fatal: path 'x' does not exist (neither on disk nor in the index)`
+///
+/// 最后一条要小心：路径完全不存在时也报这句，此时三个 stage 会全部缺失，
+/// 结果是「三方皆空 → 全部 Common」，对 UI 表现为空文件，不会误报错误。
+fn is_missing_stage_error(stderr: &str, stage: u8) -> bool {
+    if stderr.is_empty() {
+        return false;
+    }
+    // 报错里明确点名了当前 stage 号 —— 这是最强的信号。
+    let stage_marker = format!("not at stage {stage}");
+    if stderr.contains(&stage_marker) {
+        return true;
+    }
+    // 报错里点名的是**别的** stage 号：说明 git 认为当前 stage 该有内容，
+    // 当前的失败另有原因，必须当真实错误抛出去。
+    let other_stage = stderr.contains("not at stage ") && !stderr.contains(&stage_marker);
+    if other_stage {
+        return false;
+    }
+
+    const MISSING_PATTERNS: &[&str] = &[
+        // `fatal: path 'x' does not exist in 'MERGE_HEAD'`
+        // `fatal: Path 'x' does not exist in 'HEAD'`
+        "does not exist in",
+        // `fatal: path 'x' exists on disk, but not in 'MERGE_HEAD'`
+        "exists on disk, but not in",
+        // `fatal: path 'x' does not exist (neither on disk nor in the index)`
+        "neither on disk nor in the index",
+        // `error: path 'x' is not in index`（部分子命令的措辞）
+        "not in index",
+        // `fatal: path 'x' is in the index, but not at stage N`
+        "is in the index, but not at stage",
+    ];
+    MISSING_PATTERNS.iter().any(|p| stderr.contains(p))
+}
+
 impl GitRepo {
     /// 读取冲突文件的三个版本并解析为区域。
     ///
@@ -557,6 +604,95 @@ impl GitRepo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// 每个测试独立临时仓库，避免并行执行时互相踩踏。
+    ///
+    /// 与 `repo.rs` / `actions.rs` 里的同名结构保持一致的做法：
+    /// 目录名带上进程号与自增序号，drop 时清理。
+    struct ConflictRepo {
+        dir: PathBuf,
+    }
+
+    impl ConflictRepo {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+            let dir = std::env::temp_dir()
+                .join(format!("jetgit_merge_{tag}_{}_{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp repo");
+            let repo = Self { dir };
+            repo.ok(&["init", "-b", "main"]);
+            repo.ok(&["config", "user.email", "test@jetgit.invalid"]);
+            repo.ok(&["config", "user.name", "JetGit Test"]);
+            repo.ok(&["config", "commit.gpgsign", "false"]);
+            repo.ok(&["config", "core.autocrlf", "false"]);
+            repo
+        }
+
+        /// 跑 git 并要求成功。
+        fn ok(&self, args: &[&str]) {
+            let out = self.raw(args);
+            assert!(
+                out.status.success(),
+                "git {:?} 失败: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        /// 跑 git 并返回原始输出（用于预期失败的 merge）。
+        fn raw(&self, args: &[&str]) -> std::process::Output {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&self.dir)
+                .args(args)
+                .output()
+                .expect("spawn git")
+        }
+
+        fn write(&self, rel: &str, content: &str) {
+            let p = self.dir.join(rel);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).expect("create parent");
+            }
+            std::fs::write(p, content).expect("write file");
+        }
+
+        fn write_bytes(&self, rel: &str, content: &[u8]) {
+            let p = self.dir.join(rel);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).expect("create parent");
+            }
+            std::fs::write(p, content).expect("write file");
+        }
+
+        fn remove(&self, rel: &str) {
+            std::fs::remove_file(self.dir.join(rel)).expect("remove file");
+        }
+
+        fn commit_all(&self, message: &str) {
+            self.ok(&["add", "-A"]);
+            self.ok(&["commit", "-m", message]);
+        }
+
+        fn open(&self) -> GitRepo {
+            GitRepo::open(&self.dir).expect("open repo")
+        }
+
+        /// 直接读 Index 的某个 stage，用来断言「确实缺失」。
+        fn stage_exists(&self, stage: u8, rel: &str) -> bool {
+            self.raw(&["show", &format!(":{stage}:{rel}")]).status.success()
+        }
+    }
+
+    impl Drop for ConflictRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
 
     fn lines(v: &[&str]) -> String {
         v.join("\n")
@@ -585,6 +721,7 @@ mod tests {
         let merged = MergeFile {
             path: "f".into(),
             regions,
+            is_binary: false,
         };
         assert_eq!(merged.render().unwrap(), "a\nX\nc\n");
         assert_eq!(merged.unresolved_count(), 0);
@@ -600,6 +737,7 @@ mod tests {
         let merged = MergeFile {
             path: "f".into(),
             regions,
+            is_binary: false,
         };
         assert_eq!(merged.render().unwrap(), "a\nY\nc\n");
     }
@@ -614,6 +752,7 @@ mod tests {
         let merged = MergeFile {
             path: "f".into(),
             regions,
+            is_binary: false,
         };
         assert_eq!(merged.unresolved_count(), 1);
         assert!(merged.render().is_none(), "未解决时不应能写回");
@@ -628,6 +767,7 @@ mod tests {
         let mut merged = MergeFile {
             path: "f".into(),
             regions: build_merge_regions(&base, &ours, &theirs),
+            is_binary: false,
         };
         merged.accept_all(true);
         assert_eq!(merged.unresolved_count(), 0);
@@ -643,6 +783,7 @@ mod tests {
         let mut merged = MergeFile {
             path: "f".into(),
             regions: build_merge_regions(&base, &ours, &theirs),
+            is_binary: false,
         };
         merged.accept_all(false);
         assert_eq!(merged.render().unwrap(), "a\nTHEIRS\nc\n");
@@ -657,6 +798,7 @@ mod tests {
         let mut merged = MergeFile {
             path: "f".into(),
             regions: build_merge_regions(&base, &ours, &theirs),
+            is_binary: false,
         };
         for region in &mut merged.regions {
             if region.kind == MergeRegionKind::Conflict {
@@ -675,6 +817,7 @@ mod tests {
         let mut merged = MergeFile {
             path: "f".into(),
             regions: build_merge_regions(&base, &ours, &theirs),
+            is_binary: false,
         };
         for region in &mut merged.regions {
             if region.kind == MergeRegionKind::Conflict {
@@ -705,6 +848,7 @@ mod tests {
         let mut merged = MergeFile {
             path: "f".into(),
             regions: build_merge_regions(&base, &ours, &theirs),
+            is_binary: false,
         };
         for region in &mut merged.regions {
             if region.kind == MergeRegionKind::Conflict {
@@ -724,6 +868,7 @@ mod tests {
         let merged = MergeFile {
             path: "f".into(),
             regions,
+            is_binary: false,
         };
         assert_eq!(merged.render().unwrap(), "a\nb\nc\n");
     }
@@ -764,6 +909,7 @@ mod tests {
         let merged = MergeFile {
             path: "f".into(),
             regions,
+            is_binary: false,
         };
         assert_eq!(merged.unresolved_count(), 0, "互不重叠的改动不应判为冲突");
         assert_eq!(
@@ -787,6 +933,235 @@ mod tests {
         assert_eq!(conflicts[0].base, vec!["2", "3", "4"]);
         assert_eq!(conflicts[0].ours, vec!["O2", "3", "O4"]);
         assert_eq!(conflicts[0].theirs, vec!["T2", "T3", "T4"]);
+    }
+
+    /// Modify/Delete：main 改文件、side 删文件 → 合并后 theirs（`:3:`）缺失。
+    ///
+    /// 旧实现会把这个「正常缺失」当成空内容静默处理，看起来「能用」但掩盖了
+    /// 真实故障；新实现要明确区分缺失（`Ok(None)`）与真错误（`Err`），
+    /// 并且 `merge_file` 必须能给出可解析的区域。
+    #[test]
+    fn modify_delete_conflict_has_missing_theirs_stage() {
+        let repo = ConflictRepo::new("modify_delete");
+        repo.write("f.txt", "one\ntwo\nthree\n");
+        repo.commit_all("base");
+
+        // side 删除该文件。
+        repo.ok(&["switch", "-c", "side"]);
+        repo.remove("f.txt");
+        repo.commit_all("side deletes");
+
+        // main 修改该文件。
+        repo.ok(&["switch", "main"]);
+        repo.write("f.txt", "one\nMAIN\nthree\n");
+        repo.commit_all("main modifies");
+
+        let merge = repo.raw(&["merge", "side"]);
+        assert!(!merge.status.success(), "应当产生冲突");
+
+        // 事实核对：base 与 ours 存在，theirs 缺失。
+        assert!(repo.stage_exists(1, "f.txt"), ":1: 应存在");
+        assert!(repo.stage_exists(2, "f.txt"), ":2: 应存在");
+        assert!(!repo.stage_exists(3, "f.txt"), ":3: 应缺失");
+
+        let mf = repo.open().merge_file("f.txt").expect("缺失 stage 不算错误");
+        assert!(!mf.is_binary);
+        assert!(
+            !mf.regions.is_empty(),
+            "应当解析出区域，实际 regions 为空"
+        );
+        // ours 侧保留修改后的内容。
+        let ours_lines: Vec<&str> = mf
+            .regions
+            .iter()
+            .flat_map(|r| r.ours.iter())
+            .map(String::as_str)
+            .collect();
+        assert!(ours_lines.contains(&"MAIN"), "ours 侧应含修改内容");
+
+        // theirs 缺失 → 视为空，因此「一边改一边删」被判为冲突。
+        assert!(
+            mf.regions
+                .iter()
+                .any(|r| r.kind == MergeRegionKind::Conflict),
+            "改/删应当是冲突区域: {:?}",
+            mf.regions.iter().map(|r| r.kind).collect::<Vec<_>>()
+        );
+    }
+
+    /// Delete/Modify（反向）：main 删文件、side 改文件 → ours（`:2:`）缺失。
+    #[test]
+    fn delete_modify_conflict_has_missing_ours_stage() {
+        let repo = ConflictRepo::new("delete_modify");
+        repo.write("f.txt", "alpha\nbeta\n");
+        repo.commit_all("base");
+
+        // side 修改该文件。
+        repo.ok(&["switch", "-c", "side"]);
+        repo.write("f.txt", "alpha\nSIDE\n");
+        repo.commit_all("side modifies");
+
+        // main 删除该文件。
+        repo.ok(&["switch", "main"]);
+        repo.remove("f.txt");
+        repo.commit_all("main deletes");
+
+        let merge = repo.raw(&["merge", "side"]);
+        assert!(!merge.status.success(), "应当产生冲突");
+
+        assert!(repo.stage_exists(1, "f.txt"), ":1: 应存在");
+        assert!(!repo.stage_exists(2, "f.txt"), ":2: 应缺失");
+        assert!(repo.stage_exists(3, "f.txt"), ":3: 应存在");
+
+        let mf = repo.open().merge_file("f.txt").expect("缺失 stage 不算错误");
+        assert!(!mf.is_binary);
+        let theirs_lines: Vec<&str> = mf
+            .regions
+            .iter()
+            .flat_map(|r| r.theirs.iter())
+            .map(String::as_str)
+            .collect();
+        assert!(theirs_lines.contains(&"SIDE"), "theirs 侧应含修改内容");
+        assert!(
+            mf.regions
+                .iter()
+                .any(|r| r.kind == MergeRegionKind::Conflict),
+            "删/改应当是冲突区域"
+        );
+    }
+
+    /// Add/Add：两边各自新增同名不同内容 → 共同的 base（`:1:`）缺失。
+    #[test]
+    fn add_add_conflict_has_missing_base_stage() {
+        let repo = ConflictRepo::new("add_add");
+        repo.write("seed.txt", "seed\n");
+        repo.commit_all("base");
+
+        repo.ok(&["switch", "-c", "side"]);
+        repo.write("both.txt", "theirs version\n");
+        repo.commit_all("side adds");
+
+        repo.ok(&["switch", "main"]);
+        repo.write("both.txt", "ours version\n");
+        repo.commit_all("main adds");
+
+        let merge = repo.raw(&["merge", "side"]);
+        assert!(!merge.status.success(), "应当产生冲突");
+
+        assert!(!repo.stage_exists(1, "both.txt"), ":1: 应缺失（无共同祖先）");
+        assert!(repo.stage_exists(2, "both.txt"), ":2: 应存在");
+        assert!(repo.stage_exists(3, "both.txt"), ":3: 应存在");
+
+        let mf = repo.open().merge_file("both.txt").expect("缺失 base 不算错误");
+        assert!(!mf.is_binary);
+        // 空 base + 两边不同内容 → 整段冲突。
+        assert!(
+            mf.regions
+                .iter()
+                .any(|r| r.kind == MergeRegionKind::Conflict),
+            "add/add 应当是冲突区域: {:?}",
+            mf.regions.iter().map(|r| r.kind).collect::<Vec<_>>()
+        );
+        let ours_lines: Vec<&str> = mf
+            .regions
+            .iter()
+            .flat_map(|r| r.ours.iter())
+            .map(String::as_str)
+            .collect();
+        let theirs_lines: Vec<&str> = mf
+            .regions
+            .iter()
+            .flat_map(|r| r.theirs.iter())
+            .map(String::as_str)
+            .collect();
+        assert!(ours_lines.contains(&"ours version"));
+        assert!(theirs_lines.contains(&"theirs version"));
+    }
+
+    /// 二进制冲突：不能 panic，也不能把二进制字节当文本行去合并。
+    #[test]
+    fn binary_conflict_reports_is_binary_without_panic() {
+        let repo = ConflictRepo::new("binary");
+        // 含 NUL 的字节序列：任何逐行文本处理都会在这里出问题。
+        repo.write_bytes("blob.bin", &[0x00, 0x01, 0x02, b'a']);
+        repo.commit_all("base binary");
+
+        repo.ok(&["switch", "-c", "side"]);
+        repo.write_bytes("blob.bin", &[0x00, 0xff, 0xfe, b't']);
+        repo.commit_all("side binary");
+
+        repo.ok(&["switch", "main"]);
+        repo.write_bytes("blob.bin", &[0x00, b'o', b'u', b'r']);
+        repo.commit_all("main binary");
+
+        let merge = repo.raw(&["merge", "side"]);
+        assert!(!merge.status.success(), "应当产生冲突");
+
+        let mf = repo.open().merge_file("blob.bin").expect("二进制冲突不应报错");
+        assert!(mf.is_binary, "含 NUL 字节应判定为二进制");
+        assert!(
+            mf.regions.is_empty(),
+            "二进制不应产出文本区域: {:?}",
+            mf.regions
+        );
+        // render 对空 regions 返回空串，不会 panic，也不会拼出损坏内容。
+        assert_eq!(mf.render().as_deref(), Some(""));
+    }
+
+    /// 真实 git 报错文本的判定：缺失 stage 与真实故障必须区分开。
+    #[test]
+    fn missing_stage_error_classification() {
+        // 真实 git 在 stage 缺失时的报错。
+        assert!(is_missing_stage_error(
+            "fatal: path 'f.txt' is in the index, but not at stage 3",
+            3
+        ));
+        assert!(is_missing_stage_error(
+            "fatal: path 'f.txt' exists on disk, but not in 'MERGE_HEAD'",
+            3
+        ));
+        assert!(is_missing_stage_error(
+            "fatal: path 'f.txt' does not exist in 'MERGE_HEAD'",
+            3
+        ));
+        assert!(is_missing_stage_error(
+            "fatal: Path 'f.txt' does not exist in 'HEAD'",
+            1
+        ));
+        assert!(is_missing_stage_error(
+            "fatal: path 'f.txt' does not exist (neither on disk nor in the index)",
+            2
+        ));
+
+        // 报错点名的是**别的** stage → 当前 stage 的失败另有原因，必须是真错误。
+        assert!(!is_missing_stage_error(
+            "fatal: path 'f.txt' is in the index, but not at stage 3",
+            1
+        ));
+
+        // 与 stage 无关的故障（仓库损坏、对象缺失）不能当成「缺失」。
+        assert!(!is_missing_stage_error(
+            "fatal: bad object HEAD",
+            1
+        ));
+        assert!(!is_missing_stage_error(
+            "error: object file .git/objects/ab/cdef is empty",
+            2
+        ));
+        assert!(!is_missing_stage_error("", 1));
+    }
+
+    /// 路径完全不存在时，三个 stage 都缺失 → 区域为空而不是报错。
+    #[test]
+    fn nonexistent_path_yields_empty_merge_file() {
+        let repo = ConflictRepo::new("nonexistent");
+        repo.write("a.txt", "a\n");
+        repo.commit_all("base");
+
+        let mf = repo.open().merge_file("no-such-file.txt").expect("不应报错");
+        assert!(mf.regions.is_empty());
+        assert!(!mf.is_binary);
+        assert_eq!(mf.unresolved_count(), 0);
     }
 
     #[test]

@@ -46,9 +46,15 @@ impl WatchEventBatch {
 /// 仓库监听器。
 ///
 /// 内部持有 `notify` 的 watcher 与接收端；调用 [`Self::next_batch`] 阻塞取批。
-/// 丢弃该结构即停止监听。
+///
+/// **切仓时必须显式 [`Self::shutdown`] 或 drop。** notify 的后端线程（macOS 是
+/// FSEvents 的 runloop、Linux 是 inotify 的 epoll 线程）会一直持有目标目录的
+/// 文件描述符；不回收的话，频繁切换仓库会线性累积线程与 fd，最终把进程拖垮，
+/// 而且被监控的目录在某些平台上还会因此无法删除。
 pub struct RepoWatcher {
-    _watcher: notify::RecommendedWatcher,
+    /// `Option` 是为了让 `shutdown()` 能提前把它 drop 掉：仅靠结构体自身的
+    /// drop 无法在「还持有 self」时释放内部 watcher。
+    watcher: Option<notify::RecommendedWatcher>,
     rx: Receiver<Event>,
     root: PathBuf,
 }
@@ -74,10 +80,24 @@ impl RepoWatcher {
             .map_err(std::io::Error::other)?;
 
         Ok(Self {
-            _watcher: watcher,
+            watcher: Some(watcher),
             rx,
             root,
         })
+    }
+
+    /// 立即停止监听并释放后端线程与文件句柄。
+    ///
+    /// 幂等：重复调用只会在第一次真正释放。切仓时应当显式调用，
+    /// 而不是依赖 drop —— 上层往往把 watcher 放进 `Arc` 共享给读线程，
+    /// 最后一个引用消失的时机不可控，显式关闭能让回收时机确定下来。
+    pub fn shutdown(&mut self) {
+        self.watcher = None;
+    }
+
+    /// 监听是否仍然生效（用于上层断言回收完成）。
+    pub fn is_active(&self) -> bool {
+        self.watcher.is_some()
     }
 
     pub fn root(&self) -> &Path {
@@ -129,6 +149,15 @@ impl RepoWatcher {
     }
 }
 
+impl Drop for RepoWatcher {
+    fn drop(&mut self) {
+        // 显式置空而不是什么都不做：notify 的 watcher 在 drop 时会停止监听，
+        // 这里先置空只是为了把「回收」这件事写成明确的意图，并保证
+        // `is_active()` 在 drop 前被观测到时语义一致。
+        self.watcher = None;
+    }
+}
+
 #[derive(Default)]
 struct BatchAccumulator {
     paths: std::collections::BTreeSet<String>,
@@ -148,6 +177,21 @@ impl BatchAccumulator {
                 Some(rel) => rel,
                 None => continue,
             };
+
+            // 锁文件必须在白名单判断**之前**拦掉，顺序不能反。
+            // `.git/index.lock` 不匹配 `is_git_state_path`（白名单里只有
+            // `.git/index`），会落到 `is_noise` 被过滤 —— 但那是「碰巧被挡住」，
+            // 依赖 `.git/` 前缀规则。一旦将来为了别的需求放宽 `.git` 前缀过滤，
+            // 放行名单里的 `.git/HEAD` 与 `.git/index` 就会让携带 `.lock` 后缀的
+            // 兄弟路径一并漏过。这里显式判定，把这个不变量从巧合变成契约。
+            //
+            // 为什么 `.git/*.lock` 绝对不能放行：我们自己的 `git apply` /
+            // `git add` 每次都会短暂创建 `.git/index.lock`。若它触发事件 →
+            // 界面刷新 → 又发起写操作 → 再创建 `.git/index.lock`，
+            // 就形成自激循环，CPU 与事件洪泛会一起爆掉。
+            if is_git_lock_file(&rel) {
+                continue;
+            }
 
             if is_git_state_path(&rel) {
                 self.git_state_changed = true;
@@ -213,8 +257,23 @@ fn is_git_state_path(rel: &str) -> bool {
         .any(|p| rel == *p || rel.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
 }
 
+/// 是否为 git 的临时锁文件（`.git/index.lock`、`.git/refs/heads/main.lock` 等）。
+///
+/// 覆盖 `.git` 下**任意深度**的 `*.lock`，而不是只匹配 `.git/index.lock`：
+/// 不同的 git 子命令会锁在不同的引用上（`git commit` 锁 `HEAD.lock`，
+/// `git branch -D` 锁 `refs/heads/<name>.lock`），只列固定几个必然漏。
+fn is_git_lock_file(rel: &str) -> bool {
+    rel.starts_with(".git/") && rel.ends_with(".lock")
+}
+
 /// 噪声路径：构建产物、依赖缓存与 `.git` 大对象目录。
 fn is_noise(rel: &str) -> bool {
+    // 锁文件优先判定：`.git` 深层也可能出现锁（`refs/heads/main.lock`
+    // 由 `git branch`/`git commit` 创建），一律不算用户可见变更。
+    if is_git_lock_file(rel) {
+        return true;
+    }
+
     // `.git` 下除已知状态文件外的内容一律忽略（objects、logs 等量极大）。
     if rel == ".git" || rel.starts_with(".git/") {
         return true;
@@ -354,6 +413,142 @@ mod tests {
         acc.push(&ev, root);
 
         assert!(acc.finish().is_bulk);
+    }
+
+    /// `.git` 下的锁文件必须被完全过滤掉，且不能置位 `git_state_changed`。
+    ///
+    /// 这是一个自激循环风险点：`git apply` / `git add` 自身会
+    /// 创建 `.git/index.lock`，若该事件被当成「git 状态变了」推给界面，
+    /// 界面刷新又会触发下一次写操作，如此往复。
+    #[test]
+    fn git_lock_files_are_filtered_and_do_not_flag_state() {
+        let root = Path::new("/repo");
+        let mut acc = BatchAccumulator::default();
+
+        let ev = Event {
+            kind: EventKind::Create(notify::event::CreateKind::File),
+            paths: vec![
+                PathBuf::from("/repo/.git/index.lock"),
+                PathBuf::from("/repo/.git/HEAD.lock"),
+                PathBuf::from("/repo/.git/refs/heads/main.lock"),
+                PathBuf::from("/repo/.git/packed-refs.lock"),
+            ],
+            ..Event::default()
+        };
+        acc.push(&ev, root);
+
+        let batch = acc.finish();
+        assert!(
+            !batch.git_state_changed,
+            "锁文件不应被当成 git 状态变更 -> {:?}",
+            batch
+        );
+        assert!(batch.paths.is_empty(), "锁文件不应进入 paths -> {:?}", batch);
+        assert!(batch.is_empty(), "整批应当是空的");
+    }
+
+    /// drop / `shutdown()` 之后必须真正停掉后端监听。
+    ///
+    /// 为什么用「临时目录能否立刻删除」这个可观测性质来验证：`next_batch`
+    /// 需要 `&self`（结构体仍活着），无法在 drop 之后再调用它断言收不到事件。
+    /// 而文件句柄/后端线程是否残留，最直接的外部表现就是目录还能不能被删除 ——
+    /// macOS FSEvents 在仍有监听者持有目录时，删除会偶发失败或残留空目录。
+    ///
+    /// 该断言在「监听已正确回收」时必然成立；若 notify 的后端线程泄漏，
+    /// 反复创建/销毁 watcher 会累积 fd 与线程，这里也会更早暴露。
+    #[test]
+    fn drop_releases_watcher_and_allows_directory_removal() {
+        let dir = std::env::temp_dir().join(format!(
+            "jetgit_watcher_drop_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create watch dir");
+        std::fs::write(dir.join("seed.txt"), "seed\n").expect("write seed");
+
+        {
+            let mut watcher = RepoWatcher::new(&dir).expect("start watcher");
+            assert!(watcher.is_active(), "刚创建时应处于监听状态");
+            // 先消费掉创建 watcher 时可能产生的事件，避免干扰后续判断。
+            let _ = watcher.next_batch(Duration::from_millis(150));
+
+            watcher.shutdown();
+            assert!(!watcher.is_active(), "shutdown 后不应再是监听状态");
+        }
+
+        // drop 之后目录必须可以删除：这是「没有遗留句柄」的直接证据。
+        std::fs::remove_dir_all(&dir).expect("drop 后目录应可立即删除");
+        assert!(!dir.exists());
+    }
+
+    /// 反复创建 / 销毁 watcher 不应累积泄漏（回归：切仓场景）。
+    #[test]
+    fn repeated_watcher_lifecycle_does_not_leak() {
+        let dir = std::env::temp_dir().join(format!(
+            "jetgit_watcher_leak_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create watch dir");
+
+        for i in 0..8 {
+            let mut w = RepoWatcher::new(&dir).expect("start watcher");
+            assert!(w.is_active());
+            std::fs::write(dir.join(format!("f{i}.txt")), b"x").expect("write");
+            // 给后端一点时间投递事件，模拟真实的短暂使用。
+            let _ = w.next_batch(Duration::from_millis(80));
+            w.shutdown();
+        }
+
+        std::fs::remove_dir_all(&dir).expect("多次创建销毁后目录仍应可删除");
+    }
+
+    #[test]
+    fn git_lock_file_predicate_covers_nested_and_root_level() {
+        for p in [
+            ".git/index.lock",
+            ".git/HEAD.lock",
+            ".git/MERGE_HEAD.lock",
+            ".git/refs/heads/main.lock",
+            ".git/refs/tags/v1.lock",
+            ".git/config.lock",
+        ] {
+            assert!(is_git_lock_file(p), "{p} 应被识别为 git 锁文件");
+        }
+
+        // 反例：非 `.git` 目录下的 `.lock`（如 Cargo.lock 派生文件）不是 git 锁。
+        for p in ["src/a.lock", "Cargo.lock", ".gitignore", ".git/index"] {
+            assert!(!is_git_lock_file(p), "{p} 不应被识别为 git 锁文件");
+        }
+    }
+
+    /// 状态文件与它的锁文件出现在同一事件里：只有状态文件生效。
+    ///
+    /// 关键断言是「一次真实写入产生的 index + index.lock 事件对，最终只记一个
+    /// 状态变更位」—— 若锁文件也参与，UI 会看到两次刷新信号。
+    #[test]
+    fn state_file_and_its_lock_in_same_event_are_merged() {
+        let mut acc = BatchAccumulator::default();
+
+        let ev = Event {
+            kind: EventKind::Modify(notify::event::ModifyKind::Any),
+            paths: vec![
+                PathBuf::from("/repo/.git/index"),
+                PathBuf::from("/repo/.git/index.lock"),
+            ],
+            ..Event::default()
+        };
+        acc.push(&ev, Path::new("/repo"));
+
+        let batch = acc.finish();
+        assert!(batch.git_state_changed, "index 本身应置位状态变更");
+        assert!(
+            batch.paths.is_empty(),
+            "状态文件走独立通道，锁文件应被丢弃: {:?}",
+            batch
+        );
     }
 
     #[test]

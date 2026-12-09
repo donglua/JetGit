@@ -38,21 +38,15 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const READER_GRACE: Duration = Duration::from_millis(200);
 
 /// 命令的超时类别。只影响「用哪档默认超时」，不改变命令语义。
+///
+/// 公开是为了让上层能用 [`GitRepo::run_logged_with_timeout`] 执行自定义命令时
+/// 自行声明「这条要访问远端」，从而拿到更宽松的超时。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TimeoutClass {
+pub enum TimeoutClass {
     /// 纯本地操作。
     Read,
     /// 访问远端：延迟不可控，且鉴权可能挂死。
     Network,
-}
-
-impl TimeoutClass {
-    fn default_duration(self) -> Duration {
-        match self {
-            Self::Read => DEFAULT_READ_TIMEOUT,
-            Self::Network => DEFAULT_NETWORK_TIMEOUT,
-        }
-    }
 }
 
 /// 给命令注入「绝不允许交互式输入」的环境变量。
@@ -134,6 +128,18 @@ impl GitRepo {
         }
 
         let top = String::from_utf8(output.stdout)?.trim().to_string();
+        // **必须校验仓库根非空。** 这条防线来自一次真实事故：某版本里
+        // `rev-parse` 的 stdout 因 stdio 未接管而丢失，`top` 变成空串，
+        // 而 `git -C ""` 的含义是「用当前目录」—— 于是所有后续命令都悄悄
+        // 作用到了**宿主进程自己的仓库**上，测试中的 `commit`/`switch`/`amend`
+        // 直接改坏了开发者的工作副本。空根一经发现立即失败，绝不进入后续流程。
+        if top.is_empty() {
+            return Err(GitError::CommandFailed {
+                code: output.status.code(),
+                stderr: "rev-parse --show-toplevel 返回了空路径，拒绝以当前目录作为仓库根"
+                    .to_string(),
+            });
+        }
         Ok(Self {
             root: PathBuf::from(top),
             git_program,
@@ -450,6 +456,10 @@ fn run_command_with_timeout(
 ) -> Result<Output> {
     // 统一在底层兜底：即使某个调用点忘了走 `git_command()`，也不会拿到可交互终端。
     inject_noninteractive_env(&mut cmd);
+    // `spawn()` 的 stdio 默认是 inherit（与 `output()` 不同！）。必须在这里显式接管，
+    // 否则 stdout 会直接打到宿主进程终端，`Output.stdout` 拿到空串 —— 表现为
+    // `rev-parse --show-toplevel` 成功但仓库根为空。
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(GitError::Io)?;
 
@@ -889,6 +899,45 @@ mod tests {
         assert_eq!(adds, vec!["keep"]);
     }
 
+    /// 事故回归：`rev-parse` 返回空路径时必须直接失败，绝不能回退到当前目录。
+    ///
+    /// 背景（真实发生过的破坏）：某版本里 `Command::spawn()` 的 stdio 未被接管，
+    /// stdout 直接继承宿主进程终端，`rev-parse --show-toplevel` 的 stdout 于是
+    /// 读成空串。而 `git -C ""` 的语义是「使用当前工作目录」，这让测试里所有
+    /// `commit` / `switch` / `amend` 都作用到了开发者本人的仓库上，凭空造出
+    /// 若干垃圾提交并移动了分支指针。
+    ///
+    /// 空根是**绝不该出现**的状态，因此用「立即报错」把它变成响亮的失败。
+    #[test]
+    fn empty_toplevel_is_rejected_instead_of_falling_back_to_cwd() {
+        let dir = std::env::temp_dir().join(format!(
+            "jetgit_core_emptyroot_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 假 git：rev-parse 成功但**什么都不输出**（模拟 stdout 丢失）。
+        let fake = dir.join("empty-git.sh");
+        fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&fake).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&fake, perms).unwrap();
+        }
+
+        let res = GitRepo::open_with_git(&dir, fake.to_string_lossy().into_owned());
+        assert!(
+            matches!(res, Err(GitError::CommandFailed { .. })),
+            "空仓库根必须被拒绝，实际: {res:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn rejects_non_repository_path() {
         let dir = std::env::temp_dir().join(format!("jetgit_core_notrepo_{}", std::process::id()));
@@ -1055,6 +1104,401 @@ mod tests {
         gr.unstage_lines(&staged, &select_entire_file(&staged))
             .expect("unstage CRLF line");
         assert!(gr.diff_file("win.txt", true, 3).unwrap().is_none());
+    }
+
+    /// 写一个「能通过 rev-parse、其它子命令都睡 `sleep_secs` 秒」的假 git。
+    ///
+    /// 为什么不直接 `sh -c 'sleep 5'`：`GitRepo::open_with_git` 会先跑
+    /// `rev-parse --show-toplevel` 定位仓库根，假 git 必须让这一步成功返回，
+    /// 之外的命令才进入「模拟挂死」分支。
+    fn write_fake_git(dir: &Path, sleep_secs: u32) -> PathBuf {
+        let path = dir.join("fake-git.sh");
+        let script = format!(
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+             *rev-parse*--show-toplevel*)\n\
+             \tprintf '%s\\n' \"$FAKE_GIT_ROOT\"\n\
+             \texit 0\n\
+             \t;;\n\
+             esac\n\
+             sleep {sleep_secs}\n\
+             exit 0\n",
+        );
+        fs::write(&path, script).expect("write fake git");
+        // 必须可执行，否则 spawn 直接报 Permission denied，测不到超时路径。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&path).expect("stat").permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&path, perms).expect("chmod");
+        }
+        path
+    }
+
+    /// 核心回归：网络/鉴权挂死时，命令必须在超时后返回 `Err(Timeout)`，
+    /// 而不是一直等下去。这是「就不该让 push 把写队列锁死」的第一道防线。
+    #[test]
+    fn hanging_command_returns_timeout_error() {
+        let repo_dir = TempRepo::new("timeout_hang");
+        let fake = write_fake_git(repo_dir.path(), 5);
+
+        // 把假 git 的 rev-parse 指向真实仓库根，让它能成功「打开」。
+        std::env::set_var("FAKE_GIT_ROOT", repo_dir.path());
+        let repo = GitRepo::open_with_git(repo_dir.path(), fake.to_string_lossy().into_owned())
+            .expect("fake git should satisfy rev-parse")
+            .with_timeout(Duration::from_millis(200));
+
+        let started = std::time::Instant::now();
+        let res = repo.run_logged(&["push"]);
+        let elapsed = started.elapsed();
+
+        match res {
+            Err(GitError::Timeout {
+                command,
+                timeout_ms,
+                stderr,
+            }) => {
+                assert!(command.contains("push"), "命令描述应包含子命令: {command}");
+                assert_eq!(timeout_ms, 200, "应回显实际生效的超时");
+                let _ = stderr; // 假 git 不产出 stderr，这里只要求字段存在。
+            }
+            other => panic!("应返回 Timeout 错误，实际: {other:?}"),
+        }
+
+        // 5 秒的 sleep 必须在 200ms 量级被砍断；给足调度余量但远小于 5 秒。
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "超时未生效，耗时 {elapsed:?}"
+        );
+    }
+
+    /// 超时后写队列必须能立刻再用（不残留锁）。
+    ///
+    /// 这条对应一个真实风险：一个挂死的 `push` 若在
+    /// `run_exclusive` 里返回 `Ok(success:false)`，锁会被释放但语义上仍算「正常」，
+    /// 调用方可能继续排队等待；返回 `Err` 并让排他区退出才是正确解锁路径。
+    #[test]
+    fn timeout_releases_write_queue_for_immediate_reuse() {
+        let repo_dir = TempRepo::new("timeout_unlock");
+        let fake = write_fake_git(repo_dir.path(), 5);
+        std::env::set_var("FAKE_GIT_ROOT", repo_dir.path());
+
+        let queue = Arc::new(RepoWriteQueue::new());
+        let repo = GitRepo::open_with_git(repo_dir.path(), fake.to_string_lossy().into_owned())
+            .expect("open with fake git")
+            .with_timeout(Duration::from_millis(150))
+            .with_write_queue(queue.clone());
+
+        // 在排他区内执行会挂死的命令，预期超时返回 Err。
+        let res = repo.run_exclusive(|| repo.run_logged(&["fetch"]).map(|_| ()));
+        assert!(
+            matches!(res, Err(GitError::Timeout { .. })),
+            "排他区内超时应返回 Timeout，实际: {res:?}"
+        );
+
+        // 立即再次获取同一仓库的写锁：若上一把锁没释放，这里会永久阻塞，
+        // 测试整体超时失败（这也是最直观的「不残留锁」证据）。
+        let started = std::time::Instant::now();
+        let got = queue.with_write(&repo.root().to_string_lossy(), || Ok(7));
+        assert_eq!(got.unwrap(), 7, "超时后应立即重新取得写锁");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "重新获取写锁耗时过长，疑似未释放: {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// 非交互环境变量必须真的注入到每个 git 子进程里。
+    ///
+    /// 直接断言 `Command::get_envs()`，比「跑一个回显脚本」更精确：
+    /// 能验证到「构造出的命令」这一层，不依赖具体某个子命令的参数拼接。
+    #[test]
+    fn git_command_injects_noninteractive_env() {
+        let repo_dir = TempRepo::new("env_inject");
+        let repo = GitRepo::open(repo_dir.path()).expect("open repo");
+        let cmd = repo.git_command();
+
+        let envs: std::collections::HashMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            envs.get("GIT_TERMINAL_PROMPT"),
+            Some(&Some("0".to_string())),
+            "必须禁止 git 在终端索要凭据"
+        );
+        assert_eq!(envs.get("GIT_ASKPASS"), Some(&Some("echo".to_string())));
+        assert_eq!(
+            envs.get("GCM_INTERACTIVE"),
+            Some(&Some("never".to_string()))
+        );
+        assert_eq!(envs.get("SSH_ASKPASS"), Some(&Some("echo".to_string())));
+    }
+
+    /// 端到端验证：假 git 把 `$GIT_TERMINAL_PROMPT` 回显到 stdout，
+    /// 证明环境变量真的传到了子进程，而不只是躺在 `Command` 结构里。
+    #[test]
+    fn env_vars_reach_the_child_process() {
+        let repo_dir = TempRepo::new("env_child");
+        let path = repo_dir.path().join("echo-git.sh");
+        // 回显环境变量后成功退出，等价于「一条什么都不做的 git 命令」。
+        fs::write(
+            &path,
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+             *rev-parse*--show-toplevel*) printf '%s\\n' \"$FAKE_GIT_ROOT\"; exit 0 ;;\n\
+             esac\n\
+             printf 'PROMPT=%s_ASKPASS=%s_GCM=%s' \"$GIT_TERMINAL_PROMPT\" \"$GIT_ASKPASS\" \"$GCM_INTERACTIVE\"\n\
+             exit 0\n",
+        )
+        .expect("write echo git");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&path, perms).unwrap();
+        }
+
+        std::env::set_var("FAKE_GIT_ROOT", repo_dir.path());
+        let repo = GitRepo::open_with_git(repo_dir.path(), path.to_string_lossy().into_owned())
+            .expect("open with echo git");
+
+        let out = repo.run_logged(&["status"]).expect("run echo git");
+        assert!(out.success);
+        assert_eq!(out.stdout, "PROMPT=0_ASKPASS=echo_GCM=never");
+    }
+
+    /// CRLF 跨 Hunk **多行**选择：同时选中 Hunk0 与 Hunk1 各一行。
+    ///
+    /// 现有 `crlf_cross_hunk_line_stage_then_unstage_roundtrip` 只覆盖
+    /// 「单行暂存 + 整文件 unstage」，无法暴露「两个 Hunk 的累积偏移同时参与
+    /// 计算」时的 CR 丢失与行号漂移。这里一次选中两个 Hunk 的行，确保
+    /// `cumulative_delta` 在两处都生效后仍然字节精确。
+    #[test]
+    fn crlf_multi_hunk_multi_line_stage_keeps_exact_lines() {
+        let repo = TempRepo::new("crlf_multi");
+        repo.git(&["config", "core.autocrlf", "false"]);
+        let base = (1..=12)
+            .map(|i| format!("line{i}\r\n"))
+            .collect::<String>();
+        repo.write("win.txt", &base);
+        repo.commit_all("init crlf");
+
+        // 两处彼此分离的改动，中间隔够多行以确保拆成两个 Hunk：
+        // Hunk0 在第 2 行后插入，Hunk1 在第 11 行后插入。
+        let modified = "line1\r\nline2\r\nADD_A\r\nline3\r\nline4\r\nline5\r\nline6\r\nline7\r\nline8\r\nline9\r\nline10\r\nline11\r\nADD_B\r\nline12\r\n";
+        repo.write("win.txt", modified);
+
+        let gr = GitRepo::open(repo.path()).unwrap();
+        let wt = gr.diff_file("win.txt", false, 3).unwrap().expect("worktree diff");
+        assert_eq!(wt.hunks.len(), 2, "应拆成两个 Hunk");
+
+        // 分别取 Hunk0 与 Hunk1 的目标新增行（新文件行号）。
+        let pick = |content: &str| {
+            wt.hunks
+                .iter()
+                .flat_map(|h| h.lines.iter())
+                .find(|l| l.kind == DiffLineKind::Add && l.content == content)
+                .and_then(|l| l.new_lineno)
+                .unwrap_or_else(|| panic!("找不到新增行 {content:?}"))
+        };
+        let line_a = pick("ADD_A\r");
+        let line_b = pick("ADD_B\r");
+
+        // 断言两行确实落在不同 Hunk，否则这个测试就退化成了单 Hunk 用例。
+        let hunk_of = |lineno: usize| {
+            wt.hunks
+                .iter()
+                .find(|h| {
+                    h.lines
+                        .iter()
+                        .any(|l| l.new_lineno == Some(lineno) && l.kind == DiffLineKind::Add)
+                })
+                .map(|h| h.index)
+                .expect("定位 Hunk")
+        };
+        assert_ne!(hunk_of(line_a), hunk_of(line_b), "两行应分属不同 Hunk");
+
+        let sel = select_by_file_lines(
+            &wt,
+            &HashSet::new(),
+            &HashSet::from([line_a, line_b]),
+        );
+        gr.stage_lines_fresh("win.txt", |_| sel.clone())
+            .expect("跨 Hunk 暂存两行");
+
+        // `git diff --cached` 必须恰好包含这两行，且都带 `\r`。
+        let staged = gr.diff_file("win.txt", true, 3).unwrap().expect("staged diff");
+        let staged_adds: Vec<&str> = staged
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .filter(|l| l.kind == DiffLineKind::Add)
+            .map(|l| l.content.as_str())
+            .collect();
+        assert_eq!(
+            staged_adds,
+            vec!["ADD_A\r", "ADD_B\r"],
+            "暂存区应恰好是这两行且保留 CR"
+        );
+        // 未暂存部分应只剩下原文件内容，没有任何新增行。
+        let remaining = gr.diff_file("win.txt", false, 3).unwrap();
+        if let Some(rem) = remaining {
+            let rem_adds = rem
+                .hunks
+                .iter()
+                .flat_map(|h| h.lines.iter())
+                .filter(|l| l.kind == DiffLineKind::Add)
+                .count();
+            assert_eq!(rem_adds, 0, "工作区不应还有未暂存的新增行");
+        }
+
+        // Unstage 后 index 回到 HEAD 状态。
+        gr.unstage_lines(&staged, &select_entire_file(&staged))
+            .expect("unstage 全部");
+        assert!(gr.diff_file("win.txt", true, 3).unwrap().is_none());
+    }
+
+    /// Unstage 后工作区文件必须**字节级**还原，CRLF 一个字节都不能少。
+    ///
+    /// 用 `fs::read` 直接比对字节而不是读成 String 再比：后者会把
+    /// `\r\n` 与 `\n` 的差异藏进 `to_string` 的宽松比较里，
+    /// 而「CRLF 被静默改写成 LF」正是这类测试要抓的核心缺陷。
+    #[test]
+    fn crlf_unstage_restores_worktree_bytes_exactly() {
+        let repo = TempRepo::new("crlf_bytes");
+        repo.git(&["config", "core.autocrlf", "false"]);
+        let base = (1..=10)
+            .map(|i| format!("line{i}\r\n"))
+            .collect::<String>();
+        repo.write("win.txt", &base);
+        repo.commit_all("init crlf");
+
+        let modified = "line1\r\nline2_mod\r\nline3\r\nline4\r\nline5\r\nline6\r\nline7\r\nline8\r\nline9\r\nline9_extra\r\nline10\r\n";
+        repo.write("win.txt", modified);
+        // 工作区在修改后的真实字节，作为对照基准。
+        let worktree_bytes = fs::read(repo.path().join("win.txt")).unwrap();
+        assert_eq!(worktree_bytes, modified.as_bytes());
+
+        let gr = GitRepo::open(repo.path()).unwrap();
+        let wt = gr.diff_file("win.txt", false, 3).unwrap().unwrap();
+
+        // 暂存 Hunk1 的那一行，再整体 unstage。
+        let target = wt
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .find(|l| l.kind == DiffLineKind::Add && l.content == "line9_extra\r")
+            .and_then(|l| l.new_lineno)
+            .expect("定位 CRLF 新增行");
+        let sel = select_by_file_lines(&wt, &HashSet::new(), &HashSet::from([target]));
+        gr.stage_lines(&wt, &sel).expect("暂存单行");
+
+        let staged = gr.diff_file("win.txt", true, 3).unwrap().expect("staged diff");
+        gr.unstage_lines(&staged, &select_entire_file(&staged))
+            .expect("unstage");
+
+        // 关键断言：工作区字节必须与暂存前完全一致（含每一个 \r\n）。
+        let after = fs::read(repo.path().join("win.txt")).unwrap();
+        assert_eq!(
+            after, worktree_bytes,
+            "unstage 不得改动工作区字节（期望 CRLF 原样保留）"
+        );
+        // 再显式检查一次：每个 LF 都必须紧跟在 CR 之后，即没有哪一行被降级成裸 LF。
+        // 这是「CRLF 被静默改写」最直接的判据 —— 只比对总字节数会漏掉
+        // 「CR 数量对但错位」这种更隐蔽的损坏。
+        let cr_count = after.iter().filter(|b| **b == b'\r').count();
+        let lf_count = after.iter().filter(|b| **b == b'\n').count();
+        assert_eq!(cr_count, lf_count, "每个 LF 前都应有 CR，实际 CR={cr_count} LF={lf_count}");
+        let bare_lf = after
+            .windows(2)
+            .filter(|w| w[1] == b'\n' && w[0] != b'\r')
+            .count();
+        assert_eq!(bare_lf, 0, "不应存在裸 LF（CRLF 被降级的证据）");
+    }
+
+    /// CRLF **且**无末尾换行符的组合：补丁合成的两个经典陷阱叠加。
+    ///
+    /// 无末尾换行会让 `\ No newline at end of file` 标记与 `\r` 同时出现在
+    /// Hunk 体里，行号与标记任一处理不当都会产出对不上的补丁。
+    #[test]
+    fn crlf_without_trailing_newline_roundtrips() {
+        let repo = TempRepo::new("crlf_nonewline");
+        repo.git(&["config", "core.autocrlf", "false"]);
+        // 注意：最后一行没有 `\r\n`，前两行有。
+        repo.write("w.txt", "alpha\r\nbeta\r\ngamma\r\ndelta");
+        repo.commit_all("init crlf no trailing newline");
+
+        repo.write("w.txt", "alpha\r\nBETA\r\ngamma\r\ndelta");
+        let modified_bytes = fs::read(repo.path().join("w.txt")).unwrap();
+
+        let gr = GitRepo::open(repo.path()).unwrap();
+        let wt = gr.diff_file("w.txt", false, 3).unwrap().expect("worktree diff");
+
+        // 无末尾换行应在 diff 里被标记出来。
+        assert!(
+            wt.hunks
+                .iter()
+                .flat_map(|h| h.lines.iter())
+                .any(|l| l.no_newline),
+            "diff 应标记缺失的末尾换行"
+        );
+
+        // 只暂存 `beta -> BETA` 这个替换对（删除行 + 新增行）。
+        let sel = select_by_file_lines(
+            &wt,
+            &HashSet::from([2usize]), // 旧文件第 2 行 = "-beta\r"
+            &HashSet::new(),
+        );
+        let add_lineno = wt
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .find(|l| l.kind == DiffLineKind::Add && l.content == "BETA\r")
+            .and_then(|l| l.new_lineno)
+            .expect("定位新增行");
+        let mut sel = sel;
+        for (hunk, lines) in select_by_file_lines(&wt, &HashSet::new(), &HashSet::from([add_lineno])) {
+            sel.entry(hunk).or_default().extend(lines);
+        }
+
+        gr.stage_lines(&wt, &sel).expect("暂存 CRLF 无尾换行的替换对");
+
+        let staged = gr.diff_file("w.txt", true, 3).unwrap().expect("staged diff");
+        let deletes: Vec<&str> = staged
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .filter(|l| l.kind == DiffLineKind::Delete)
+            .map(|l| l.content.as_str())
+            .collect();
+        let adds: Vec<&str> = staged
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .filter(|l| l.kind == DiffLineKind::Add)
+            .map(|l| l.content.as_str())
+            .collect();
+        assert_eq!(deletes, vec!["beta\r"], "删除行应保留 CR");
+        assert_eq!(adds, vec!["BETA\r"], "新增行应保留 CR");
+
+        // unstage 后工作区字节完全还原。
+        gr.unstage_lines(&staged, &select_entire_file(&staged))
+            .expect("unstage");
+        let after = fs::read(repo.path().join("w.txt")).unwrap();
+        assert_eq!(after, modified_bytes, "工作区字节应原样保留");
+        assert!(
+            !after.ends_with(b"\n"),
+            "末尾换行符缺失这一性质必须保持"
+        );
     }
 
     #[test]
