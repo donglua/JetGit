@@ -8,6 +8,7 @@ import {
 import DialogHost from "../../components/DialogHost";
 import NotificationHost from "../../components/NotificationHost";
 import SplitPane from "../../components/SplitPane";
+import { TooltipHost } from "../../components/Tooltip";
 import { IconButton } from "../../components/ui";
 import { useAiStore } from "../../stores/aiStore";
 import { confirmAction } from "../../stores/dialogStore";
@@ -326,6 +327,7 @@ export default function WorkbenchLayout() {
     {findInFilesVisible && activeRepo && <Suspense fallback={null}><FindInFilesDialog /></Suspense>}
     <DialogHost />
     <NotificationHost />
+    <TooltipHost />
     {dragActive && <div
       aria-hidden="true"
       className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center border-2 border-dashed border-accent bg-editor/70"

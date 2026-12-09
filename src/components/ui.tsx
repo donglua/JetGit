@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from "react";
 import { Check, ChevronDown, Minus, type LucideIcon } from "lucide-react";
+import { useTooltip } from "./Tooltip";
 
 const join = (...classes: Array<string | false | undefined>) => classes.filter(Boolean).join(" ");
 
@@ -8,6 +9,7 @@ const buttonVariants = {
   secondary: "border-line-strong bg-chrome text-primary hover:bg-hover",
   ghost: "border-transparent text-secondary hover:bg-hover hover:text-primary",
   danger: "border-danger/30 bg-danger/10 text-danger hover:bg-danger/20",
+  warning: "border-warning/40 bg-warning/15 text-warning hover:bg-warning/25",
 };
 
 const buttonSizes = {
@@ -21,11 +23,15 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   size?: keyof typeof buttonSizes;
 };
 
-export function Button({ variant = "secondary", size = "md", className, type = "button", ...props }: ButtonProps) {
+export function Button({ variant = "secondary", size = "md", className, type = "button", title, ...props }: ButtonProps) {
+  const tooltip = useTooltip(typeof title === "string" ? title : undefined);
   return <button
     type={type}
+    title={undefined}
+    ref={(node) => { tooltip.ref.current = node; }}
+    {...tooltip.handlers}
     className={join(
-      "inline-flex max-w-full shrink-0 items-center justify-center rounded-md border font-medium transition-[background-color,border-color,color,transform] duration-150 [&_svg]:shrink-0 motion-safe:active:translate-y-px disabled:pointer-events-none disabled:opacity-40",
+      "inline-flex max-w-full shrink-0 items-center justify-center rounded-md border font-medium transition-[background-color,border-color,color,transform] duration-[var(--motion-fast)] [&_svg]:shrink-0 motion-safe:active:translate-y-px disabled:pointer-events-none disabled:opacity-40",
       buttonVariants[variant],
       buttonSizes[size],
       className,
@@ -40,14 +46,18 @@ type IconButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   size?: "sm" | "md" | "lg";
 };
 
-export function IconButton({ label, selected = false, size = "md", className, type = "button", ...props }: IconButtonProps) {
+export function IconButton({ label, selected = false, size = "md", className, type = "button", title, ...props }: IconButtonProps) {
+  const tooltipText = typeof title === "string" ? title : label;
+  const tooltip = useTooltip(tooltipText);
   return <button
     type={type}
     aria-label={label}
-    title={label}
+    title={undefined}
+    ref={(node) => { tooltip.ref.current = node; }}
+    {...tooltip.handlers}
     aria-pressed={props.onClick ? selected || undefined : undefined}
     className={join(
-      "inline-flex shrink-0 items-center justify-center rounded-md border transition-[background-color,border-color,color,transform] duration-150 hover:bg-hover hover:text-primary motion-safe:active:translate-y-px",
+      "hit-target inline-flex shrink-0 items-center justify-center rounded-md border transition-[background-color,border-color,color,transform] duration-[var(--motion-fast)] hover:bg-hover hover:text-primary motion-safe:active:translate-y-px",
       size === "sm" ? "h-6 w-6" : size === "lg" ? "h-10 w-10" : "h-8 w-8",
       selected ? "border-line bg-active text-primary" : "border-transparent text-secondary",
       className,
@@ -59,8 +69,8 @@ export function IconButton({ label, selected = false, size = "md", className, ty
 export function PanelHeader({ title, count, actions, className }: { title: string; count?: number; actions?: ReactNode; className?: string }) {
   return <div className={join("flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-chrome px-3 py-1", className)}>
     <div className="flex min-w-0 items-center">
-      <h2 className="truncate text-ui font-medium leading-snug tracking-[-0.01em] text-primary">{title}</h2>
-      {count !== undefined && <span className="ml-2 min-w-5 shrink-0 rounded-full bg-hover px-1.5 py-0.5 text-center font-mono text-[10px] leading-4 text-secondary">{count}</span>}
+      <h2 className="truncate text-ui font-semibold leading-snug tracking-[0.01em] text-primary">{title}</h2>
+      {count !== undefined && <span className="tabular ml-2 min-w-5 shrink-0 rounded-full bg-hover px-1.5 py-0.5 text-center font-mono text-[10px] leading-4 text-secondary">{count}</span>}
     </div>
     {actions && <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-0.5">{actions}</div>}
   </div>;
