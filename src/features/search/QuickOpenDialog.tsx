@@ -3,6 +3,7 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEv
 import { api } from "../../api/tauri";
 import FileIcon from "../../components/FileIcon";
 import { fieldClassName, IconButton } from "../../components/ui";
+import { usePanelDrag } from "../../components/usePanelDrag";
 import { useEditorStore } from "../../stores/editorStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { fuzzyFilterPrepared, prepareFuzzyFiles } from "../../utils/fuzzyMatch";
@@ -17,6 +18,8 @@ export default function QuickOpenDialog() {
 
 function QuickOpenBody({ repo, onClose }: { repo: string; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // The panel moves on its own; the window behind it stays put.
+  const panelDrag = usePanelDrag<HTMLDialogElement>();
   const listRef = useRef<HTMLDivElement>(null);
   const [files, setFiles] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -68,14 +71,15 @@ function QuickOpenBody({ repo, onClose }: { repo: string; onClose: () => void })
 
   return (
     <dialog
-      ref={ref}
+      ref={(node) => { ref.current = node; panelDrag.panelRef.current = node; }}
+      style={panelDrag.offsetStyle}
       aria-label="Quick Open File"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
       className="fixed inset-x-0 top-0 mx-auto mt-16 w-[36rem] max-w-[calc(100%-32px)] rounded-lg border border-line-strong bg-overlay p-0 text-primary shadow-overlay backdrop:bg-editor/60"
     >
       <div onKeyDown={onKeyDown}>
-        <div className="flex items-center gap-2 border-b border-line bg-chrome p-2.5">
+        <div {...panelDrag.dragProps} data-panel-handle="" className={`flex items-center gap-2 border-b border-line bg-chrome p-2.5 select-none ${panelDrag.dragging ? "cursor-grabbing" : "cursor-grab"}`}>
           <FileSearch size={15} className="shrink-0 text-accent-text" />
           <input
             autoFocus

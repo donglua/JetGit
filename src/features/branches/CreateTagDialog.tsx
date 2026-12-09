@@ -4,6 +4,7 @@ import { Button, Checkbox, fieldClassName, IconButton } from "../../components/u
 import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { validateBranchName } from "../../utils/branchGroups";
+import { usePanelDrag } from "../../components/usePanelDrag";
 
 export default function CreateTagDialog() {
   const activeRepo = useWorkspaceStore((state) => state.activeRepo);
@@ -34,6 +35,8 @@ function CreateTagBody({
   const createTag = useGitStore((state) => state.createTag);
   const busyAction = useGitStore((state) => state.busyAction);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  // The panel moves on its own; the window behind it stays put.
+  const panelDrag = usePanelDrag<HTMLDialogElement>();
   const [name, setName] = useState("");
   const [target, setTarget] = useState(initialTarget);
   const [message, setMessage] = useState("");
@@ -64,13 +67,14 @@ function CreateTagBody({
 
   return (
     <dialog
-      ref={dialogRef}
+      ref={(node) => { dialogRef.current = node; panelDrag.panelRef.current = node; }}
+      style={panelDrag.offsetStyle}
       aria-labelledby="create-tag-title"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => { if (event.target === dialogRef.current) onClose(); }}
       className="fixed inset-0 m-auto w-[min(440px,calc(100vw-32px))] rounded-xl border border-line-strong bg-overlay p-0 text-primary shadow-overlay backdrop:bg-black/60 backdrop:backdrop-blur-[2px]"
     >
-      <div className="flex h-12 items-center gap-2 border-b border-line bg-chrome px-4">
+      <div {...panelDrag.dragProps} className={`flex h-12 items-center gap-2 border-b border-line bg-chrome px-4 select-none ${panelDrag.dragging ? "cursor-grabbing" : "cursor-grab"}`}>
         <Tag size={15} className="text-accent-text" />
         <h2 id="create-tag-title" className="text-sm font-semibold text-primary">New Tag</h2>
         <IconButton label="Close" size="sm" onClick={onClose} className="ml-auto">

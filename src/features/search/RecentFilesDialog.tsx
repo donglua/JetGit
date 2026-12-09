@@ -2,6 +2,7 @@ import { Clock, FileDiff, GitCompareArrows, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import FileIcon from "../../components/FileIcon";
 import { fieldClassName, IconButton } from "../../components/ui";
+import { usePanelDrag } from "../../components/usePanelDrag";
 import { isTabDirty, useEditorStore } from "../../stores/editorStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { formatShortcut } from "../../utils/platform";
@@ -36,6 +37,8 @@ function RecentFilesBody({ repo, onClose }: { repo: string; onClose: () => void 
   const removeRecentFile = useEditorStore((state) => state.removeRecentFile);
 
   const ref = useRef<HTMLDialogElement>(null);
+  // The panel moves on its own; the window behind it stays put.
+  const panelDrag = usePanelDrag<HTMLDialogElement>();
   const listRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
 
@@ -109,7 +112,8 @@ function RecentFilesBody({ repo, onClose }: { repo: string; onClose: () => void 
 
   return (
     <dialog
-      ref={ref}
+      ref={(node) => { ref.current = node; panelDrag.panelRef.current = node; }}
+      style={panelDrag.offsetStyle}
       aria-label="Recent Files"
       onKeyDown={onKeyDown}
       onCancel={(event) => { event.preventDefault(); onClose(); }}
@@ -117,7 +121,7 @@ function RecentFilesBody({ repo, onClose }: { repo: string; onClose: () => void 
       className="fixed inset-x-0 top-0 mx-auto mt-16 w-[36rem] max-w-[calc(100%-32px)] rounded-lg border border-line-strong bg-overlay p-0 text-primary shadow-overlay backdrop:bg-editor/60"
     >
       <div>
-        <div className="flex items-center gap-2 border-b border-line bg-chrome p-2.5">
+        <div {...panelDrag.dragProps} data-panel-handle="" className={`flex items-center gap-2 border-b border-line bg-chrome p-2.5 select-none ${panelDrag.dragging ? "cursor-grabbing" : "cursor-grab"}`}>
           <Clock size={15} className="shrink-0 text-accent-text" />
           <input
             autoFocus

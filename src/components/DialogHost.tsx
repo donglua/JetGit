@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useDialogStore, type PendingDialog } from "../stores/dialogStore";
 import { Button, fieldClassName } from "./ui";
+import { usePanelDrag } from "./usePanelDrag";
 
 export default function DialogHost() {
   const pending = useDialogStore((state) => state.pending);
@@ -11,6 +12,8 @@ export default function DialogHost() {
 function DialogBody({ pending }: { pending: PendingDialog }) {
   const resolve = useDialogStore((state) => state.resolve);
   const ref = useRef<HTMLDialogElement>(null);
+  // The panel moves on its own; the window behind it stays put.
+  const panelDrag = usePanelDrag<HTMLDialogElement>();
   const [value, setValue] = useState(() =>
     pending.kind === "prompt"
       ? pending.initialValue ?? ""
@@ -32,13 +35,14 @@ function DialogBody({ pending }: { pending: PendingDialog }) {
   const submit = () => { if (canSubmit) resolve(pending.kind === "confirm" ? true : pending.kind === "choice" ? value : trimmed); };
   const danger = (pending.kind === "confirm" && !!pending.danger) || !!selectedOption?.danger;
   return <dialog
-    ref={ref}
+    ref={(node) => { ref.current = node; panelDrag.panelRef.current = node; }}
+    style={panelDrag.offsetStyle}
     aria-labelledby="app-dialog-title"
     onCancel={(event) => { event.preventDefault(); cancel(); }}
     onClick={(event) => { if (event.target === event.currentTarget) cancel(); }}
     className="fixed inset-x-0 top-0 mx-auto mt-24 w-[26rem] max-w-[calc(100%-32px)] rounded-lg border border-line-strong bg-overlay p-0 text-primary shadow-overlay backdrop:bg-editor/60"
   >
-    <form onSubmit={(event) => { event.preventDefault(); submit(); }} className="p-5">
+    <form onSubmit={(event) => { event.preventDefault(); submit(); }} {...panelDrag.dragProps} className={`p-5 select-none ${panelDrag.dragging ? "cursor-grabbing" : "cursor-grab"}`}>
       <h2 id="app-dialog-title" className="text-ui font-semibold text-primary">{pending.title}</h2>
       {pending.message && <p className="mt-2 whitespace-pre-wrap text-ui leading-5 text-secondary">{pending.message}</p>}
       {pending.kind === "prompt" && <>

@@ -5,6 +5,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api/tauri";
 import { Badge, Button, fieldClassName, IconButton, Select } from "../../components/ui";
+import { usePanelDrag } from "../../components/usePanelDrag";
 import { useAiStore } from "../../stores/aiStore";
 import {
   MAX_FONT_SIZE, MIN_FONT_SIZE, useSettingsStore, type PullMode, type SettingsTab, type ThemeMode,
@@ -208,6 +209,8 @@ function SettingsBody({
   resetDefaults: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // The panel moves on its own; the window and the workbench behind it stay put.
+  const panelDrag = usePanelDrag<HTMLDialogElement>();
   const [gitPath, setGitPath] = useState(gitExecutable);
   const [gitVersion, setGitVersion] = useState<string | null>(null);
   const [gitError, setGitError] = useState<string | null>(null);
@@ -345,19 +348,25 @@ function SettingsBody({
 
   return (
     <dialog
-      ref={ref}
+      ref={(node) => { ref.current = node; panelDrag.panelRef.current = node; }}
       aria-labelledby="settings-title"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+      style={panelDrag.offsetStyle}
       className="fixed inset-x-0 top-0 mx-auto mt-14 flex h-[36rem] max-h-[82vh] w-[46rem] max-w-[calc(100%-32px)] flex-col rounded-lg border border-line-strong bg-overlay p-0 text-primary shadow-overlay backdrop:bg-editor/60"
     >
-      <div className="flex min-h-11 shrink-0 items-center border-b border-line bg-chrome px-4 py-1.5">
+      {/* The header is the grab handle: dragging it slides this panel alone, with
+          the window and the workbench behind it untouched. */}
+      <div
+        {...panelDrag.dragProps}
+        className={`flex min-h-11 shrink-0 items-center border-b border-line bg-chrome px-4 py-1.5 select-none ${panelDrag.dragging ? "cursor-grabbing" : "cursor-grab"}`}
+      >
         <h2 id="settings-title" className="text-ui font-semibold leading-snug text-primary">Settings</h2>
         <IconButton label="Close settings" size="sm" onClick={onClose} className="ml-auto"><X size={15} /></IconButton>
       </div>
 
       <div className="flex min-h-0 flex-1">
-        <nav aria-label="Settings sections" className="w-48 shrink-0 space-y-0.5 overflow-y-auto border-r border-line bg-chrome p-2">
+        <nav {...panelDrag.dragProps} aria-label="Settings sections" className={`w-48 shrink-0 space-y-0.5 overflow-y-auto border-r border-line bg-chrome p-2 ${panelDrag.dragging ? "cursor-grabbing" : "cursor-grab"}`}>
           {SETTINGS_TABS.map((entry) => {
             const Icon = entry.icon;
             const active = tab === entry.id;
@@ -375,7 +384,7 @@ function SettingsBody({
           })}
         </nav>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+        <div {...panelDrag.dragProps} className={`min-h-0 flex-1 space-y-4 overflow-y-auto p-4 ${panelDrag.dragging ? "cursor-grabbing" : "cursor-grab"}`}>
           {tab === "appearance" && appearancePanel}
           {tab === "git" && gitPanel}
           {tab === "ai" && <AiSettingsSection />}
@@ -383,7 +392,7 @@ function SettingsBody({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center justify-between border-t border-line bg-chrome px-4 py-3">
+      <div {...panelDrag.dragProps} className={`flex shrink-0 items-center justify-between border-t border-line bg-chrome px-4 py-3 ${panelDrag.dragging ? "cursor-grabbing" : "cursor-grab"}`}>
         <Button variant="ghost" size="sm" onClick={handleReset}><RotateCcw size={13} />Reset to Defaults</Button>
         <Button variant="primary" size="sm" onClick={onClose}>Done</Button>
       </div>

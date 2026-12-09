@@ -6,6 +6,7 @@ import { useGitStore } from "../../stores/gitStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { asAppError, type PushPreview } from "../../types/ipc";
 import { formatRelativeTime } from "../../utils/time";
+import { usePanelDrag } from "../../components/usePanelDrag";
 
 export default function PushDialog() {
   const activeRepo = useWorkspaceStore((state) => state.activeRepo);
@@ -20,6 +21,8 @@ function PushDialogBody({ repoPath, onClose }: { repoPath: string; onClose: () =
   const sync = useGitStore((state) => state.sync);
   const busyAction = useGitStore((state) => state.busyAction);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  // The panel moves on its own; the window behind it stays put.
+  const panelDrag = usePanelDrag<HTMLDialogElement>();
 
   const [remotes, setRemotes] = useState<string[]>([]);
   const [selectedRemote, setSelectedRemote] = useState<string | null>(null);
@@ -76,13 +79,14 @@ function PushDialogBody({ repoPath, onClose }: { repoPath: string; onClose: () =
 
   return (
     <dialog
-      ref={dialogRef}
+      ref={(node) => { dialogRef.current = node; panelDrag.panelRef.current = node; }}
+      style={panelDrag.offsetStyle}
       aria-labelledby="push-dialog-title"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => { if (event.target === dialogRef.current) onClose(); }}
       className="fixed inset-0 m-auto w-[min(560px,calc(100vw-32px))] rounded-xl border border-line-strong bg-overlay p-0 text-primary shadow-overlay backdrop:bg-black/60 backdrop:backdrop-blur-[2px]"
     >
-      <div className="flex h-12 items-center gap-2 border-b border-line bg-chrome px-4">
+      <div {...panelDrag.dragProps} className={`flex h-12 items-center gap-2 border-b border-line bg-chrome px-4 select-none ${panelDrag.dragging ? "cursor-grabbing" : "cursor-grab"}`}>
         <Upload size={15} className="text-accent-text" />
         <h2 id="push-dialog-title" className="text-sm font-semibold text-primary">Push Commits</h2>
         <IconButton label="Close" size="sm" onClick={onClose} className="ml-auto">

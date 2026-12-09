@@ -15,6 +15,7 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { flattenProjectTree, type FlatProjectRow } from "../../utils/projectTreeRows";
 import { buildVcsIndex, vcsTextClass } from "../../utils/vcsStatus";
 import { openPathHistory } from "../../utils/openHistory";
+import { usePanelDrag } from "../../components/usePanelDrag";
 
 const getProjectRowKey = (row: FlatProjectRow) => row.entry.relPath;
 
@@ -111,6 +112,8 @@ export default function ProjectTree() {
       }
     }
   }, [rows, selectedRelPath, revealTarget]);
+  // The entry dialog moves on its own; the window behind it stays put.
+  const panelDrag = usePanelDrag<HTMLDialogElement>();
   const { menu, openAt, close } = useContextMenu<DirEntry | null>();
   const [target, setTarget] = useState<DirEntry | null>(null);
   const [creating, setCreating] = useState<"file" | "folder" | null>(null);
@@ -199,13 +202,14 @@ export default function ProjectTree() {
       ] as MenuItem[] : []),
     ]} />}
     {(creating || renaming) && <dialog
-      ref={(dialog) => { if (dialog && !dialog.open) dialog.showModal(); }}
+      ref={(dialog) => { panelDrag.panelRef.current = dialog; if (dialog && !dialog.open) dialog.showModal(); }}
+      style={panelDrag.offsetStyle}
       aria-labelledby="entry-dialog-title"
       onCancel={(event) => { event.preventDefault(); closeForm(); }}
       onClick={(event) => { if (event.target === event.currentTarget) closeForm(); }}
       className="fixed inset-x-0 top-0 mx-auto mt-24 w-84 max-w-[calc(100%-32px)] rounded-lg border border-line-strong bg-overlay p-0 text-primary shadow-overlay backdrop:bg-editor/60"
     >
-      <form onClick={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); void (renaming ? rename() : create()); }} className="p-5">
+      <form {...panelDrag.dragProps} onClick={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); void (renaming ? rename() : create()); }} className={`p-5 select-none ${panelDrag.dragging ? "cursor-grabbing" : "cursor-grab"}`}>
         <label id="entry-dialog-title" htmlFor="entry-name" className="text-ui font-medium text-primary">{renaming ? "Rename entry" : creating === "folder" ? "New folder" : "New file"}</label>
         <input id="entry-name" autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder={renaming ? "Entry name" : creating === "folder" ? "Folder name" : "File name"} className={`mt-3 min-h-9 px-3 py-1.5 ${fieldClassName}`} />
         <div className="mt-4 flex justify-end gap-2"><Button variant="ghost" onClick={closeForm}>Cancel</Button><Button variant="primary" type="submit" disabled={!name.trim()}>OK</Button></div>
