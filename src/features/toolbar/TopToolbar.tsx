@@ -95,44 +95,51 @@ export default function TopToolbar() {
       )}
       {status && status.state !== "normal" && <Button variant="danger" size="sm" onClick={() => activeRepo && void useGitStore.getState().abortOperation(activeRepo)} title="Abort current operation" className="whitespace-nowrap">{status.state.toUpperCase()} · Abort</Button>}
       <div className="ml-auto flex shrink-0 items-center gap-1">
-        {status?.isGitRepo && (status.ahead > 0 || status.behind > 0) && <span className="mr-1 flex items-center gap-2 font-mono text-[11px] text-muted" title={`${status.ahead} ahead, ${status.behind} behind`}><span className="text-vcs-added">↑ {status.ahead}</span><span className="text-vcs-untracked">↓ {status.behind}</span></span>}
-        <IconButton label="Go to File (⌘P)" disabled={!activeRepo} onClick={() => useWorkspaceStore.getState().setQuickOpenVisible(true)}><FileSearch size={14} strokeWidth={1.7} /></IconButton>
-        <IconButton label="Find in Files (⇧⌘F)" disabled={!activeRepo} onClick={() => useWorkspaceStore.getState().setFindInFilesVisible(true)}><Search size={14} strokeWidth={1.7} /></IconButton>
-        <span className="relative inline-flex">
-          <IconButton
-            label="AI Review (⌘8)"
-            selected={aiReviewVisible}
-            disabled={!activeRepo}
-            onClick={() => useWorkspaceStore.getState().toggleAiReview()}
-          ><ShieldCheck size={14} strokeWidth={1.7} /></IconButton>
-          {openFindings.total > 0 && <span
-            className={`pointer-events-none absolute -right-0.5 -top-0.5 min-w-3.5 rounded-full px-1 text-center font-mono text-[9px] leading-3.5 text-white ${openFindings.errors > 0 ? "bg-danger" : "bg-warning"}`}
-            aria-label={`${openFindings.total} open review findings`}
-          >{openFindings.total}</span>}
-        </span>
-        <IconButton label="Settings (⌘,)" onClick={() => useSettingsStore.getState().setSettingsOpen(true)}><Settings size={14} strokeWidth={1.7} /></IconButton>
-        <div className="mx-1 h-4 w-px bg-line" aria-hidden="true" />
-        <SyncButton action="fetch" icon={Download} label="Fetch" />
-        <div className="flex items-center">
-          <Button variant="ghost" title={`Pull (${pullMode})`} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void useGitStore.getState().sync(activeRepo, "pull", { rebase: pullMode === "rebase" })} className="whitespace-nowrap rounded-r-none px-2.5 font-normal">
-            {busyAction === "pull" ? <LoaderCircle size={14} className="animate-spin" /> : <GitPullRequest size={14} strokeWidth={1.7} />}<span className="max-[760px]:hidden">Pull</span>
-          </Button>
-          <span ref={pullTriggerRef} className="inline-flex">
-            <Button variant="ghost" aria-label="Pull options" aria-expanded={!!pullMenu.menu} aria-haspopup="menu" disabled={!status?.isGitRepo || !!busyAction} onClick={(event) => { if (pullMenu.menu) pullMenu.close(); else pullMenu.openAt(event, null); }} className="rounded-l-none px-1">
-              <ChevronDown size={12} />
-            </Button>
-          </span>
+        {status?.isGitRepo && (status.ahead > 0 || status.behind > 0) && <span className="mr-0.5 flex items-center gap-2 font-mono text-[11px] leading-none text-muted tabular" title={`${status.ahead} ahead, ${status.behind} behind`}><span className="text-vcs-added">↑ {status.ahead}</span><span className="text-vcs-untracked">↓ {status.behind}</span></span>}
+        <div role="group" aria-label="Search and navigation" className="flex items-center gap-0.5">
+          <IconButton label="Go to File (⌘P)" disabled={!activeRepo} onClick={() => useWorkspaceStore.getState().setQuickOpenVisible(true)}><FileSearch size={14} strokeWidth={1.7} /></IconButton>
+          <IconButton label="Find in Files (⇧⌘F)" disabled={!activeRepo} onClick={() => useWorkspaceStore.getState().setFindInFilesVisible(true)}><Search size={14} strokeWidth={1.7} /></IconButton>
         </div>
-        <Button
-          variant="ghost"
-          title="Push commits… (⇧⌘K)"
-          disabled={!canOpenPushDialog(status, busyAction)}
-          onClick={() => useWorkspaceStore.getState().setPushDialogOpen(true)}
-          className="whitespace-nowrap px-2.5 font-normal"
-        >
-          {busyAction === "push" ? <LoaderCircle size={14} className="animate-spin" /> : <Upload size={14} strokeWidth={1.7} />}
-          <span className="max-[760px]:hidden">Push</span>
-        </Button>
+        <div className="mx-0.5 h-4 divider-v" aria-hidden="true" />
+        <div role="group" aria-label="Review and settings" className="flex items-center gap-0.5">
+          <span className="relative inline-flex">
+            <IconButton
+              label="AI Review (⌘8)"
+              selected={aiReviewVisible}
+              disabled={!activeRepo}
+              onClick={() => useWorkspaceStore.getState().toggleAiReview()}
+            ><ShieldCheck size={14} strokeWidth={1.7} /></IconButton>
+            {openFindings.total > 0 && <span
+              className={`pointer-events-none absolute -right-0.5 -top-0.5 min-w-3.5 rounded-full px-1 text-center font-mono text-[9px] leading-3.5 text-white tabular ${openFindings.errors > 0 ? "bg-danger" : "bg-warning"}`}
+              aria-label={`${openFindings.total} open review findings`}
+            >{openFindings.total}</span>}
+          </span>
+          <IconButton label="Settings (⌘,)" onClick={() => useSettingsStore.getState().setSettingsOpen(true)}><Settings size={14} strokeWidth={1.7} /></IconButton>
+        </div>
+        <div className="mx-1 h-4 divider-v" aria-hidden="true" />
+        <div role="group" aria-label="Synchronize" className="flex items-center gap-0.5">
+          <SyncButton action="fetch" icon={Download} label="Fetch" />
+          <div className="flex items-center">
+            <Button variant="ghost" title={`Pull (${pullMode})`} disabled={!status?.isGitRepo || !!busyAction} onClick={() => activeRepo && void useGitStore.getState().sync(activeRepo, "pull", { rebase: pullMode === "rebase" })} className="whitespace-nowrap rounded-r-none px-2.5 font-normal">
+              {busyAction === "pull" ? <LoaderCircle size={14} className="animate-spin" /> : <GitPullRequest size={14} strokeWidth={1.7} />}<span className="max-[760px]:hidden">Pull</span>
+            </Button>
+            <span ref={pullTriggerRef} className="inline-flex">
+              <Button variant="ghost" aria-label="Pull options" aria-expanded={!!pullMenu.menu} aria-haspopup="menu" disabled={!status?.isGitRepo || !!busyAction} onClick={(event) => { if (pullMenu.menu) pullMenu.close(); else pullMenu.openAt(event, null); }} className="rounded-l-none px-1">
+                <ChevronDown size={12} />
+              </Button>
+            </span>
+          </div>
+          <Button
+            variant="ghost"
+            title="Push commits… (⇧⌘K)"
+            disabled={!canOpenPushDialog(status, busyAction)}
+            onClick={() => useWorkspaceStore.getState().setPushDialogOpen(true)}
+            className="whitespace-nowrap px-2.5 font-normal"
+          >
+            {busyAction === "push" ? <LoaderCircle size={14} className="animate-spin" /> : <Upload size={14} strokeWidth={1.7} />}
+            <span className="max-[760px]:hidden">Push</span>
+          </Button>
+        </div>
       </div>
       {repoMenu.menu && <ContextMenu x={repoMenu.menu.x} y={repoMenu.menu.y} items={repoItems} onClose={repoMenu.close} triggerRef={repoButtonRef} label="Projects" minWidth={260} />}
       {pullMenu.menu && <ContextMenu x={pullMenu.menu.x} y={pullMenu.menu.y} onClose={pullMenu.close} triggerRef={pullTriggerRef} label="Pull options" items={[

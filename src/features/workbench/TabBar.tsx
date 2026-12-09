@@ -3,12 +3,35 @@ import { useEffect, useRef } from "react";
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu";
 import FileIcon from "../../components/FileIcon";
 import { useContextMenu } from "../../components/useContextMenu";
-import { isTabDirty, useEditorStore, type WorkbenchTab } from "../../stores/editorStore";
+import { isTabDirty, useEditorStore, type WorkbenchTab, type WorkbenchTabType } from "../../stores/editorStore";
 import { useGitStore } from "../../stores/gitStore";
 import { notify } from "../../stores/notificationStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { idsToClose, type CloseMode } from "../../utils/tabOps";
 import { openPathHistory } from "../../utils/openHistory";
+
+/**
+ * Every tab kind carries a colour identity so the tab strip can be scanned by
+ * hue instead of by reading file names: source files stay neutral (they are the
+ * baseline), reviews of history are blue, a three-way merge is red because it
+ * needs a decision, and a branch comparison is the accent colour.
+ */
+const TAB_KIND: Record<WorkbenchTabType, {
+  /** Colour of the top accent rail (full width when active, a short tick otherwise). */
+  accent: string;
+  /** Icon tint. */
+  icon: string;
+  /** Very quiet wash behind the icon, so kinds differ at a glance even when inactive. */
+  glyph: string;
+}> = {
+  source: { accent: "bg-secondary", icon: "text-secondary", glyph: "bg-transparent" },
+  "working-diff": { accent: "bg-vcs-modified", icon: "text-vcs-modified", glyph: "bg-vcs-modified/10" },
+  "commit-diff": { accent: "bg-vcs-modified", icon: "text-vcs-modified", glyph: "bg-vcs-modified/10" },
+  "stash-diff": { accent: "bg-vcs-modified", icon: "text-vcs-modified", glyph: "bg-vcs-modified/10" },
+  "range-diff": { accent: "bg-vcs-modified", icon: "text-vcs-modified", glyph: "bg-vcs-modified/10" },
+  merge: { accent: "bg-vcs-conflict", icon: "text-vcs-conflict", glyph: "bg-vcs-conflict/10" },
+  compare: { accent: "bg-accent-text", icon: "text-accent-text", glyph: "bg-accent-text/10" },
+};
 
 export default function TabBar() {
   const tabs = useEditorStore((state) => state.tabs);
@@ -42,11 +65,11 @@ export default function TabBar() {
   };
   return (
     <>
-    <div ref={listRef} role="tablist" aria-label="Open editors" onWheel={(event) => { if (event.deltaY && !event.deltaX && listRef.current) listRef.current.scrollLeft += event.deltaY; }} className="flex min-h-10 shrink-0 items-stretch overflow-x-auto border-b border-line bg-chrome px-1 pt-1">
+    <div ref={listRef} role="tablist" aria-label="Open editors" onWheel={(event) => { if (event.deltaY && !event.deltaX && listRef.current) listRef.current.scrollLeft += event.deltaY; }} className="flex min-h-10 shrink-0 items-stretch overflow-x-auto bg-chrome px-1 pt-1">
       {tabs.map((tab, index) => {
         const active = tab.id === activeTabId;
+        const kind = TAB_KIND[tab.type];
         const Icon = tab.type === "merge" ? GitMerge : tab.type === "compare" ? GitCompareArrows : FileDiff;
-        const iconClass = tab.type === "merge" ? "shrink-0 text-vcs-conflict" : tab.type === "compare" ? "shrink-0 text-accent-text" : "shrink-0 text-vcs-modified";
         return (
           <div
             key={tab.id}
@@ -85,12 +108,18 @@ export default function TabBar() {
                 tabElements?.[(index + offset + tabs.length) % tabs.length]?.focus();
               }
             }}
-            className={`group relative flex min-w-32 max-w-56 cursor-pointer items-center gap-2 rounded-t-md border-r border-line px-3 py-1 text-ui leading-snug transition-[background-color,color] duration-150 ${active ? "bg-editor text-primary shadow-[inset_0_2px_0_var(--accent)]" : "text-muted hover:bg-hover hover:text-secondary"}`}
+            className={`group relative flex min-w-32 max-w-56 cursor-pointer items-center gap-1.5 rounded-t-md border-r border-line-hairline px-3 py-1 text-ui leading-snug transition-colors duration-[var(--motion-fast)] ease-[var(--ease-standard)] ${active ? "bg-editor text-primary" : "text-muted hover:bg-hover/60 hover:text-secondary"}`}
           >
-            {tab.type === "source" ? <FileIcon name={tab.title} /> : <Icon size={14} strokeWidth={1.7} className={iconClass} />}
+            {/* Colour identity: a full-width accent rail on the active tab and a
+                short centred tick on the others, so kind is legible even when
+                the tab itself is de-emphasised. */}
+            <span aria-hidden="true" className={`pointer-events-none absolute inset-x-0 top-0 rounded-t-md transition-opacity duration-[var(--motion-fast)] ${kind.accent} ${active ? "h-[2px] opacity-100" : "mx-auto h-[2px] w-4 opacity-30 group-hover:opacity-60"}`} />
+            {tab.type === "source"
+              ? <FileIcon name={tab.title} />
+              : <span aria-hidden="true" className={`flex h-5 w-5 shrink-0 items-center justify-center rounded ${kind.glyph}`}><Icon size={14} strokeWidth={1.7} className={kind.icon} /></span>}
             <span className={`truncate ${previewTabId === tab.id ? "italic" : ""}`} title={tab.path}>{tab.title}</span>
             {isTabDirty({ dirtyTabs, dirtyContent }, tab.id) && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved changes" />}
-            <button aria-label={`Close ${tab.title}`} onClick={(event) => { event.stopPropagation(); void useEditorStore.getState().closeTab(tab.id); }} className={`ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted transition-[background-color,color,opacity] duration-150 hover:bg-active hover:text-primary focus-visible:opacity-100 ${active ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}><X size={12} /></button>
+            <button aria-label={`Close ${tab.title}`} onClick={(event) => { event.stopPropagation(); void useEditorStore.getState().closeTab(tab.id); }} className={`hit-target ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted transition-[background-color,color,opacity] duration-[var(--motion-fast)] hover:bg-active hover:text-primary focus-visible:opacity-100 ${active ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}><X size={12} /></button>
           </div>
         );
       })}
