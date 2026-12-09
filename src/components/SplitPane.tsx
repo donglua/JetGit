@@ -47,6 +47,33 @@ export default function SplitPane({
   const dockedSecond = anchor === "second";
   const persist = () => { if (storageId) writeJson(storageId, Math.round(sizeRef.current)); };
   useEffect(() => () => dragCleanup.current?.(), []);
+
+  /**
+   * The stored size is absolute, so when the container itself gets narrower —
+   * opening the AI Review panel, or a smaller window — a fixed pane would keep
+   * its width and squeeze the flexible one down to a few pixels (the Git Log
+   * detail pane collapsed to ~65px, wrapping text one word per line).
+   *
+   * The fixed pane therefore yields to a floor on the flexible side. This only
+   * affects what is rendered: `size` keeps the user's choice, so the pane grows
+   * back to it when there is room again.
+   */
+  const [available, setAvailable] = useState<number | null>(null);
+  useEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    const read = () => {
+      const extent = horizontal ? element.clientWidth : element.clientHeight;
+      if (extent > 0) setAvailable(extent);
+    };
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [horizontal]);
+  /** Space the flexible sibling must keep before the fixed pane is shrunk. */
+  const FLEXIBLE_FLOOR = 160;
+  const fixedSize = available === null ? size : Math.max(minSize, Math.min(size, available - FLEXIBLE_FLOOR));
   const startDrag = (event: React.PointerEvent) => {
     event.preventDefault();
     dragCleanup.current?.();
@@ -102,7 +129,7 @@ export default function SplitPane({
           ? "hidden"
           : `min-h-0 min-w-0 overflow-hidden ${horizontal ? "h-full" : "w-full"} ${collapseSecond || dockedSecond ? "flex-1" : ""}`}
         style={collapseFirst || collapseSecond || dockedSecond ? undefined : {
-          [horizontal ? "width" : "height"]: size,
+          [horizontal ? "width" : "height"]: fixedSize,
           [horizontal ? "maxWidth" : "maxHeight"]: "calc(100% - 80px)",
           flexShrink: 0,
         }}
@@ -114,7 +141,7 @@ export default function SplitPane({
         aria-orientation={horizontal ? "vertical" : "horizontal"}
         aria-valuemin={minSize}
         aria-valuemax={maxSize}
-        aria-valuenow={Math.round(size)}
+        aria-valuenow={Math.round(fixedSize)}
         tabIndex={separatorHidden ? -1 : 0}
         title="Drag to resize, double-click to reset"
         onPointerDown={startDrag}
@@ -142,7 +169,7 @@ export default function SplitPane({
           ? "hidden"
           : `min-h-0 min-w-0 overflow-hidden ${horizontal ? "h-full" : "w-full"} ${dockedSecond ? "" : "flex-1"}`}
         style={collapseSecond || !dockedSecond ? undefined : {
-          [horizontal ? "width" : "height"]: size,
+          [horizontal ? "width" : "height"]: fixedSize,
           [horizontal ? "maxWidth" : "maxHeight"]: "calc(100% - 80px)",
           flexShrink: 0,
         }}
