@@ -173,6 +173,7 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
   const [currentChunk, setCurrentChunk] = useState(0);
   const [rulerMarks, setRulerMarks] = useState<RulerMark[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     const request = ++loadRequest.current;
@@ -320,6 +321,27 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
   }, [chunkSpans, mode]);
 
   useEffect(() => { refreshRuler(); }, [refreshRuler, viewVersion]);
+
+  /**
+   * The ruler is a sibling of the scroll port, not a descendant, so a wheel
+   * over it has nowhere to go and the diff silently refuses to scroll there.
+   * Forwarding it keeps the rail usable as a place to put the pointer. The
+   * listener is attached natively because React's delegated `onWheel` is
+   * passive, which would make `preventDefault` a no-op and let the gesture
+   * bubble on to the surrounding pane.
+   */
+  useEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const onWheel = (event: WheelEvent) => {
+      const port = mode === "side" ? merge.current?.dom ?? null : editor.current?.scrollDOM ?? null;
+      if (!port) return;
+      port.scrollTop += event.deltaY;
+      event.preventDefault();
+    };
+    rail.addEventListener("wheel", onWheel, { passive: false });
+    return () => rail.removeEventListener("wheel", onWheel);
+  }, [mode, chunkCount]);
 
   /**
    * Jumps the working-tree side to a chunk. Positions come from the already
@@ -718,6 +740,7 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
     {!error && diff?.kind === "text" && <div className="flex min-h-0 flex-1">
       <div ref={host} className="min-w-0 flex-1 overflow-hidden select-text" />
       {chunkCount > 0 && <div
+        ref={railRef}
         className="relative w-3 shrink-0 border-l border-line/40 bg-editor"
         role="group"
         aria-label={`Change overview, ${chunkCount} change${chunkCount === 1 ? "" : "s"}`}
@@ -725,7 +748,8 @@ export default function DiffViewer({ tab, isActive = true }: { tab: WorkbenchTab
         <div className="absolute inset-y-2 left-1/2 w-[2px] -translate-x-1/2 rounded-full bg-line/50" aria-hidden="true" />
         {/* Marks fill the rail edge-to-edge so their offsets map 1:1 onto the
             scroll height, and stay inside the rail so they never reach into the
-            editor: scrolling, text selection and the scrollbar are untouched. */}
+            editor: text selection and the scrollbar are untouched, and wheel
+            gestures over the rail are forwarded to the diff (see above). */}
         <div className="absolute inset-0">
           {rulerMarks.map((mark) => {
             const active = mark.index === currentChunk;

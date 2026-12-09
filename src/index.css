@@ -349,7 +349,12 @@
 .cm-editor.cm-focused { outline: none !important; }
 .cm-scroller { font-family: var(--font-code) !important; line-height: 1.65; }
 .cm-mergeView { height: 100%; }
-.cm-mergeViewEditors { height: 100%; }
+/* The merge package scrolls `.cm-mergeView` and expects this row to grow with
+ * its content. Pinning it to the viewport height leaves the scroll port with
+ * `scrollHeight == clientHeight`, so the overflowing lower half of a long diff
+ * can never be reached by wheel, scrollbar or `scrollIntoView`. `min-height`
+ * still lets a short diff paint its full pane instead of a bare strip. */
+.cm-mergeViewEditors { height: auto; min-height: 100%; }
 .cm-mergeViewEditor { overflow: hidden; }
 .cm-mergeViewEditor + .cm-mergeViewEditor { border-left: 1px solid var(--border-subtle); }
 .cm-commitCheckboxGutter { width: 34px; padding-left: 3px; }

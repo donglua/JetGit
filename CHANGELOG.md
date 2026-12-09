@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### 修复
+
+- **并排 Diff 滚动**：长文件的工作区 Diff 在 Side-by-Side 模式下无法用滚轮滚动到文件末尾，概览标尺点击跳转也毫无反应。`.cm-mergeViewEditors` 被固定为画布高度，使 `@codemirror/merge` 的滚动端口 `scrollHeight` 恒等于 `clientHeight`，超出部分被裁掉；改为按内容撑开并保留下限高度后恢复正常滚动，短文件仍铺满画布。概览标尺上的滚轮事件现在会转发给 Diff，在该区域滚动不再被吞掉。
+
 ## [0.5.0] - 2026-12-09
 
 自 `v0.4.0` 发布以来，JetGit 完成了一轮以「降噪、原生质感、键盘可达」为目标的界面打磨，并新增 Markdown 实时预览能力：引入 macOS 原生毛玻璃与标题栏融合、重建语义化表面色阶、支持 Markdown `Source / Split / Preview` 三模式切换，以及 Diff 变更标尺与 Hunk 快捷键等改进。
