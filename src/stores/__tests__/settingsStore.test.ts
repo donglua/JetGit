@@ -39,22 +39,45 @@ describe("settings persistence", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
   it("loads defaults when nothing is stored", () => {
-    expect(loadSettings()).toEqual({ uiFontSize: 14, editorFontSize: 14, pullMode: "merge", theme: "dark", gitExecutable: "" });
+    expect(loadSettings()).toEqual({
+      uiFontSize: 14,
+      editorFontSize: 14,
+      pullMode: "merge",
+      theme: "dark",
+      gitExecutable: "",
+      markdownViewMode: "preview",
+    });
   });
-  it("clamps stored font sizes and validates pull mode and theme", () => {
-    localStorage.setItem("jetgit.settings", JSON.stringify({ uiFontSize: 99, editorFontSize: 2, pullMode: "weird", theme: "neon", gitExecutable: " /usr/local/bin/git " }));
-    expect(loadSettings()).toEqual({ uiFontSize: MAX_FONT_SIZE, editorFontSize: MIN_FONT_SIZE, pullMode: "merge", theme: "dark", gitExecutable: "/usr/local/bin/git" });
+  it("clamps stored font sizes and validates pull mode, theme and markdown mode", () => {
+    localStorage.setItem("jetgit.settings", JSON.stringify({
+      uiFontSize: 99,
+      editorFontSize: 2,
+      pullMode: "weird",
+      theme: "neon",
+      gitExecutable: " /usr/local/bin/git ",
+      markdownViewMode: "invalid",
+    }));
+    expect(loadSettings()).toEqual({
+      uiFontSize: MAX_FONT_SIZE,
+      editorFontSize: MIN_FONT_SIZE,
+      pullMode: "merge",
+      theme: "dark",
+      gitExecutable: "/usr/local/bin/git",
+      markdownViewMode: "preview",
+    });
   });
   it("persists changes and resets defaults", () => {
     useSettingsStore.getState().setUiFontSize(16);
     useSettingsStore.getState().setPullMode("rebase");
     useSettingsStore.getState().setTheme("light");
     useSettingsStore.getState().setGitExecutable("/opt/homebrew/bin/git");
+    useSettingsStore.getState().setMarkdownViewMode("split");
     expect(JSON.parse(localStorage.getItem("jetgit.settings")!)).toMatchObject({
       uiFontSize: 16,
       pullMode: "rebase",
       theme: "light",
       gitExecutable: "/opt/homebrew/bin/git",
+      markdownViewMode: "split",
     });
 
     useSettingsStore.getState().resetDefaults();
@@ -64,6 +87,7 @@ describe("settings persistence", () => {
       pullMode: "merge",
       theme: "dark",
       gitExecutable: "",
+      markdownViewMode: "preview",
     });
   });
 });
