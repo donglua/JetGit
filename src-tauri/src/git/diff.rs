@@ -78,7 +78,7 @@ pub fn compute_hunks(base: &str, modified: &str) -> Vec<DiffHunk> {
     compute_hunks_from_diff(&diff)
 }
 
-fn compute_hunks_from_diff(diff: &TextDiff<'_, '_, '_, str>) -> Vec<DiffHunk> {
+fn compute_hunks_from_diff(diff: &TextDiff<'_, '_, str>) -> Vec<DiffHunk> {
     let ops = diff.ops();
     let mut op_global_starts = Vec::with_capacity(ops.len());
     let mut global_idx = 0usize;
@@ -92,8 +92,8 @@ fn compute_hunks_from_diff(diff: &TextDiff<'_, '_, '_, str>) -> Vec<DiffHunk> {
         };
     }
 
-    let old_slices = diff.old_slices();
-    let new_slices = diff.new_slices();
+    let old_slices = diff.old_lookup();
+    let new_slices = diff.new_lookup();
     let mut op_idx = 0usize;
 
     diff.grouped_ops(3)

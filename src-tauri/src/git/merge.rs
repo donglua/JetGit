@@ -47,7 +47,7 @@ struct Edit {
     side_end: usize,
 }
 
-fn collect_edits(diff: &TextDiff<'_, '_, '_, str>) -> Vec<Edit> {
+fn collect_edits(diff: &TextDiff<'_, '_, str>) -> Vec<Edit> {
     let mut edits = Vec::new();
     let mut current: Option<Edit> = None;
     for operation in diff.ops() {
