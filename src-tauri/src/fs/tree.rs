@@ -155,6 +155,54 @@ pub async fn delete_entry(repo: &Path, rel_path: &str) -> AppResult<()> {
     Ok(())
 }
 
+pub fn validate_external_url(url: &str) -> AppResult<&str> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|ch| ch.is_control()) {
+        return Err(AppError::InvalidRequest("Invalid external URL".into()));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:")
+    {
+        Ok(trimmed)
+    } else {
+        Err(AppError::InvalidRequest(format!(
+            "Unsupported external URL scheme: {trimmed}"
+        )))
+    }
+}
+
+pub async fn open_external_url(url: &str) -> AppResult<()> {
+    let validated = validate_external_url(url)?.to_string();
+    #[cfg(target_os = "macos")]
+    let status = tokio::process::Command::new("open")
+        .arg(&validated)
+        .stdin(Stdio::null())
+        .status()
+        .await?;
+    #[cfg(target_os = "windows")]
+    let status = tokio::process::Command::new("cmd")
+        .args(["/C", "start", "", &validated])
+        .stdin(Stdio::null())
+        .status()
+        .await?;
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let status = tokio::process::Command::new("xdg-open")
+        .arg(&validated)
+        .stdin(Stdio::null())
+        .status()
+        .await?;
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(AppError::InvalidRequest(format!(
+            "Could not open external URL: {validated}"
+        )))
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub async fn reveal_in_finder(repo: &Path, rel_path: &str) -> AppResult<()> {
     let path = resolve_existing_path(repo, rel_path).await?;
@@ -184,6 +232,18 @@ pub async fn reveal_in_finder(_repo: &Path, _rel_path: &str) -> AppResult<()> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn validate_external_url_allows_only_safe_schemes() {
+        assert!(validate_external_url("https://example.com/docs?a=1#top").is_ok());
+        assert!(validate_external_url("http://localhost:3000").is_ok());
+        assert!(validate_external_url("mailto:dev@example.com").is_ok());
+
+        assert!(validate_external_url("").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("https://example.com/\nopen").is_err());
+    }
 
     #[tokio::test]
     async fn lists_directory_sorted_dirs_first_and_filters_ignored() {

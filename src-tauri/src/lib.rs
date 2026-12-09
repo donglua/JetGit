@@ -470,6 +470,8 @@ pub fn run() {
             commands::fs::reveal_in_finder,
             commands::fs::read_text_file,
             commands::fs::stat_repo_paths,
+            commands::fs::read_repo_image,
+            commands::fs::open_external_url,
             commands::fs::write_text_file,
             commands::fs::watch_repo,
             commands::fs::list_repo_files,

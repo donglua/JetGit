@@ -36,6 +36,10 @@ export const api = {
     invoke<TextFileContent>("read_text_file", { repoPath, relPath }),
   statRepoPaths: (repoPath: string, relPaths: string[]) =>
     invoke<boolean[]>("stat_repo_paths", { repoPath, relPaths }),
+  readRepoImage: (repoPath: string, relPath: string) =>
+    invoke<string | null>("read_repo_image", { repoPath, relPath }),
+  openExternalUrl: (url: string) =>
+    invoke<void>("open_external_url", { url }),
   writeTextFile: (repoPath: string, relPath: string, content: string) =>
     invoke<number>("write_text_file", { repoPath, relPath, content }),
   watchRepo: (repoPath: string) => invoke<void>("watch_repo", { repoPath }),

@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::error::{AppError, AppResult};
 
 pub const MAX_TEXT_FILE_BYTES: usize = 5 * 1024 * 1024;
+pub const MAX_IMAGE_FILE_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,6 +83,30 @@ pub fn read_image_data_url(bytes: &[u8], path: &str) -> Option<String> {
         _ => return None,
     };
     Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+pub async fn read_repo_image(repo: &Path, rel_path: &str) -> AppResult<Option<String>> {
+    if !is_image_extension(rel_path) {
+        return Err(AppError::InvalidRequest(format!(
+            "Unsupported image extension: {rel_path}"
+        )));
+    }
+    let path = match resolve_existing_path(repo, rel_path).await {
+        Ok(path) => path,
+        Err(AppError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let metadata = tokio::fs::metadata(&path).await?;
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    if metadata.len() as usize > MAX_IMAGE_FILE_BYTES {
+        return Err(AppError::BinaryOrLargeFile(rel_path.into()));
+    }
+    let bytes = tokio::fs::read(&path).await?;
+    Ok(read_image_data_url(&bytes, rel_path))
 }
 
 fn mtime_ms(metadata: &std::fs::Metadata) -> u64 {
@@ -369,6 +394,36 @@ mod tests {
             read_text_file(&repo, "linked-dir/secret.txt").await,
             Err(AppError::InvalidRequest(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn read_repo_image_returns_data_url_and_rejects_invalid_targets() {
+        let temp = TempDir::new().unwrap();
+        let repo = temp.path();
+        tokio::fs::create_dir_all(repo.join("docs")).await.unwrap();
+        tokio::fs::write(repo.join("docs/icon.png"), b"\x89PNG\r\n\x1a\n")
+            .await
+            .unwrap();
+        tokio::fs::write(repo.join("docs/note.txt"), b"hello")
+            .await
+            .unwrap();
+        tokio::fs::write(
+            repo.join("docs/huge.png"),
+            vec![0u8; MAX_IMAGE_FILE_BYTES + 1],
+        )
+        .await
+        .unwrap();
+
+        let data_url = read_repo_image(repo, "docs/icon.png").await.unwrap();
+        assert!(data_url
+            .as_deref()
+            .is_some_and(|v| v.starts_with("data:image/png;base64,")));
+
+        assert_eq!(read_repo_image(repo, "docs/missing.png").await.unwrap(), None);
+        assert!(read_repo_image(repo, "docs/note.txt").await.is_err());
+        assert!(read_repo_image(repo, "docs/huge.png").await.is_err());
+        assert!(read_repo_image(repo, "../outside.png").await.is_err());
+        assert!(read_repo_image(repo, ".git/icon.png").await.is_err());
     }
 
     #[tokio::test]

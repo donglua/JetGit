@@ -207,6 +207,8 @@ const handlers: Record<string, Handler> = {
     );
   },
   write_text_file: () => forbidden("Saving files"),
+  read_repo_image: () => null,
+  open_external_url: () => undefined,
   watch_repo: () => undefined,
   list_repo_files: () => allFiles(),
   search_in_files: ({ query, caseSensitive, filePattern, maxResults }) =>

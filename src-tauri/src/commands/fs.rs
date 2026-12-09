@@ -62,6 +62,14 @@ pub async fn stat_repo_paths(repo_path: String, rel_paths: Vec<String>) -> AppRe
     crate::fs::file::stat_repo_paths(Path::new(&repo_path), &rel_paths).await
 }
 #[tauri::command]
+pub async fn read_repo_image(repo_path: String, rel_path: String) -> AppResult<Option<String>> {
+    crate::fs::file::read_repo_image(Path::new(&repo_path), &rel_path).await
+}
+#[tauri::command]
+pub async fn open_external_url(url: String) -> AppResult<()> {
+    crate::fs::tree::open_external_url(&url).await
+}
+#[tauri::command]
 pub async fn write_text_file(
     repo_path: String,
     rel_path: String,
