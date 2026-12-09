@@ -117,6 +117,19 @@ JetGit is a lightweight desktop Git workbench for macOS built with Tauri v2 and 
 - Focused on lightweight code browsing and Git workflows—does not include a build system, debugger, built-in terminal, or LSP semantic indexing.
 - Interactive rebase editor and remote SSH editing are out of scope for v1.
 
+## Installation
+
+Download the `.dmg` or `.app.zip` package for your architecture from [GitHub Releases](https://github.com/donglua/JetGit/releases) (Apple Silicon `arm64` and Intel `x64` builds are provided along with `SHA256SUMS.txt`), then drag `JetGit.app` into `/Applications`.
+
+Release bundles use macOS ad-hoc signing and are not signed or notarized with an Apple Developer ID. On first launch, if Gatekeeper warns about an unidentified or unverified developer, allow the app using either method:
+
+- Open **System Settings → Privacy & Security** and click **Open Anyway**
+- Or clear the quarantine attribute in Terminal:
+
+```bash
+xattr -cr /Applications/JetGit.app
+```
+
 ## Development & Build
 
 ### Prerequisites

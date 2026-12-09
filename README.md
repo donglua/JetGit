@@ -118,6 +118,19 @@ JetGit 是面向 macOS 的轻量级桌面 Git 工作台，基于 Tauri v2 与 Ru
 - 定位为轻量代码浏览与 Git 工作台，不包含构建系统、调试器、内置终端或 LSP 语义代码索引。
 - 暂不包含交互式 Rebase 编辑器与远程 SSH 编辑。
 
+## 安装
+
+从 [GitHub Releases](https://github.com/donglua/JetGit/releases) 下载对应架构的 `.dmg` 或 `.app.zip` 安装包（提供 Apple Silicon `arm64` 与 Intel `x64` 构建及 `SHA256SUMS.txt` 校验文件），将 `JetGit.app` 拖入 `/Applications`。
+
+安装包采用 macOS Ad-Hoc 签名，未经 Apple Developer ID 签名与公证。首次打开若被 Gatekeeper 提示「未识别的开发者」或无法验证开发者，可任选以下方式放行：
+
+- 在「系统设置 → 隐私与安全性」中点击「仍要打开」
+- 或在终端移除隔离属性后打开：
+
+```bash
+xattr -cr /Applications/JetGit.app
+```
+
 ## 开发与构建
 
 ### 环境要求
