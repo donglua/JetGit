@@ -1,0 +1,14 @@
+[package]
+name = "jetgit-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+# 编码探测与转换：区分 Reopen（只解码）与 Convert & Save（转码写盘）。
+chardetng = "1.0"
+encoding_rs = "0.8"
+# 仓库文件监听：双窗口防抖，放行 .git/HEAD 与 .git/index。
+notify = "9"

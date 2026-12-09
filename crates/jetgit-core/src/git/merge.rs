@@ -1,0 +1,781 @@
+//! 三方合并冲突块解析。
+//!
+//! 从 Index 的三个 stage 读出 Base（`:1:`）、Ours（`:2:`）、Theirs（`:3:`），
+//! 用行级三方比较把结果切成有序的 `MergeRegion`：
+//!
+//! - `Common`：三方一致，直接沿用。
+//! - `AutoOurs`：仅 Ours 相对 Base 有改动，Theirs 未动 → 可自动采纳 Ours。
+//! - `AutoTheirs`：仅 Theirs 相对 Base 有改动 → 可自动采纳 Theirs。
+//! - `Conflict`：两边都相对 Base 改动且结果不同 → 必须人工选择。
+//!
+//! 判定逻辑基于「与 Base 比对」而不是「两两比对」：只有知道谁改了什么，
+//! 才能区分「一边改、另一边没动」（可自动合并）与「两边都改」（真冲突）。
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::Result;
+use crate::git::repo::GitRepo;
+
+/// 区域类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeRegionKind {
+    /// 三方一致。
+    Common,
+    /// 仅 Ours 改动，可自动采纳。
+    AutoOurs,
+    /// 仅 Theirs 改动，可自动采纳。
+    AutoTheirs,
+    /// 真实双向冲突。
+    Conflict,
+}
+
+/// 冲突解决方式。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConflictResolution {
+    Unresolved,
+    AcceptOurs,
+    AcceptTheirs,
+    /// 两侧依次保留；`ours_first` 决定顺序。
+    AcceptBoth { ours_first: bool },
+    /// 用户手工编辑的结果。
+    Custom(String),
+}
+
+impl ConflictResolution {
+    pub fn is_resolved(&self) -> bool {
+        !matches!(self, Self::Unresolved)
+    }
+}
+
+/// 一个合并区域。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeRegion {
+    pub kind: MergeRegionKind,
+    /// Base 侧内容行。
+    pub base: Vec<String>,
+    /// Ours 侧内容行。
+    pub ours: Vec<String>,
+    /// Theirs 侧内容行。
+    pub theirs: Vec<String>,
+    /// 人工解决状态；`Common` 与自动区默认已解决。
+    pub resolution: ConflictResolution,
+}
+
+impl MergeRegion {
+    /// 该区域最终输出的行。
+    ///
+    /// 未解决的冲突返回 `None`，调用方据此判断能否写回。
+    pub fn resolved_lines(&self) -> Option<Vec<String>> {
+        match self.kind {
+            MergeRegionKind::Common => Some(self.ours.clone()),
+            MergeRegionKind::AutoOurs => match &self.resolution {
+                ConflictResolution::AcceptTheirs => Some(self.theirs.clone()),
+                _ => Some(self.ours.clone()),
+            },
+            MergeRegionKind::AutoTheirs => match &self.resolution {
+                ConflictResolution::AcceptOurs => Some(self.ours.clone()),
+                _ => Some(self.theirs.clone()),
+            },
+            MergeRegionKind::Conflict => match &self.resolution {
+                ConflictResolution::Unresolved => None,
+                ConflictResolution::AcceptOurs => Some(self.ours.clone()),
+                ConflictResolution::AcceptTheirs => Some(self.theirs.clone()),
+                ConflictResolution::AcceptBoth { ours_first } => {
+                    let mut v = Vec::with_capacity(self.ours.len() + self.theirs.len());
+                    if *ours_first {
+                        v.extend(self.ours.iter().cloned());
+                        v.extend(self.theirs.iter().cloned());
+                    } else {
+                        v.extend(self.theirs.iter().cloned());
+                        v.extend(self.ours.iter().cloned());
+                    }
+                    Some(v)
+                }
+                ConflictResolution::Custom(text) => {
+                    Some(text.lines().map(str::to_string).collect())
+                }
+            },
+        }
+    }
+}
+
+/// 整个文件的合并结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeFile {
+    pub path: String,
+    pub regions: Vec<MergeRegion>,
+}
+
+impl MergeFile {
+    /// 未解决的冲突区域数量。
+    pub fn unresolved_count(&self) -> usize {
+        self.regions
+            .iter()
+            .filter(|r| r.kind == MergeRegionKind::Conflict && !r.resolution.is_resolved())
+            .count()
+    }
+
+    /// 汇总所有区域，得到最终文件内容。仍有未解决冲突时返回 `None`。
+    pub fn render(&self) -> Option<String> {
+        let mut out = String::new();
+        for region in &self.regions {
+            let lines = region.resolved_lines()?;
+            for line in lines {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        Some(out)
+    }
+
+    /// 便捷操作：对全部冲突区域统一采纳某一侧。
+    pub fn accept_all(&mut self, ours: bool) {
+        for region in &mut self.regions {
+            if region.kind == MergeRegionKind::Conflict {
+                region.resolution = if ours {
+                    ConflictResolution::AcceptOurs
+                } else {
+                    ConflictResolution::AcceptTheirs
+                };
+            }
+        }
+    }
+}
+
+/// 三方合并的核心：按行把 Base / Ours / Theirs 对齐成区域序列。
+///
+/// 实现策略：先求「Ours 相对 Base」与「Theirs 相对 Base」的行级差异，
+/// 再按 Base 行号把两组差异合并；两组差异覆盖同一段 Base 行时即为冲突。
+pub fn build_merge_regions(base: &str, ours: &str, theirs: &str) -> Vec<MergeRegion> {
+    let base_lines: Vec<String> = split_lines(base);
+    let ours_lines: Vec<String> = split_lines(ours);
+    let theirs_lines: Vec<String> = split_lines(theirs);
+
+    let ours_edits = line_edits(&base_lines, &ours_lines);
+    let theirs_edits = line_edits(&base_lines, &theirs_lines);
+
+    let mut regions = Vec::new();
+    let mut cursor = 0usize; // 当前处理到 Base 的第几行
+    let mut oi = 0usize; // ours_edits 指针
+    let mut ti = 0usize; // theirs_edits 指针
+
+    while oi < ours_edits.len() || ti < theirs_edits.len() {
+        let next_ours = ours_edits.get(oi);
+        let next_theirs = theirs_edits.get(ti);
+
+        let (start, use_ours, use_theirs) = match (next_ours, next_theirs) {
+            (Some(o), Some(t)) => {
+                let start = o.base_start.min(t.base_start);
+                if edits_overlap(o, t) {
+                    (start, true, true)
+                } else if o.base_start < t.base_start {
+                    (o.base_start, true, false)
+                } else {
+                    (t.base_start, false, true)
+                }
+            }
+            (Some(o), None) => (o.base_start, true, false),
+            (None, Some(t)) => (t.base_start, false, true),
+            (None, None) => break,
+        };
+
+        // 输出 start 之前的公共段。
+        if start > cursor {
+            let common: Vec<String> = base_lines[cursor..start].to_vec();
+            regions.push(MergeRegion {
+                kind: MergeRegionKind::Common,
+                base: common.clone(),
+                ours: common.clone(),
+                theirs: common,
+                resolution: ConflictResolution::Unresolved,
+            });
+        }
+
+        if use_ours && use_theirs {
+            // 贪心合并所有与当前冲突区段重叠的双方编辑，避免桥接编辑被切散。
+            let mut o_end = oi + 1;
+            let mut t_end = ti + 1;
+            let c_start = ours_edits[oi].base_start.min(theirs_edits[ti].base_start);
+            let mut c_end = ours_edits[oi].base_end.max(theirs_edits[ti].base_end);
+
+            loop {
+                let mut extended = false;
+                while o_end < ours_edits.len()
+                    && overlaps_span(&ours_edits[o_end], c_start, c_end)
+                {
+                    c_end = c_end.max(ours_edits[o_end].base_end);
+                    o_end += 1;
+                    extended = true;
+                }
+                while t_end < theirs_edits.len()
+                    && overlaps_span(&theirs_edits[t_end], c_start, c_end)
+                {
+                    c_end = c_end.max(theirs_edits[t_end].base_end);
+                    t_end += 1;
+                    extended = true;
+                }
+                if !extended {
+                    break;
+                }
+            }
+
+            let base_slice: Vec<String> = base_lines[c_start..c_end].to_vec();
+            let ours_slice = apply_edits_in_span(&base_lines, c_start, c_end, &ours_edits[oi..o_end]);
+            let theirs_slice =
+                apply_edits_in_span(&base_lines, c_start, c_end, &theirs_edits[ti..t_end]);
+
+            let kind = if ours_slice == theirs_slice {
+                // 两边改成了同样的内容，不算冲突。
+                MergeRegionKind::AutoOurs
+            } else if ours_slice == base_slice {
+                MergeRegionKind::AutoTheirs
+            } else if theirs_slice == base_slice {
+                MergeRegionKind::AutoOurs
+            } else {
+                MergeRegionKind::Conflict
+            };
+
+            regions.push(MergeRegion {
+                kind,
+                base: base_slice,
+                ours: ours_slice,
+                theirs: theirs_slice,
+                resolution: ConflictResolution::Unresolved,
+            });
+            cursor = c_end;
+            oi = o_end;
+            ti = t_end;
+        } else if use_ours {
+            let o = &ours_edits[oi];
+            let base_slice = base_lines[o.base_start..o.base_end].to_vec();
+            regions.push(MergeRegion {
+                kind: MergeRegionKind::AutoOurs,
+                base: base_slice,
+                ours: o.replacement.clone(),
+                theirs: base_lines[o.base_start..o.base_end].to_vec(),
+                resolution: ConflictResolution::Unresolved,
+            });
+            cursor = o.base_end;
+            oi += 1;
+        } else {
+            let t = &theirs_edits[ti];
+            let base_slice = base_lines[t.base_start..t.base_end].to_vec();
+            regions.push(MergeRegion {
+                kind: MergeRegionKind::AutoTheirs,
+                base: base_slice.clone(),
+                ours: base_slice,
+                theirs: t.replacement.clone(),
+                resolution: ConflictResolution::Unresolved,
+            });
+            cursor = t.base_end;
+            ti += 1;
+        }
+    }
+
+    // 尾部剩余公共段。
+    if cursor < base_lines.len() {
+        let tail: Vec<String> = base_lines[cursor..].to_vec();
+        regions.push(MergeRegion {
+            kind: MergeRegionKind::Common,
+            base: tail.clone(),
+            ours: tail.clone(),
+            theirs: tail,
+            resolution: ConflictResolution::Unresolved,
+        });
+    }
+
+    regions
+}
+
+/// 一处行级改动：把 Base 的 `[base_start, base_end)` 换成 `replacement`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LineEdit {
+    base_start: usize,
+    base_end: usize,
+    replacement: Vec<String>,
+}
+
+fn split_lines(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.lines().map(str::to_string).collect()
+}
+
+/// 两个 `LineEdit` 是否在 Base 上存在重叠或同点插入冲突。
+fn edits_overlap(a: &LineEdit, b: &LineEdit) -> bool {
+    (a.base_start < b.base_end && b.base_start < a.base_end) || a.base_start == b.base_start
+}
+
+/// 某条编辑是否落在当前已聚合的 `[span_start, span_end)` 冲突区间内。
+fn overlaps_span(edit: &LineEdit, span_start: usize, span_end: usize) -> bool {
+    (edit.base_start < span_end && span_start < edit.base_end)
+        || (edit.base_start == edit.base_end && edit.base_start >= span_start && edit.base_start < span_end)
+        || (span_start == span_end && edit.base_start == span_start)
+}
+
+/// 将一段 Base 区间内的多条编辑顺序应用，得到该侧的完整内容行。
+fn apply_edits_in_span(
+    base: &[String],
+    span_start: usize,
+    span_end: usize,
+    edits: &[LineEdit],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut pos = span_start;
+    for edit in edits {
+        if edit.base_start > pos {
+            out.extend(base[pos..edit.base_start].iter().cloned());
+        }
+        out.extend(edit.replacement.iter().cloned());
+        pos = edit.base_end;
+    }
+    if pos < span_end {
+        out.extend(base[pos..span_end].iter().cloned());
+    }
+    out
+}
+
+/// 求 `other` 相对 `base` 的多段行级改动（LCS 切分）。
+///
+/// 先剥离首尾完全相同的公共前后缀，再对中间区间做行级 LCS，
+/// 把连续未匹配的间隙合并为独立的 `LineEdit`。这样双方改在不同区域时
+/// 能分别自动采纳，不会把整文件坍缩成单个冲突块。
+fn line_edits(base: &[String], other: &[String]) -> Vec<LineEdit> {
+    // 公共前缀。
+    let mut prefix = 0;
+    while prefix < base.len() && prefix < other.len() && base[prefix] == other[prefix] {
+        prefix += 1;
+    }
+    // 公共后缀（不与前缀重叠）。
+    let mut suffix = 0;
+    while suffix < base.len() - prefix
+        && suffix < other.len() - prefix
+        && base[base.len() - 1 - suffix] == other[other.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let base_end = base.len() - suffix;
+    let other_end = other.len() - suffix;
+
+    if prefix == base_end && prefix == other_end {
+        return Vec::new();
+    }
+
+    let b_mid = &base[prefix..base_end];
+    let o_mid = &other[prefix..other_end];
+    let m = b_mid.len();
+    let n = o_mid.len();
+
+    // 极端大改动退化为单段替换，防止 DP 表占用过多内存。
+    const MAX_DP_CELLS: usize = 1_000_000;
+    if m == 0 || n == 0 || m.saturating_mul(n) > MAX_DP_CELLS {
+        return vec![LineEdit {
+            base_start: prefix,
+            base_end,
+            replacement: o_mid.to_vec(),
+        }];
+    }
+
+    // 自底向上求 LCS 长度表。
+    let cols = n + 1;
+    let mut dp = vec![0u32; (m + 1) * cols];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i * cols + j] = if b_mid[i] == o_mid[j] {
+                dp[(i + 1) * cols + (j + 1)] + 1
+            } else {
+                dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+            };
+        }
+    }
+
+    // 回溯出所有公共锚点，把锚点之间的差异切分成独立 LineEdit。
+    let mut edits = Vec::new();
+    let mut i = 0usize;
+    let mut j = 0usize;
+    let mut edit_b_start = 0usize;
+    let mut edit_o_start = 0usize;
+
+    while i < m && j < n {
+        if b_mid[i] == o_mid[j] {
+            if i > edit_b_start || j > edit_o_start {
+                edits.push(LineEdit {
+                    base_start: prefix + edit_b_start,
+                    base_end: prefix + i,
+                    replacement: o_mid[edit_o_start..j].to_vec(),
+                });
+            }
+            i += 1;
+            j += 1;
+            edit_b_start = i;
+            edit_o_start = j;
+        } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+
+    if edit_b_start < m || edit_o_start < n {
+        edits.push(LineEdit {
+            base_start: prefix + edit_b_start,
+            base_end,
+            replacement: o_mid[edit_o_start..n].to_vec(),
+        });
+    }
+
+    edits
+}
+
+impl GitRepo {
+    /// 读取冲突文件的三个版本并解析为区域。
+    ///
+    /// 任一 stage 不存在时按空内容处理（例如新增/删除造成的冲突）。
+    pub fn merge_file(&self, path: &str) -> Result<MergeFile> {
+        let base = self.read_stage(path, 1)?;
+        let ours = self.read_stage(path, 2)?;
+        let theirs = self.read_stage(path, 3)?;
+
+        Ok(MergeFile {
+            path: path.to_string(),
+            regions: build_merge_regions(&base, &ours, &theirs),
+        })
+    }
+
+    /// 读取 Index 中指定 stage 的文件内容（保留原始尾随空白，不做 trim）。
+    fn read_stage(&self, path: &str, stage: u8) -> Result<String> {
+        let spec = format!(":{stage}:{path}");
+        let output = std::process::Command::new(self.git_program())
+            .arg("-C")
+            .arg(self.root())
+            .args(["-c", "core.quotepath=false", "show", &spec])
+            .output()?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            // stage 缺失（例如 add/add 冲突没有 base）按空内容处理。
+            Ok(String::new())
+        }
+    }
+
+    /// 写回解决后的内容并标记为已解决。
+    pub fn resolve_merge(&self, path: &str, content: &str) -> Result<()> {
+        self.run_exclusive(|| {
+            let full = self.root().join(path);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let file_name = full
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("merge");
+            let tmp = full.with_file_name(format!("{file_name}.merge_tmp"));
+            {
+                use std::io::Write;
+                let mut f = std::fs::File::create(&tmp)?;
+                f.write_all(content.as_bytes())?;
+                f.sync_all()?;
+            }
+            if let Err(e) = std::fs::rename(&tmp, &full) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
+
+            let out = self.run_logged(&["add", "--", path])?;
+            if !out.success {
+                return Err(crate::error::GitError::CommandFailed {
+                    code: out.exit_code,
+                    stderr: out.stderr,
+                });
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(v: &[&str]) -> String {
+        v.join("\n")
+    }
+
+    #[test]
+    fn identical_input_is_all_common() {
+        let text = lines(&["a", "b", "c"]);
+        let regions = build_merge_regions(&text, &text, &text);
+        assert!(regions
+            .iter()
+            .all(|r| r.kind == MergeRegionKind::Common));
+        assert_eq!(regions[0].ours, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn only_ours_changed_is_auto_ours() {
+        let base = lines(&["a", "b", "c"]);
+        let ours = lines(&["a", "X", "c"]);
+        let theirs = base.clone();
+
+        let regions = build_merge_regions(&base, &ours, &theirs);
+        let kinds: Vec<_> = regions.iter().map(|r| r.kind).collect();
+        assert!(kinds.contains(&MergeRegionKind::AutoOurs), "kinds: {kinds:?}");
+
+        let merged = MergeFile {
+            path: "f".into(),
+            regions,
+        };
+        assert_eq!(merged.render().unwrap(), "a\nX\nc\n");
+        assert_eq!(merged.unresolved_count(), 0);
+    }
+
+    #[test]
+    fn only_theirs_changed_is_auto_theirs() {
+        let base = lines(&["a", "b", "c"]);
+        let ours = base.clone();
+        let theirs = lines(&["a", "Y", "c"]);
+
+        let regions = build_merge_regions(&base, &ours, &theirs);
+        let merged = MergeFile {
+            path: "f".into(),
+            regions,
+        };
+        assert_eq!(merged.render().unwrap(), "a\nY\nc\n");
+    }
+
+    #[test]
+    fn both_changed_differently_is_conflict() {
+        let base = lines(&["a", "b", "c"]);
+        let ours = lines(&["a", "OURS", "c"]);
+        let theirs = lines(&["a", "THEIRS", "c"]);
+
+        let regions = build_merge_regions(&base, &ours, &theirs);
+        let merged = MergeFile {
+            path: "f".into(),
+            regions,
+        };
+        assert_eq!(merged.unresolved_count(), 1);
+        assert!(merged.render().is_none(), "未解决时不应能写回");
+    }
+
+    #[test]
+    fn accepting_ours_resolves_conflict() {
+        let base = lines(&["a", "b", "c"]);
+        let ours = lines(&["a", "OURS", "c"]);
+        let theirs = lines(&["a", "THEIRS", "c"]);
+
+        let mut merged = MergeFile {
+            path: "f".into(),
+            regions: build_merge_regions(&base, &ours, &theirs),
+        };
+        merged.accept_all(true);
+        assert_eq!(merged.unresolved_count(), 0);
+        assert_eq!(merged.render().unwrap(), "a\nOURS\nc\n");
+    }
+
+    #[test]
+    fn accepting_theirs_resolves_conflict() {
+        let base = lines(&["a", "b", "c"]);
+        let ours = lines(&["a", "OURS", "c"]);
+        let theirs = lines(&["a", "THEIRS", "c"]);
+
+        let mut merged = MergeFile {
+            path: "f".into(),
+            regions: build_merge_regions(&base, &ours, &theirs),
+        };
+        merged.accept_all(false);
+        assert_eq!(merged.render().unwrap(), "a\nTHEIRS\nc\n");
+    }
+
+    #[test]
+    fn accept_both_ours_first() {
+        let base = lines(&["a", "b", "c"]);
+        let ours = lines(&["a", "OURS", "c"]);
+        let theirs = lines(&["a", "THEIRS", "c"]);
+
+        let mut merged = MergeFile {
+            path: "f".into(),
+            regions: build_merge_regions(&base, &ours, &theirs),
+        };
+        for region in &mut merged.regions {
+            if region.kind == MergeRegionKind::Conflict {
+                region.resolution = ConflictResolution::AcceptBoth { ours_first: true };
+            }
+        }
+        assert_eq!(merged.render().unwrap(), "a\nOURS\nTHEIRS\nc\n");
+    }
+
+    #[test]
+    fn accept_both_theirs_first() {
+        let base = lines(&["a", "b", "c"]);
+        let ours = lines(&["a", "OURS", "c"]);
+        let theirs = lines(&["a", "THEIRS", "c"]);
+
+        let mut merged = MergeFile {
+            path: "f".into(),
+            regions: build_merge_regions(&base, &ours, &theirs),
+        };
+        for region in &mut merged.regions {
+            if region.kind == MergeRegionKind::Conflict {
+                region.resolution = ConflictResolution::AcceptBoth { ours_first: false };
+            }
+        }
+        assert_eq!(merged.render().unwrap(), "a\nTHEIRS\nOURS\nc\n");
+    }
+
+    #[test]
+    fn same_change_on_both_sides_is_not_conflict() {
+        let base = lines(&["a", "b", "c"]);
+        let both = lines(&["a", "SAME", "c"]);
+
+        let regions = build_merge_regions(&base, &both, &both);
+        assert!(
+            regions.iter().all(|r| r.kind != MergeRegionKind::Conflict),
+            "相同改动不应判为冲突"
+        );
+    }
+
+    #[test]
+    fn custom_resolution_is_used() {
+        let base = lines(&["a", "b", "c"]);
+        let ours = lines(&["a", "OURS", "c"]);
+        let theirs = lines(&["a", "THEIRS", "c"]);
+
+        let mut merged = MergeFile {
+            path: "f".into(),
+            regions: build_merge_regions(&base, &ours, &theirs),
+        };
+        for region in &mut merged.regions {
+            if region.kind == MergeRegionKind::Conflict {
+                region.resolution = ConflictResolution::Custom("手工编辑".to_string());
+            }
+        }
+        assert_eq!(merged.render().unwrap(), "a\n手工编辑\nc\n");
+    }
+
+    #[test]
+    fn pure_addition_on_one_side() {
+        let base = lines(&["a", "c"]);
+        let ours = lines(&["a", "b", "c"]);
+        let theirs = base.clone();
+
+        let regions = build_merge_regions(&base, &ours, &theirs);
+        let merged = MergeFile {
+            path: "f".into(),
+            regions,
+        };
+        assert_eq!(merged.render().unwrap(), "a\nb\nc\n");
+    }
+
+    #[test]
+    fn resolution_state_flags() {
+        assert!(!ConflictResolution::Unresolved.is_resolved());
+        assert!(ConflictResolution::AcceptOurs.is_resolved());
+        assert!(ConflictResolution::AcceptTheirs.is_resolved());
+        assert!(ConflictResolution::AcceptBoth { ours_first: true }.is_resolved());
+        assert!(ConflictResolution::Custom("x".into()).is_resolved());
+    }
+
+    #[test]
+    fn line_edits_detects_middle_change() {
+        let base: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        let other: Vec<String> = ["a", "X", "c"].iter().map(|s| s.to_string()).collect();
+        let edits = line_edits(&base, &other);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].base_start, 1);
+        assert_eq!(edits[0].base_end, 2);
+        assert_eq!(edits[0].replacement, vec!["X"]);
+    }
+
+    #[test]
+    fn line_edits_empty_when_identical() {
+        let base: Vec<String> = ["a", "b"].iter().map(|s| s.to_string()).collect();
+        assert!(line_edits(&base, &base).is_empty());
+    }
+
+    #[test]
+    fn disjoint_edits_on_both_sides_auto_merge_without_conflict() {
+        let base = lines(&["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+        let ours = lines(&["1", "2-ours", "3", "4", "5", "6", "7", "8-ours", "9"]);
+        let theirs = lines(&["1", "2", "3", "4", "5-theirs", "6", "7", "8", "9"]);
+
+        let regions = build_merge_regions(&base, &ours, &theirs);
+        let merged = MergeFile {
+            path: "f".into(),
+            regions,
+        };
+        assert_eq!(merged.unresolved_count(), 0, "互不重叠的改动不应判为冲突");
+        assert_eq!(
+            merged.render().unwrap(),
+            "1\n2-ours\n3\n4\n5-theirs\n6\n7\n8-ours\n9\n"
+        );
+    }
+
+    #[test]
+    fn bridging_overlap_merges_cluster_cleanly() {
+        let base = lines(&["1", "2", "3", "4", "5"]);
+        let ours = lines(&["1", "O2", "3", "O4", "5"]);
+        let theirs = lines(&["1", "T2", "T3", "T4", "5"]);
+
+        let regions = build_merge_regions(&base, &ours, &theirs);
+        let conflicts: Vec<_> = regions
+            .iter()
+            .filter(|r| r.kind == MergeRegionKind::Conflict)
+            .collect();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].base, vec!["2", "3", "4"]);
+        assert_eq!(conflicts[0].ours, vec!["O2", "3", "O4"]);
+        assert_eq!(conflicts[0].theirs, vec!["T2", "T3", "T4"]);
+    }
+
+    #[test]
+    fn resolve_merge_real_repo_and_preserves_trailing_space() {
+        let dir = std::env::temp_dir().join(format!("jetgit_merge_real_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run_git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        assert!(run_git(&["init", "-b", "main"]).status.success());
+        assert!(run_git(&["config", "user.email", "t@jetgit.invalid"]).status.success());
+        assert!(run_git(&["config", "user.name", "T"]).status.success());
+        assert!(run_git(&["config", "commit.gpgsign", "false"]).status.success());
+
+        std::fs::write(dir.join("c.txt"), "top\nmid\ntail  ").unwrap();
+        assert!(run_git(&["add", "-A"]).status.success());
+        assert!(run_git(&["commit", "-m", "base"]).status.success());
+
+        assert!(run_git(&["switch", "-c", "side"]).status.success());
+        std::fs::write(dir.join("c.txt"), "top\nside\ntail  ").unwrap();
+        assert!(run_git(&["add", "-A"]).status.success());
+        assert!(run_git(&["commit", "-m", "side"]).status.success());
+
+        assert!(run_git(&["switch", "main"]).status.success());
+        std::fs::write(dir.join("c.txt"), "top\nmain\ntail  ").unwrap();
+        assert!(run_git(&["add", "-A"]).status.success());
+        assert!(run_git(&["commit", "-m", "main"]).status.success());
+
+        let merge_out = run_git(&["merge", "side"]);
+        assert!(!merge_out.status.success(), "expected merge conflict");
+
+        let repo = GitRepo::open(&dir).unwrap();
+        let mut mf = repo.merge_file("c.txt").unwrap();
+        assert_eq!(mf.unresolved_count(), 1);
+        // 尾随空格在 read_stage 中不应被 trim_end 吃掉。
+        assert_eq!(mf.regions.last().unwrap().ours, vec!["tail  "]);
+
+        mf.accept_all(true);
+        let rendered = mf.render().unwrap();
+        repo.resolve_merge("c.txt", &rendered).unwrap();
+        assert_eq!(repo.status().unwrap().conflicted_count(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

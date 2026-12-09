@@ -1,0 +1,32 @@
+[workspace]
+members = ["crates/jetgit-core", "crates/jetgit-app"]
+# 默认只构建内核：`cargo test` / `cargo check` 走这条路时，不必先拉取并解析
+# gpui-kit 及其底层 GPUI 快照的整棵依赖树。GUI 壳需要显式 `-p jetgit-app`。
+default-members = ["crates/jetgit-core"]
+# 旧 Tauri 壳保持独立 crate，迁移期间与新 Workspace 并存；
+# 不 exclude 的话 cargo 会把 src-tauri 当成「在 workspace 目录内但未声明的包」而报错。
+exclude = ["src-tauri"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+# 注意：`[profile.dev.package.gpui-kit]` 这类按包名细分的优化配置，只有在
+# gpui-kit 真正成为某个成员的依赖之后才会生效。当前 GUI 依赖尚未启用，
+# 提早写入只会让 cargo 每次构建都报 "profile package spec ... did not match"。
+# 等 crates/jetgit-app/Cargo.toml 里取消 gpui-kit 注释时，再一并加回：
+#
+# [profile.dev.package.gpui-kit]
+# opt-level = 3
+# [profile.dev.package.gpui-component]
+# opt-level = 3
+# [profile.dev.package.gpui-base]
+# opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

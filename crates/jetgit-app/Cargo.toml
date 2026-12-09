@@ -1,0 +1,26 @@
+[package]
+name = "jetgit-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+jetgit-core = { path = "../jetgit-core" }
+
+# Phase 0 要启用 GUI 壳时，取消下面这段注释，并在根 Cargo.toml 里同步加回
+# [profile.dev.package.gpui-kit] 等三项 opt-level 配置。
+#
+# 两个已核实的事实（crates.io API + crate 源码，2026-12-09）：
+# 1. gpui-kit 0.13.0 的 51 个 feature 里**没有** `tree-sitter-json`；
+#    可用的是 tree-sitter-rust / -typescript / -javascript / -toml / -tsx 等。
+# 2. gpui-kit 全部 19 个版本都未声明 rust-version，edition 为 2024，
+#    实际最低可用工具链需实测确认。
+#
+# [dependencies.gpui-kit]
+# version = "0.13"
+# features = [
+#     "tree-sitter",
+#     "tree-sitter-rust",
+#     "tree-sitter-typescript",
+#     "tree-sitter-javascript",
+#     "tree-sitter-toml",
+# ]
