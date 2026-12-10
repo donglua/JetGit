@@ -482,6 +482,14 @@ pub enum GitGraphEvent {
     SelectCommit(String),
     /// 点「加载更多」，请求下一页历史。
     LoadMore,
+    /// 右键菜单：把该提交摘到当前分支。
+    CherryPick(String),
+    /// 右键菜单：反向应用该提交。`is_merge` 决定是否传 `-m 1`。
+    Revert { oid: String, is_merge: bool },
+    /// 右键菜单：把当前分支重置到该提交。`hard` 为真时已由 UI 二次确认。
+    Reset { oid: String, hard: bool },
+    /// 右键菜单：在该提交上建标签。
+    TagAt(String),
 }
 
 impl EventEmitter<GitGraphEvent> for GitGraphView {}
@@ -648,7 +656,14 @@ fn render_graph_row(
                 .child(SharedString::from(row.short_oid.clone())),
         );
 
-    let oid = row.oid.clone();
+    // 右键菜单的目标：这一行的提交。`is_merge` 从父提交数推断 ——
+    // revert 合并提交必须带 `-m 1`，而 git 不会替我们判断。
+    let is_merge = row.parents.len() >= 2;
+    let oid_menu = row.oid.clone();
+    let oid_click = row.oid.clone();
+    // Menu callbacks get &mut App, not Context<Self>, so they reach the view
+    // through a WeakEntity. 菜单回调拿不到 Context<Self>，只能借 WeakEntity 回到视图。
+    let weak_for_menu = cx.weak_entity();
     div()
         .id(ElementId::Name(SharedString::from(format!("graph-row-{idx}"))))
         .flex()
@@ -663,10 +678,86 @@ fn render_graph_row(
         })
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.select_commit(oid.clone());
+            this.select_commit(oid_click.clone());
             cx.notify();
-            cx.emit(GitGraphEvent::SelectCommit(oid.clone()));
+            cx.emit(GitGraphEvent::SelectCommit(oid_click.clone()));
         }))
+        // 右键菜单：提交级操作。视图只发请求，真正执行在 Workbench。
+        //
+        // `PopupMenu` 的 `on_click` 拿的是 `&mut App` 而不是 `Context<Self>`，
+        // 上面没有 `emit`。因此先把本视图的 `WeakEntity` 捕获进来，在回调里
+        // `update` 到 `Context<Self>` 再 `emit` —— 这是唯一能在 `&mut App`
+        // 上下文中把事件送出去的路径。
+        .context_menu(move |menu, _window, _app| {
+            let weak = weak_for_menu.clone();
+            let emit = move |event: GitGraphEvent, app: &mut App| {
+                if let Some(view) = weak.upgrade() {
+                    view.update(app, |_, cx| {
+                        cx.emit(event);
+                        cx.notify();
+                    });
+                }
+            };
+
+            let (e1, e2, e3, e4, e5) = (
+                emit.clone(),
+                emit.clone(),
+                emit.clone(),
+                emit.clone(),
+                emit.clone(),
+            );
+            let (o1, o2, o3, o4, o5) = (
+                oid_menu.clone(),
+                oid_menu.clone(),
+                oid_menu.clone(),
+                oid_menu.clone(),
+                oid_menu.clone(),
+            );
+
+            menu.item(
+                PopupMenuItem::new("Cherry-pick 到此分支")
+                    .on_click(move |_, _, app| e1(GitGraphEvent::CherryPick(o1.clone()), app)),
+            )
+            .item(PopupMenuItem::new("Revert 此提交").on_click(move |_, _, app| {
+                e2(
+                    GitGraphEvent::Revert {
+                        oid: o2.clone(),
+                        is_merge,
+                    },
+                    app,
+                )
+            }))
+            .separator()
+            .item(
+                PopupMenuItem::new("Reset 到此提交（保留改动）").on_click(move |_, _, app| {
+                    e3(
+                        GitGraphEvent::Reset {
+                            oid: o3.clone(),
+                            hard: false,
+                        },
+                        app,
+                    )
+                }),
+            )
+            .item(
+                PopupMenuItem::new("Reset 到此提交（丢弃改动）")
+                    .danger()
+                    .on_click(move |_, _, app| {
+                        e4(
+                            GitGraphEvent::Reset {
+                                oid: o4.clone(),
+                                hard: true,
+                            },
+                            app,
+                        )
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("在此提交打标签…")
+                    .on_click(move |_, _, app| e5(GitGraphEvent::TagAt(o5.clone()), app)),
+            )
+        })
         .child(lanes)
         .child(info)
         .into_any_element()

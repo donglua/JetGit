@@ -84,6 +84,13 @@ pub struct Workbench {
     pub branch_popover: Option<Entity<BranchPopoverDialog>>,
     pub tag_dialog: Option<Entity<TagDialogModal>>,
     pub push_dialog: Option<Entity<PushDialogModal>>,
+    /// 从 GitGraph 右键菜单「在此提交打标签」带入的目标提交。
+    ///
+    /// `None` 表示从菜单/快捷键打开标签弹窗，此时标签指向 `HEAD`。
+    /// 存在时说明用户是对某个历史提交右键的，新建的标签必须落在那个提交上
+    /// —— 否则用户会以为标了 v1.0 在旧版本上，实际标在了最新提交。
+    /// 该值在一次创建后即清空，避免后续无关的标签创建沿用旧目标。
+    tag_target_oid: Option<String>,
     pub focus: FocusHandle,
     /// 底栏是否展开。
     pub bottom_open: bool,
@@ -169,6 +176,7 @@ impl Workbench {
             branch_popover: None,
             tag_dialog: None,
             push_dialog: None,
+            tag_target_oid: None,
             focus: cx.focus_handle(),
             bottom_open: true,
             last_diff_gen: 0,
@@ -900,7 +908,11 @@ impl Workbench {
         let view = cx.new(|cx| GitGraphView::with_window(window, cx));
 
         // 订阅：选中提交 → 拉 commit_diffs；加载更多 → 追加一页。
-        cx.subscribe(&view, |this, _, event: &GitGraphEvent, cx| match event {
+        //
+        // 用 `subscribe_in` 而非 `subscribe`：`TagAt` 需要打开标签弹窗，
+        // 而弹窗构造与 `show_and_focus` 都要 `&mut Window`。`subscribe` 的
+        // 闭包签名不含 window，硬用会导致「borrowed data escapes」。
+        cx.subscribe_in(&view, window, |this, _, event: &GitGraphEvent, window, cx| match event {
             GitGraphEvent::SelectCommit(oid) => {
                 let oid = oid.clone();
                 let store_entity = this.repo_store.clone();
@@ -925,6 +937,50 @@ impl Workbench {
                     Some(path) => handle.load_file_history(path, skip, limit, true, cx),
                     None => handle.load_history_page(skip, limit, true, cx),
                 });
+            }
+            // 右键菜单的提交级操作。视图只发「请求」，落地在这里 ——
+            // GitGraphView 不持有 RepoStore，也不该知道写队列的存在。
+            GitGraphEvent::CherryPick(oid) => {
+                let oid = oid.clone();
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                store_entity.update(cx, |s, cx| {
+                    s.pending_writes += 1;
+                    handle.cherry_pick(oid, cx);
+                });
+            }
+            GitGraphEvent::Revert { oid, is_merge } => {
+                let (oid, is_merge) = (oid.clone(), *is_merge);
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                store_entity.update(cx, |s, cx| {
+                    s.pending_writes += 1;
+                    handle.revert_commit(oid, is_merge, cx);
+                });
+            }
+            GitGraphEvent::Reset { oid, hard } => {
+                let (oid, hard) = (oid.clone(), *hard);
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                store_entity.update(cx, |s, cx| {
+                    s.pending_writes += 1;
+                    handle.reset_to_commit(
+                        oid,
+                        if hard {
+                            jetgit_core::ResetMode::Hard
+                        } else {
+                            jetgit_core::ResetMode::Mixed
+                        },
+                        cx,
+                    );
+                });
+            }
+            GitGraphEvent::TagAt(oid) => {
+                // 在该提交上建标签：复用 TagDialog，但把目标提交记下来，
+                // 避免用户建出来的是 HEAD 而不是他右键的那个提交。
+                let oid = oid.clone();
+                this.tag_target_oid = Some(oid);
+                this.open_tag_dialog(window, cx);
             }
         })
         .detach();
