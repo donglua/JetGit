@@ -53,6 +53,7 @@ pub struct TagDialog {
     pub intent: TagIntent,
     input: Option<Entity<InputState>>,
     message_input: Option<Entity<InputState>>,
+    focus: Option<FocusHandle>,
 }
 
 impl TagDialog {
@@ -67,6 +68,7 @@ impl TagDialog {
             intent: TagIntent::None,
             input: None,
             message_input: None,
+            focus: None,
         }
     }
 
@@ -76,18 +78,38 @@ impl TagDialog {
             cx.new(|cx| InputState::new(window, cx).placeholder("附注消息（留空则为轻量标签）"));
 
         cx.subscribe(&input, |this, state, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                let q = state.read(cx).value().to_string();
-                this.set_query(q);
-                cx.notify();
+            match event {
+                InputEvent::Change => {
+                    let q = state.read(cx).value().to_string();
+                    this.set_query(q);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    if let Some(ev) = this.accept() {
+                        this.hide();
+                        cx.emit(ev);
+                        cx.notify();
+                    }
+                }
+                _ => {}
             }
         })
         .detach();
 
         cx.subscribe(&message_input, |this, state, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                this.new_message = state.read(cx).value().to_string();
-                cx.notify();
+            match event {
+                InputEvent::Change => {
+                    this.new_message = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    if let Some(ev) = this.accept() {
+                        this.hide();
+                        cx.emit(ev);
+                        cx.notify();
+                    }
+                }
+                _ => {}
             }
         })
         .detach();
@@ -95,6 +117,7 @@ impl TagDialog {
         let mut this = Self::new();
         this.input = Some(input);
         this.message_input = Some(message_input);
+        this.focus = Some(cx.focus_handle());
         this
     }
 
@@ -236,6 +259,19 @@ impl TagDialog {
         self.intent = TagIntent::None;
     }
 
+    /// 进入确认态时把焦点从输入框移到弹窗卡片，避免 `y`/`n` 被输入进筛选框。
+    fn focus_confirm(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = &self.focus {
+            focus.focus(window, cx);
+        }
+    }
+
+    fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.input {
+            input.update(cx, |state, cx| state.focus(window, cx));
+        }
+    }
+
     pub fn confirm_prompt(&self) -> Option<String> {
         match &self.intent {
             TagIntent::ConfirmDelete(n) => {
@@ -339,8 +375,12 @@ impl Render for TagDialog {
             list = list.child(row);
         }
 
-        let mut card = shell::card("tag-dialog-card", shell::DIALOG_WIDTH, cx)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+        let mut card = shell::card("tag-dialog-card", shell::DIALOG_WIDTH, cx);
+        if let Some(focus) = &self.focus {
+            card = card.track_focus(focus);
+        }
+        card = card
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let key = ev.keystroke.key.as_str();
                 if this.confirm_prompt().is_some() {
                     match key {
@@ -353,6 +393,7 @@ impl Render for TagDialog {
                         }
                         "n" | "escape" => {
                             this.cancel_intent();
+                            this.focus_input(window, cx);
                             cx.notify();
                         }
                         _ => {}
@@ -381,7 +422,9 @@ impl Render for TagDialog {
                         }
                     }
                     "delete" => {
-                        this.request_delete();
+                        if this.request_delete() {
+                            this.focus_confirm(window, cx);
+                        }
                         cx.notify();
                     }
                     _ => {}
@@ -409,9 +452,54 @@ impl Render for TagDialog {
                 div()
                     .px_2()
                     .py_1()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .text_xs()
                     .text_color(colors.log_error)
-                    .child(SharedString::from(prompt)),
+                    .child(div().flex_1().child(SharedString::from(prompt)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("tag-confirm-yes")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(colors.log_error)
+                                    .text_color(colors.text)
+                                    .child("确认")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(ev) = this.confirm_intent() {
+                                            this.hide();
+                                            cx.emit(ev);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("tag-confirm-no")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(colors.border)
+                                    .text_color(colors.text)
+                                    .child("取消")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.cancel_intent();
+                                        this.focus_input(window, cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
             );
         }
 
@@ -440,10 +528,11 @@ fn confirm_chip(
         .text_color(colors.text_muted)
         .hover(|s| s.bg(colors.border))
         .child(label)
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(cx.listener(move |this, _, window, cx| {
             // 高亮先移到被点的行，保证「确认的就是点的那一行」。
             this.active = row;
             this.intent = intent.clone();
+            this.focus_confirm(window, cx);
             cx.notify();
         }))
 }
