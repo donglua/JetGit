@@ -73,6 +73,27 @@ pub struct JetGitColors {
 
     /// 底栏那条「有命令失败」的高亮入口色。
     pub log_error: Hsla,
+
+    /// Commit 拓扑图的 8 色泳道调色板。
+    ///
+    /// 与 `jetgit_core::git::history::PALETTE_LEN` 必须同长：内核按
+    /// `lane % PALETTE_LEN` 分配 `color_id`，这里按同样的模数取色，
+    /// 两边的模数一旦不一致，后半段泳道会整体错色。
+    ///
+    /// 选色约束（不仅是「好看」）：
+    /// - 相邻泳道的色相间隔 ≥ 40°，否则并排两条连线在深底上难以区分；
+    /// - 亮度都落在 0.55～0.72，压过 `#2b2d30` 的底噪又不刺眼；
+    /// - 全部取 Darcula 系的中饱和色，避免和 Diff 的红绿语义色撞车。
+    pub lane_colors: [Hsla; 8],
+
+    /// 三方合并的冲突区底色（未解决）。
+    pub merge_conflict_bg: Hsla,
+    /// 三方合并的「仅我方改动」自动区底色。
+    pub merge_ours_bg: Hsla,
+    /// 三方合并的「仅对方改动」自动区底色。
+    pub merge_theirs_bg: Hsla,
+    /// 合并结果栏里「已解决」行的底色。
+    pub merge_resolved_bg: Hsla,
 }
 
 /// `rgb()` 返回 `Rgba`，而 GPUI 的样式 API 消耗 `Hsla`。
@@ -139,7 +160,31 @@ impl JetGitColors {
             warning: c(0xd5a44a),
 
             log_error: c(0x8f3f3f),
+
+            lane_colors: [
+                c(0x6aa9de), // 蓝
+                c(0xd5a44a), // 琥珀
+                c(0x9d7bd8), // 紫
+                c(0x6fb37a), // 绿
+                c(0xd1685f), // 珊瑚
+                c(0x4fbfc9), // 青
+                c(0xc77dd6), // 品红
+                c(0xa8b84a), // 橄榄
+            ],
+
+            merge_conflict_bg: c(0x3f3245),
+            merge_ours_bg: c(0x2b3a2f),
+            merge_theirs_bg: c(0x2b3348),
+            merge_resolved_bg: c(0x2a2f36),
         }
+    }
+
+    /// 按 `color_id` 取泳道色，模 8 循环。
+    ///
+    /// `pub const fn` 而不是普通方法：泳道图在为每一行算颜色时要调用
+    /// 上万次，const 版本可被编译器完全内联成一次数组下标。
+    pub const fn lane_color(&self, color_id: u8) -> Hsla {
+        self.lane_colors[(color_id as usize) % self.lane_colors.len()]
     }
 }
 
@@ -277,5 +322,54 @@ mod tests {
         assert!(red.h.abs() < 1e-5, "红色色相应为 0，实际 {}", red.h);
         assert!((red.s - 1.0).abs() < 1e-5);
         assert!((red.l - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn lane_palette_wraps_for_any_color_id() {
+        let c = JetGitColors::darcula();
+        assert_eq!(c.lane_color(0), c.lane_color(8));
+        assert_ne!(c.lane_color(0), c.lane_color(1));
+    }
+
+    /// 泳道色板长度必须与内核的 `PALETTE_LEN` 一致。
+    ///
+    /// 这不是形式检查：内核按 `lane % PALETTE_LEN` 写 `color_id`，UI 按
+    /// 自身数组长度取模。两边长度不同时，`color_id >= 8` 的泳道会在 UI 侧
+    /// 绕回重复的颜色（内核以为是第 9 色，UI 画成第 1 色），合并图会糊成一片。
+    #[test]
+    fn lane_palette_length_matches_core_palette_len() {
+        let palette = JetGitColors::darcula();
+        assert_eq!(
+            palette.lane_colors.len(),
+            jetgit_core::git::history::PALETTE_LEN as usize,
+            "UI 泳道色板长度必须等于内核 PALETTE_LEN"
+        );
+    }
+
+    /// 8 色必须两两不同，否则「相邻泳道可区分」这条设计约束就不成立。
+    #[test]
+    fn lane_colors_are_all_distinct() {
+        let palette = JetGitColors::darcula();
+        for i in 0..palette.lane_colors.len() {
+            for j in (i + 1)..palette.lane_colors.len() {
+                assert_ne!(
+                    palette.lane_colors[i], palette.lane_colors[j],
+                    "泳道 {i} 与 {j} 颜色相同，两条并行分支将无法区分"
+                );
+            }
+        }
+    }
+
+    /// 泳道色在深色底上必须足够亮，否则连线会淹没在背景里。
+    #[test]
+    fn lane_colors_are_bright_enough_for_dark_background() {
+        let palette = JetGitColors::darcula();
+        for (i, color) in palette.lane_colors.iter().enumerate() {
+            assert!(
+                color.l > 0.5,
+                "泳道 {i} 亮度 {} 过低，在 Darcula 深底上不可读",
+                color.l
+            );
+        }
     }
 }

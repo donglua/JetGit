@@ -31,6 +31,14 @@ pub mod prelude {
         Window, WindowOptions,
     };
 
+    // Canvas 与路径绘制。目前只有 Commit 拓扑图（`views/git_graph.rs`）用到，
+    // 但必须走这里中转：`Canvas` / `PathBuilder` 的签名在 `gpui-pre` 与
+    // `gpui-fast` 之间虽然一致，仍属于 0.x 会变的低层 API。
+    //
+    // `fill` 是自由函数（画矩形 quad），`PathBuilder` 负责折线与曲线；
+    // 两者配合即可画出泳道连线和提交节点，无需自建 Element。
+    pub use gpui_kit::{canvas, fill, PathBuilder};
+
     // 窗口句柄与标题栏选项在 `window.rs` / `platform.rs`，经 app::* 与
     // platform::* 导出到 gpui 根命名空间。
     pub use gpui_kit::{point, uniform_list, AnyWindowHandle, TaskExt as _, TitlebarOptions, WindowBounds};
@@ -49,10 +57,66 @@ pub mod prelude {
     pub use gpui_kit::{ScrollStrategy, UniformListScrollHandle};
 
     pub use crate::ui_kit::theme::JetGitColors;
+    // 条件链式构造扩展（本文件自己实现的，见下方 `FluentView`）。
+    pub use crate::ui_kit::FluentView as _;
 }
 
 /// 单个模块内的便捷别名，省掉每个文件重复写 `use crate::ui_kit::prelude::*`。
 pub(crate) use prelude::*;
+
+/// 条件链式构造扩展。
+///
+/// 为什么自己写一个：GPUI 里同名能力在 `gpui::util::FluentBuilder`，但那
+/// 个模块在上游是**私有**的（`mod util;`），只有 `FutureExt` / `Timeout`
+/// 被 re-export。`gpui-pre` 与 `gpui-fast` 都如此，因此业务代码根本
+/// `use` 不到它。
+///
+/// 与其在每个视图里写 `let mut d = div(); if cond { d = d.child(..) }`，
+/// 不如把这层模板提供一次。方法签名刻意与上游同名同义，将来若上游公开
+/// 该 trait，删掉这里即可、调用点无需改动。
+pub trait FluentView: Sized {
+    /// 条件成立时才应用 `then`。
+    fn when(self, condition: bool, then: impl FnOnce(Self) -> Self) -> Self {
+        if condition {
+            then(self)
+        } else {
+            self
+        }
+    }
+
+    /// 条件成立时应用 `then`，否则应用 `else_fn`。
+    fn when_else(
+        self,
+        condition: bool,
+        then: impl FnOnce(Self) -> Self,
+        else_fn: impl FnOnce(Self) -> Self,
+    ) -> Self {
+        if condition {
+            then(self)
+        } else {
+            else_fn(self)
+        }
+    }
+
+    /// `Some` 时把值交给 `then`。
+    fn when_some<T>(self, value: Option<T>, then: impl FnOnce(Self, T) -> Self) -> Self {
+        match value {
+            Some(v) => then(self, v),
+            None => self,
+        }
+    }
+
+    /// `None` 时才应用 `then`。
+    fn when_none<T>(self, value: &Option<T>, then: impl FnOnce(Self) -> Self) -> Self {
+        if value.is_none() {
+            then(self)
+        } else {
+            self
+        }
+    }
+}
+
+impl<T> FluentView for T {}
 
 /// 一次性的 UI 图层初始化。
 ///
