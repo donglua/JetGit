@@ -69,8 +69,16 @@ pub struct Workbench {
     /// 上一次同步给 `EditableDiff` 的代数，防止重复刷新清空选区。
     last_diff_gen: u64,
     last_viewing_staged: bool,
-    /// 上一次同步给拓扑图的历史代数（用行数近似，历史只增不减）。
-    last_history_len: usize,
+    /// 上一次同步给拓扑图的历史代数。
+    last_history_gen: u64,
+    /// 上一次同步给拓扑图的提交文件列表代数。
+    last_commit_diffs_gen: u64,
+    /// 上一次同步给 Diff 预览的 Stash 差异代数。
+    last_stash_diff_gen: u64,
+    /// 上一次同步给合并解决器的代数。
+    last_merge_gen: u64,
+    /// 上一次同步给编辑器 Blame 栏的代数。
+    last_blame_gen: u64,
     /// 当前请求的历史总条数（分页累加）。
     history_limit: usize,
     /// 当前仓库的文件监听停止开关（切仓/销毁时置 true 释放 FSEvents/inotify）。
@@ -125,7 +133,11 @@ impl Workbench {
             bottom_open: true,
             last_diff_gen: 0,
             last_viewing_staged: false,
-            last_history_len: 0,
+            last_history_gen: 0,
+            last_commit_diffs_gen: 0,
+            last_stash_diff_gen: 0,
+            last_merge_gen: 0,
+            last_blame_gen: 0,
             history_limit: HISTORY_PAGE_SIZE,
             watcher_stop: None,
         };
@@ -179,44 +191,90 @@ impl Workbench {
                 this.diff_view.update(cx, |diff, cx| {
                     let p = path.unwrap_or_default();
                     let r = rows.unwrap_or_else(|| Arc::new(Vec::new()));
+                    diff.read_only = false;
                     diff.viewing_staged = viewing_staged;
                     diff.load(p, r, file_diff);
                     cx.notify();
                 });
             }
 
-            // 历史与冲突文件是「低频但结构不同」的数据，只在真正变化时同步，
-            // 否则每帧都重建拓扑图（5,000 行 × clone）会把渲染拖垮。
-            let (history_len, history_page, merge_file) = {
+            // 历史、提交文件、Stash 预览、冲突文件与 Blame 仅在 generation 变化时按需同步，
+            // 避免每帧重复 clone 大数据或覆盖用户选择。
+            let (history_gen, commit_diffs_gen, stash_diff_gen, merge_gen, blame_gen) = {
                 let s = store.read(cx);
                 (
-                    s.history_page.rows.len(),
-                    s.history_page.clone(),
-                    s.merge_file.clone(),
+                    s.history_generation,
+                    s.commit_diffs_generation,
+                    s.stash_diff_generation,
+                    s.merge_generation,
+                    s.blame_generation,
                 )
             };
-            if history_len != this.last_history_len {
-                this.last_history_len = history_len;
+
+            if history_gen != this.last_history_gen {
+                this.last_history_gen = history_gen;
+                let history_page = store.read(cx).history_page.clone();
                 let graph = this.graph_view.clone();
                 graph.update(cx, |view, cx| {
                     view.load_page(history_page);
                     cx.notify();
                 });
             }
-            if let Some(file) = merge_file {
+
+            if commit_diffs_gen != this.last_commit_diffs_gen {
+                this.last_commit_diffs_gen = commit_diffs_gen;
+                let commit_diffs = store.read(cx).commit_diffs.to_vec();
+                let graph = this.graph_view.clone();
+                graph.update(cx, |view, cx| {
+                    view.load_commit_diffs(commit_diffs, cx);
+                    cx.notify();
+                });
+            }
+
+            if stash_diff_gen != this.last_stash_diff_gen {
+                this.last_stash_diff_gen = stash_diff_gen;
+                let stash_diffs = store.read(cx).stash_diffs.clone();
+                let (preview_path, preview_rows, preview_file_diff) =
+                    build_stash_preview(&stash_diffs);
+                this.diff_view.update(cx, |diff, cx| {
+                    diff.read_only = true;
+                    diff.viewing_staged = false;
+                    diff.load(preview_path, Arc::new(preview_rows), preview_file_diff);
+                    cx.notify();
+                });
+            }
+
+            if merge_gen != this.last_merge_gen {
+                this.last_merge_gen = merge_gen;
+                let merge_file = store.read(cx).merge_file.clone();
                 let merge = this.merge_view.clone();
                 merge.update(cx, |view, cx| {
-                    // 同一文件重复载入会重置用户已做的解决选择，
-                    // 因此只在路径变化时才 load。
-                    let same = view
-                        .file
-                        .as_ref()
-                        .is_some_and(|f| f.path == file.path);
-                    if !same {
-                        view.load(file);
-                        cx.notify();
+                    match merge_file {
+                        Some(file) => {
+                            let same = view.file.as_ref().is_some_and(|f| f.path == file.path);
+                            if !same {
+                                view.load(file);
+                            } else {
+                                view.saving = false;
+                            }
+                        }
+                        None => view.clear(),
                     }
+                    cx.notify();
                 });
+            }
+
+            if blame_gen != this.last_blame_gen {
+                this.last_blame_gen = blame_gen;
+                let (blame_path, blame_lines) = {
+                    let s = store.read(cx);
+                    (s.blame_path.clone(), s.blame_lines.to_vec())
+                };
+                if this.tab_host.read(cx).active_path() == blame_path {
+                    this.tab_host.update(cx, |host, cx| {
+                        host.set_blame_lines(blame_lines, cx);
+                    });
+                }
             }
         })
         .detach();
@@ -244,6 +302,13 @@ impl Workbench {
                         cx.notify();
                     });
                 }
+            }
+            RepoEvent::MergeFailed(err) => {
+                let err = err.clone();
+                this.merge_view.update(cx, |m, cx| {
+                    m.fail_saving(err);
+                    cx.notify();
+                });
             }
             RepoEvent::Toast(msg) => {
                 let msg = msg.clone();
@@ -446,21 +511,23 @@ impl Workbench {
                     };
                     let path_bg = path.clone();
                     cx.spawn(async move |weak_this, cx| {
-                        let text = cx
+                        let decoded = cx
                             .background_executor()
                             .spawn(async move {
                                 std::fs::read(root.join(&path_bg)).ok().map(|bytes| {
-                                    jetgit_core::text::encoding::detect_encoding(&bytes, None).text
+                                    let d = jetgit_core::text::encoding::detect_encoding(&bytes, None);
+                                    (d.text, d.encoding, d.line_ending, d.has_bom)
                                 })
                             })
                             .await;
-                        let Some(text) = text else {
+                        let Some((text, encoding, line_ending, has_bom)) = decoded else {
                             return;
                         };
                         let _ = weak_this.update(cx, |wb, cx| {
                             wb.diff_view.update(cx, |diff, cx| {
                                 // 用户可能在读盘期间切走了文件。
                                 if diff.path == path {
+                                    diff.set_edit_meta(encoding, line_ending, has_bom);
                                     diff.enter_edit_mode(text);
                                 }
                                 cx.notify();
@@ -476,14 +543,20 @@ impl Workbench {
                         handle.recompute_live_diff(path, content, cx);
                     });
                 }
-                DiffEvent::SaveRightEdit { path, content } => {
+                DiffEvent::SaveRightEdit {
+                    path,
+                    content,
+                    encoding,
+                    line_ending,
+                    has_bom,
+                } => {
                     this.diff_view.update(cx, |diff, cx| {
                         diff.exit_edit_mode();
                         cx.notify();
                     });
                     store_entity.update(cx, |s, cx| {
                         s.pending_writes += 1;
-                        handle.save_worktree_text(path, content, cx);
+                        handle.save_worktree_text(path, content, encoding, line_ending, has_bom, cx);
                     });
                 }
             }
@@ -531,6 +604,14 @@ impl Workbench {
                     cx.notify();
                 });
             }
+            TabHostEvent::BlameNeeded(path) => {
+                let path = path.clone();
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                store_entity.update(cx, |_, cx| {
+                    handle.load_blame(path, cx);
+                });
+            }
             TabHostEvent::Toast(msg) => {
                 let msg = msg.clone();
                 this.status_bar.update(cx, |sb, cx| {
@@ -556,10 +637,14 @@ impl Workbench {
                 let store_entity = this.repo_store.clone();
                 let handle = StoreHandle::from_store(store_entity.read(cx));
                 this.history_limit = this.history_limit.saturating_add(HISTORY_PAGE_SIZE);
-                let skip = this.last_history_len;
+                let (skip, filter) = {
+                    let g = this.graph_view.read(cx);
+                    (g.page.rows.len(), g.file_filter().map(str::to_string))
+                };
                 let limit = HISTORY_PAGE_SIZE;
-                store_entity.update(cx, |_, cx| {
-                    handle.load_history_page(skip, limit, true, cx);
+                store_entity.update(cx, |_, cx| match filter {
+                    Some(path) => handle.load_file_history(path, skip, limit, true, cx),
+                    None => handle.load_history_page(skip, limit, true, cx),
                 });
             }
         })
@@ -589,7 +674,7 @@ impl Workbench {
 
         // 监听 Stash 面板。
         let stash = self.stash_panel.clone();
-        cx.subscribe(&stash, |this, _, event: &StashEvent, cx| {
+        cx.subscribe_in(&stash, window, |this, _, event: &StashEvent, window, cx| {
             let store_entity = this.repo_store.clone();
             let handle = StoreHandle::from_store(store_entity.read(cx));
             match event.clone() {
@@ -607,6 +692,10 @@ impl Workbench {
                 }
                 StashEvent::Preview(index) => {
                     store_entity.update(cx, |_, cx| handle.load_stash_diff(index, cx));
+                    let diff_id = PanelId::from(this.diff_view.entity_id());
+                    this.dock_area.update(cx, |area, cx| {
+                        area.select_panel(diff_id, window, cx);
+                    });
                 }
                 StashEvent::Apply { index, pop } => {
                     store_entity.update(cx, |s, cx| {
@@ -679,6 +768,10 @@ impl Workbench {
 
     /// 打开拓扑图并确保历史已加载。
     pub fn open_git_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_view.update(cx, |view, cx| {
+            view.set_file_filter(None);
+            cx.notify();
+        });
         let store_entity = self.repo_store.clone();
         let handle = StoreHandle::from_store(store_entity.read(cx));
         store_entity.update(cx, |_, cx| {
@@ -782,6 +875,15 @@ impl Workbench {
         let branch = store.branch_name().to_string();
         let root = store.root_key().to_string();
         let root_path = store.root().map(|p| p.to_path_buf());
+
+        // 切仓库前重置各视图增量同步游标，避免新仓库代数为 0 时被旧游标跳过。
+        self.last_diff_gen = 0;
+        self.last_viewing_staged = false;
+        self.last_history_gen = 0;
+        self.last_commit_diffs_gen = 0;
+        self.last_stash_diff_gen = 0;
+        self.last_merge_gen = 0;
+        self.last_blame_gen = 0;
 
         // 第 1 步：装状态，并顺带置「加载中」标记。
         self.repo_store.update(cx, |slot, cx| {
@@ -1321,10 +1423,14 @@ impl Render for Workbench {
                 });
                 match path {
                     Some(p) => {
+                        this.graph_view.update(cx, |view, cx| {
+                            view.set_file_filter(Some(p.clone()));
+                            cx.notify();
+                        });
                         let store_entity = this.repo_store.clone();
                         let handle = StoreHandle::from_store(store_entity.read(cx));
                         store_entity.update(cx, |_, cx| {
-                            handle.load_file_history(p, 0, HISTORY_PAGE_SIZE, cx);
+                            handle.load_file_history(p, 0, HISTORY_PAGE_SIZE, false, cx);
                         });
                         let graph_id = PanelId::from(this.graph_view.entity_id());
                         this.dock_area.update(cx, |area, cx| {
@@ -1380,6 +1486,50 @@ impl Render for Workbench {
     }
 }
 
+/// 将 `stash_show_diff` 返回的多文件 `FileDiff` 列表整理为只读 `EditableDiff` 预览数据。
+fn build_stash_preview(
+    diffs: &[jetgit_core::git::diff::FileDiff],
+) -> (
+    String,
+    Vec<jetgit_core::git::align::AlignedDiffRow>,
+    Option<Arc<jetgit_core::git::diff::FileDiff>>,
+) {
+    use jetgit_core::git::align::{align_file_diff, AlignedDiffRow, AlignedRowKind};
+
+    fn display_path(fd: &jetgit_core::git::diff::FileDiff) -> &str {
+        if !fd.new_path.is_empty() && fd.new_path != "/dev/null" {
+            &fd.new_path
+        } else {
+            &fd.old_path
+        }
+    }
+
+    if diffs.is_empty() {
+        return ("Stash 预览（空）".to_string(), Vec::new(), None);
+    }
+    if diffs.len() == 1 {
+        let fd = &diffs[0];
+        return (
+            format!("stash: {}", display_path(fd)),
+            align_file_diff(fd),
+            Some(Arc::new(fd.clone())),
+        );
+    }
+
+    let mut combined = Vec::new();
+    for fd in diffs {
+        combined.push(AlignedDiffRow {
+            hunk_index: 0,
+            kind: AlignedRowKind::HunkHeader,
+            left: None,
+            right: None,
+            header_context: format!("=== {} ===", display_path(fd)),
+        });
+        combined.extend(align_file_diff(fd));
+    }
+    (format!("Stash 预览（{} 个文件）", diffs.len()), combined, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1390,5 +1540,40 @@ mod tests {
         assert!(LEFT_DOCK_WIDTH > px(120.), "左栏不能窄到看不见文件名");
         assert!(LEFT_DOCK_WIDTH < px(600.), "左栏不能宽到挤掉主区");
         assert!(BOTTOM_DOCK_HEIGHT > px(80.), "底栏至少要能看几行日志");
+    }
+
+    #[test]
+    fn build_stash_preview_formats_empty_single_and_multi() {
+        use jetgit_core::git::align::AlignedRowKind;
+        use jetgit_core::git::diff::FileDiff;
+
+        let (p0, r0, f0) = build_stash_preview(&[]);
+        assert!(p0.contains("空"));
+        assert!(r0.is_empty());
+        assert!(f0.is_none());
+
+        let fd = FileDiff {
+            old_path: "a.rs".into(),
+            new_path: "a.rs".into(),
+            raw_headers: vec![],
+            is_binary: false,
+            hunks: vec![],
+        };
+        let (p1, _, f1) = build_stash_preview(std::slice::from_ref(&fd));
+        assert_eq!(p1, "stash: a.rs");
+        assert!(f1.is_some());
+
+        let fd2 = FileDiff {
+            old_path: "b.rs".into(),
+            new_path: "b.rs".into(),
+            raw_headers: vec![],
+            is_binary: false,
+            hunks: vec![],
+        };
+        let (pm, rm, fm) = build_stash_preview(&[fd, fd2]);
+        assert!(pm.contains("2 个文件"));
+        assert!(fm.is_none());
+        assert_eq!(rm.len(), 2);
+        assert!(rm.iter().all(|r| r.kind == AlignedRowKind::HunkHeader));
     }
 }

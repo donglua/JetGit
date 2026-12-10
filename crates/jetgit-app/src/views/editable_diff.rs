@@ -20,6 +20,7 @@ use crate::ui_kit::prelude::*;
 use jetgit_core::git::align::{AlignedDiffRow, AlignedRowKind, InlineSpan};
 use jetgit_core::git::diff::FileDiff;
 use jetgit_core::git::patch::{select_by_file_lines, LineSelection};
+use jetgit_core::text::encoding::{EncodingChoice, LineEnding};
 
 use crate::ui_kit::theme;
 
@@ -62,8 +63,14 @@ pub enum DiffEvent {
     BeginRightEdit { path: String },
     /// 编辑区内容变化：请求以 Index 为基准重算 Diff（200ms 防抖）。
     RecomputeLiveDiff { path: String, content: String },
-    /// 把编辑区内容写回工作区。
-    SaveRightEdit { path: String, content: String },
+    /// 把编辑区内容写回工作区（保留进入编辑时的编码与换行约定）。
+    SaveRightEdit {
+        path: String,
+        content: String,
+        encoding: EncodingChoice,
+        line_ending: LineEnding,
+        has_bom: bool,
+    },
 }
 
 impl EventEmitter<DiffEvent> for EditableDiff {}
@@ -561,11 +568,21 @@ pub struct EditableDiff {
     pub edit_draft: String,
     /// 编辑区实体；为 `None` 时（无窗口的单测）只走纯状态路径。
     edit_editor: Option<Entity<EditorState>>,
-    /// 200ms 防抖：停止输入后才重算 Diff。
+    /// 200ms 防抖：停止输入后才重算 Diff（兼容无窗口单测）。
     ///
     /// 不逐键重算的理由很实际：每次重算要起一个 `git diff --no-index`
     /// 子进程（约 5~15ms），连续输入时子进程会互相排队，反而让输入卡顿。
     pub edit_debounce: crate::state::Debounce,
+    /// 单调编辑序号，配合后台定时器避免空闲时漏触发或重复触发。
+    edit_seq: u64,
+    /// 最近一次已发出 `RecomputeLiveDiff` 的编辑序号。
+    last_recomputed_seq: u64,
+    /// 进入编辑时记录的文件编码，写回时原样保留。
+    edit_encoding: EncodingChoice,
+    /// 进入编辑时记录的行尾约定，写回时原样保留。
+    edit_line_ending: LineEnding,
+    /// 进入编辑时记录的 BOM 标记，写回时原样保留。
+    edit_has_bom: bool,
     /// 虚拟列表滚动句柄，供 F7 / Shift+F7 精确跳转。
     pub scroll_handle: UniformListScrollHandle,
 }
@@ -588,6 +605,11 @@ impl EditableDiff {
             edit_draft: String::new(),
             edit_editor: None,
             edit_debounce: crate::state::Debounce::new(std::time::Duration::from_millis(200)),
+            edit_seq: 0,
+            last_recomputed_seq: 0,
+            edit_encoding: EncodingChoice::Utf8,
+            edit_line_ending: LineEnding::Lf,
+            edit_has_bom: false,
             scroll_handle: UniformListScrollHandle::new(),
         }
     }
@@ -633,6 +655,45 @@ impl EditableDiff {
         self.edit_dirty = false;
         self.edit_draft = text;
         self.edit_debounce = crate::state::Debounce::new(std::time::Duration::from_millis(200));
+        self.edit_seq = self.edit_seq.wrapping_add(1);
+        self.last_recomputed_seq = self.edit_seq;
+    }
+
+    /// 设置写回工作区时需保留的编码与行尾元数据。
+    pub fn set_edit_meta(
+        &mut self,
+        encoding: EncodingChoice,
+        line_ending: LineEnding,
+        has_bom: bool,
+    ) {
+        self.edit_encoding = encoding;
+        self.edit_line_ending = line_ending;
+        self.edit_has_bom = has_bom;
+    }
+
+    /// 安排 200ms 后台防抖定时器，在用户停止打字且无帧刷新时也能触发 `RecomputeLiveDiff`。
+    fn schedule_live_recompute(&self, cx: &mut Context<Self>) {
+        let seq = self.edit_seq;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            executor.timer(std::time::Duration::from_millis(200)).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.editing_right
+                    || this.edit_seq != seq
+                    || this.last_recomputed_seq == seq
+                    || this.path.is_empty()
+                {
+                    return;
+                }
+                this.last_recomputed_seq = seq;
+                let _ = this.edit_debounce.take_due();
+                cx.emit(DiffEvent::RecomputeLiveDiff {
+                    path: this.path.clone(),
+                    content: this.edit_draft.clone(),
+                });
+            });
+        })
+        .detach();
     }
 
     /// 确保编辑器实体已存在（幂等）。由 `render` 在发现缺失时调用。
@@ -648,10 +709,17 @@ impl EditableDiff {
         editor.update(cx, |state, cx| {
             state.set_value(text, window, cx);
         });
+        // 内容变化 → 标记脏 + 重置 200ms 防抖。
+        // 这里刻意**不**在回调里直接发 `RecomputeLiveDiff`：
+        // 每键都发会让写队列前的子进程调用堆积，防抖是必须的。
         cx.subscribe(&editor, |this, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let text = state.read(cx).value().to_string();
+                let changed = this.edit_draft != text;
                 this.mark_edit_changed(&text);
+                if changed {
+                    this.schedule_live_recompute(cx);
+                }
                 cx.notify();
             }
         })
@@ -667,32 +735,7 @@ impl EditableDiff {
         cx: &mut Context<Self>,
     ) {
         self.enter_edit_mode(text.clone());
-
-        let language = crate::ui_kit::editor_host::language_for_path(&self.path);
-        let editor = cx.new(|cx| {
-            let mut state = EditorState::new(window, cx);
-            if let Some(lang) = language {
-                state = state.language(lang);
-            }
-            state
-        });
-        editor.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
-        });
-
-        // 内容变化 → 标记脏 + 重置 200ms 防抖。
-        // 这里刻意**不**在回调里直接发 `RecomputeLiveDiff`：
-        // 每键都发会让写队列前的子进程调用堆积，防抖是必须的。
-        cx.subscribe(&editor, |this, state, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                let text = state.read(cx).value().to_string();
-                this.mark_edit_changed(&text);
-                cx.notify();
-            }
-        })
-        .detach();
-
-        self.edit_editor = Some(editor);
+        self.ensure_edit_editor(text, window, cx);
         cx.notify();
     }
 
@@ -707,6 +750,7 @@ impl EditableDiff {
         }
         self.edit_draft = text.to_string();
         self.edit_dirty = true;
+        self.edit_seq = self.edit_seq.wrapping_add(1);
         self.edit_debounce.touch();
     }
 
@@ -716,6 +760,8 @@ impl EditableDiff {
         self.edit_dirty = false;
         self.edit_draft.clear();
         self.edit_editor = None;
+        self.edit_seq = self.edit_seq.wrapping_add(1);
+        self.last_recomputed_seq = self.edit_seq;
     }
 
     /// 编辑区实体（供渲染层取用）。
@@ -775,21 +821,20 @@ impl Render for EditableDiff {
             self.ensure_edit_editor(text, window, cx);
         }
 
-        // 200ms 防抖到期 → 请求以 Index 为基准重算 Diff。
-        //
-        // **为什么在 render 里轮询而不是养一条定时器线程**：GPUI 每帧都会
-        // 调用 render，用户停止输入后下一帧即可发现防抖到期；养定时器反而
-        // 要在到期时 `cx.notify()` 才能触发重算，多一条线程与一次跨线程唤醒。
-        // 代价是「完全没有帧更新时防抖不会到期」—— 而用户正在打字时帧
-        // 一定在更新，因此这个代价不影响目标场景。
-        if self.editing_right && self.edit_debounce.take_due() && !self.path.is_empty() {
+        // 兜底：若防抖定时器尚未触发但已到期（如测试路径），在渲染帧补发一次。
+        if self.editing_right
+            && self.last_recomputed_seq != self.edit_seq
+            && self.edit_debounce.take_due()
+            && !self.path.is_empty()
+        {
+            self.last_recomputed_seq = self.edit_seq;
             cx.emit(DiffEvent::RecomputeLiveDiff {
                 path: self.path.clone(),
                 content: self.edit_draft.clone(),
             });
         }
 
-        if self.rows.is_empty() {
+        if self.rows.is_empty() && !self.editing_right {
             return div()
                 .flex()
                 .flex_col()
@@ -821,36 +866,49 @@ impl Render for EditableDiff {
             DiffMode::Unified => self.unified_rows.len(),
         };
 
-        let diff_list = div().flex_1().min_w_0().min_h_0().child(
-            uniform_list(
-                "diff-rows",
-                items,
-                cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
-                    let colors = theme::colors(cx);
-                    let mut out = Vec::with_capacity(range.len());
-                    match this.mode {
-                        DiffMode::SideBySide => {
-                            for idx in range {
-                                let Some(row) = this.rows.get(idx) else {
-                                    continue;
-                                };
-                                out.push(render_side_by_side_row(this, row, idx, &colors, cx));
+        let diff_list = if self.rows.is_empty() {
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(colors.text_muted)
+                .child("与暂存区内容一致（无未暂存差异）")
+        } else {
+            div().flex_1().min_w_0().min_h_0().child(
+                uniform_list(
+                    "diff-rows",
+                    items,
+                    cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                        let colors = theme::colors(cx);
+                        let mut out = Vec::with_capacity(range.len());
+                        match this.mode {
+                            DiffMode::SideBySide => {
+                                for idx in range {
+                                    let Some(row) = this.rows.get(idx) else {
+                                        continue;
+                                    };
+                                    out.push(render_side_by_side_row(this, row, idx, &colors, cx));
+                                }
+                            }
+                            DiffMode::Unified => {
+                                for idx in range {
+                                    let Some(urow) = this.unified_rows.get(idx) else {
+                                        continue;
+                                    };
+                                    out.push(render_unified_row(this, urow, idx, &colors, cx));
+                                }
                             }
                         }
-                        DiffMode::Unified => {
-                            for idx in range {
-                                let Some(urow) = this.unified_rows.get(idx) else {
-                                    continue;
-                                };
-                                out.push(render_unified_row(this, urow, idx, &colors, cx));
-                            }
-                        }
-                    }
-                    out
-                }),
+                        out
+                    }),
+                )
+                .track_scroll(&self.scroll_handle),
             )
-            .track_scroll(&self.scroll_handle),
-        );
+        };
 
         // 编辑态：左侧保留对齐 Diff 预览（实时反映右侧编辑），右侧是可编辑正文。
         let body = if self.editing_right {
@@ -1078,6 +1136,9 @@ fn render_diff_toolbar(
                     cx.emit(DiffEvent::SaveRightEdit {
                         path: this.path.clone(),
                         content: this.edit_draft.clone(),
+                        encoding: this.edit_encoding.clone(),
+                        line_ending: this.edit_line_ending,
+                        has_bom: this.edit_has_bom,
                     });
                 })),
         );

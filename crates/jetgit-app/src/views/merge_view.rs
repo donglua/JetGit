@@ -76,6 +76,10 @@ pub struct MergeView {
     pub saving: bool,
     /// 错误信息。
     pub error: Option<String>,
+    /// 正在手工编辑结果的区域下标。
+    editing_region: Option<usize>,
+    /// 手工编辑结果输入框。
+    edit_input: Option<Entity<TextareaState>>,
 }
 
 impl MergeView {
@@ -88,6 +92,8 @@ impl MergeView {
             scroll_handle: UniformListScrollHandle::new(),
             saving: false,
             error: None,
+            editing_region: None,
+            edit_input: None,
         }
     }
 
@@ -104,6 +110,14 @@ impl MergeView {
         self.cursor = 0;
         self.error = None;
         self.saving = false;
+        self.editing_region = None;
+        self.edit_input = None;
+    }
+
+    /// 写回失败时解除保存锁并展示错误。
+    pub fn fail_saving(&mut self, err: String) {
+        self.saving = false;
+        self.error = Some(err);
     }
 
     /// 清空。
@@ -111,6 +125,62 @@ impl MergeView {
         self.file = None;
         self.rows.clear();
         self.cursor = 0;
+        self.editing_region = None;
+        self.edit_input = None;
+    }
+
+    /// 打开指定冲突区域的手工编辑区，默认预填既有自定义文本或「我方 → 对方」。
+    pub fn begin_edit_region(
+        &mut self,
+        region_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(region) = self.file.as_ref().and_then(|f| f.regions.get(region_index)) else {
+            return;
+        };
+        if region.kind == MergeRegionKind::Common {
+            return;
+        }
+        let initial = match &region.resolution {
+            ConflictResolution::Custom(text) => text.clone(),
+            _ => region
+                .resolved_lines()
+                .map(|lines| lines.join("\n"))
+                .unwrap_or_else(|| {
+                    let mut combined = Vec::with_capacity(region.ours.len() + region.theirs.len());
+                    combined.extend(region.ours.iter().cloned());
+                    combined.extend(region.theirs.iter().cloned());
+                    combined.join("\n")
+                }),
+        };
+        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("输入自定义合并结果…"));
+        input.update(cx, |state, cx| {
+            state.set_value(initial, window, cx);
+        });
+        self.editing_region = Some(region_index);
+        self.edit_input = Some(input);
+    }
+
+    /// 应用当前手工编辑区的文本为 `ConflictResolution::Custom`。
+    pub fn apply_custom_edit(&mut self, cx: &Context<Self>) -> bool {
+        let Some(region_index) = self.editing_region else {
+            return false;
+        };
+        let Some(input) = self.edit_input.as_ref() else {
+            return false;
+        };
+        let text = input.read(cx).value().to_string();
+        let changed = self.apply_region_resolution(region_index, ConflictResolution::Custom(text));
+        self.editing_region = None;
+        self.edit_input = None;
+        changed
+    }
+
+    /// 取消手工编辑并关闭内联编辑框。
+    pub fn cancel_edit_region(&mut self) {
+        self.editing_region = None;
+        self.edit_input = None;
     }
 
     /// 未解决的冲突区域数。
@@ -574,12 +644,82 @@ impl Render for MergeView {
         )
         .track_scroll(&self.scroll_handle);
 
+        let custom_editor_bar = self
+            .editing_region
+            .zip(self.edit_input.as_ref())
+            .map(|(region_idx, input)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .bg(colors.sidebar_bg)
+                    .border_b_1()
+                    .border_color(colors.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(colors.text)
+                                    .child(SharedString::from(format!(
+                                        "手工编辑区域 #{}",
+                                        region_idx + 1
+                                    ))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id("merge-custom-apply")
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .bg(colors.accent)
+                                            .text_xs()
+                                            .text_color(colors.accent_fg)
+                                            .child("应用")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.apply_custom_edit(cx);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("merge-custom-cancel")
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .bg(colors.diff_hunk_bg)
+                                            .text_xs()
+                                            .text_color(colors.text_muted)
+                                            .child("取消")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cancel_edit_region();
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(Textarea::new(input).h(px(88.)))
+            });
+
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(colors.editor_bg)
             .child(toolbar)
+            .when_some(custom_editor_bar, |d, bar| d.child(bar))
             .child(header_row)
             .child(div().flex_1().min_h_0().child(list))
             .when_some(self.error.clone(), |d, err| {
@@ -698,8 +838,7 @@ fn render_merge_row(
                                 cx.notify();
                             })),
                     );
-                    // 「编辑结果」：以「我方 → 对方」拼接作为起点，
-                    // 用户随后可在此基础上改。给空串会让用户丢掉全部上下文。
+                    // 「编辑结果」：打开内联手工编辑器，生成 `ConflictResolution::Custom`。
                     actions = actions.child(
                         div()
                             .id(ElementId::Name(SharedString::from(format!(
@@ -712,11 +851,8 @@ fn render_merge_row(
                             .text_xs()
                             .text_color(colors.accent)
                             .child("编辑结果")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.apply_region_resolution(
-                                    region_index,
-                                    ConflictResolution::AcceptBoth { ours_first: true },
-                                );
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.begin_edit_region(region_index, window, cx);
                                 cx.notify();
                             })),
                     );
@@ -757,6 +893,8 @@ fn render_merge_row(
                 c
             };
 
+            let result_bg = (kind == MergeRegionKind::Conflict && has_result)
+                .then_some(colors.merge_resolved_bg);
             div()
                 .flex()
                 .flex_row()
@@ -770,7 +908,7 @@ fn render_merge_row(
                         .border_l_1()
                         .border_r_1()
                         .border_color(colors.border)
-                        .child(cell(result, result_fg, Some(colors.merge_resolved_bg))),
+                        .child(cell(result, result_fg, result_bg)),
                 )
                 .child(cell(theirs, colors.text, None))
                 .into_any_element()
@@ -1037,5 +1175,15 @@ mod tests {
         assert!(region_header_label(MergeRegionKind::Conflict, Some(3), false).contains("未解决"));
         assert!(region_header_label(MergeRegionKind::Conflict, Some(3), true).contains("已解决"));
         assert!(!region_header_label(MergeRegionKind::AutoOurs, None, true).contains("冲突"));
+    }
+
+    #[test]
+    fn fail_saving_clears_saving_and_records_error() {
+        let mut view = MergeView::new();
+        view.load(sample());
+        view.saving = true;
+        view.fail_saving("写入失败".to_string());
+        assert!(!view.saving);
+        assert_eq!(view.error.as_deref(), Some("写入失败"));
     }
 }

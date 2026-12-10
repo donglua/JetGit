@@ -179,6 +179,16 @@ impl GitGraphView {
         this
     }
 
+    /// 设置文件路径过滤（全量历史传 `None`，单文件历史传 `Some(path)`）。
+    pub fn set_file_filter(&mut self, file: Option<String>) {
+        self.file_filter = file;
+    }
+
+    /// 当前单文件过滤路径。
+    pub fn file_filter(&self) -> Option<&str> {
+        self.file_filter.as_deref()
+    }
+
     /// 载入一页历史。
     pub fn load_page(&mut self, page: HistoryPage) {
         self.page = page;
@@ -652,7 +662,9 @@ fn render_graph_row(
             colors.editor_bg
         })
         .cursor_pointer()
-        .on_click(cx.listener(move |_, _, _, cx| {
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.select_commit(oid.clone());
+            cx.notify();
             cx.emit(GitGraphEvent::SelectCommit(oid.clone()));
         }))
         .child(lanes)

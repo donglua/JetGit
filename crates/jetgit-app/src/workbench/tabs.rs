@@ -28,6 +28,8 @@ pub enum TabHostEvent {
         line_ending: Option<&'static str>,
         large_file: bool,
     },
+    /// 切换标签页且 Blame 栏展开时，请求为新激活文件拉取 blame。
+    BlameNeeded(String),
     Toast(String),
 }
 
@@ -56,6 +58,10 @@ pub struct TabHost {
     pub blame_visible: bool,
     /// Blame 数据（按行）。空表示未加载或不支持（未跟踪文件）。
     pub blame_lines: Arc<Vec<jetgit_core::git::blame::BlameLine>>,
+    /// 当前 `blame_lines` 对应的文件相对路径。
+    blame_path: Option<String>,
+    /// Blame 虚拟列表滚动句柄（消除 400 行静态上限）。
+    blame_scroll: UniformListScrollHandle,
 }
 
 impl TabHost {
@@ -71,6 +77,8 @@ impl TabHost {
             repo_root: None,
             blame_visible: false,
             blame_lines: Arc::new(Vec::new()),
+            blame_path: None,
+            blame_scroll: UniformListScrollHandle::new(),
         }
     }
 
@@ -225,6 +233,7 @@ impl TabHost {
             self.tabs.active = self.tabs.tabs.len() - 1;
         }
         self.emit_active_tab(cx);
+        self.sync_blame_for_active(cx);
         cx.notify();
     }
 
@@ -233,6 +242,7 @@ impl TabHost {
         if index < self.tabs.tabs.len() {
             self.tabs.active = index;
             self.emit_active_tab(cx);
+            self.sync_blame_for_active(cx);
             cx.notify();
         }
     }
@@ -241,6 +251,7 @@ impl TabHost {
     pub fn close(&mut self, index: usize, cx: &mut Context<Self>) {
         self.tabs.close(index);
         self.emit_active_tab(cx);
+        self.sync_blame_for_active(cx);
         cx.notify();
     }
 
@@ -548,6 +559,7 @@ impl TabHost {
             self.tabs.active = 0;
         }
         self.emit_active_tab(cx);
+        self.sync_blame_for_active(cx);
         cx.notify();
     }
 
@@ -565,9 +577,12 @@ impl TabHost {
         if is_scratch_path(&path) {
             // 草稿缓冲区没有提交历史可 blame。
             self.blame_lines = Arc::new(Vec::new());
+            self.blame_path = None;
             return None;
         }
-        if self.blame_lines.is_empty() {
+        if self.blame_path.as_deref() != Some(path.as_str()) || self.blame_lines.is_empty() {
+            self.blame_lines = Arc::new(Vec::new());
+            self.blame_path = None;
             Some(path)
         } else {
             None
@@ -580,8 +595,25 @@ impl TabHost {
         lines: Vec<jetgit_core::git::blame::BlameLine>,
         cx: &mut Context<Self>,
     ) {
+        self.blame_path = self.active_path();
         self.blame_lines = Arc::new(lines);
         cx.notify();
+    }
+
+    fn sync_blame_for_active(&mut self, cx: &mut Context<Self>) {
+        let current = self.active_path();
+        if current == self.blame_path {
+            return;
+        }
+        self.blame_lines = Arc::new(Vec::new());
+        self.blame_path = None;
+        if self.blame_visible {
+            if let Some(path) = current {
+                if !is_scratch_path(&path) {
+                    cx.emit(TabHostEvent::BlameNeeded(path));
+                }
+            }
+        }
     }
 
     /// 当前激活 Tab 的路径（供 `OpenFileHistory` 等动作取目标文件）。
@@ -760,47 +792,64 @@ impl Render for TabHost {
                     .min_w_0()
                     .min_h_0()
                     .child(Editor::new(&editor));
-                // Blame 栏：固定在左侧的窄列，只显示「短 oid · 作者 · 日期」。
-                //
-                // 用独立一列而不是塞进编辑器的 gutter：`EditorState` 的
-                // gutter 由组件库自绘（行号 / 折叠标记），我们无法往里插内容；
-                // 而用 `uniform_list` 做第二列还要解决滚动同步。这里取折中：
-                // 一列静态文本，行高与编辑器一致即可，超出靠裁剪。
+                // Blame 栏：固定在左侧的窄列，使用 `uniform_list` 虚拟化渲染，
+                // 只显示「短 oid · 作者」，大文件也能无上限展示。
                 if self.blame_visible {
                     let colors = theme::colors(cx);
-                    let mut gutter = div()
-                        .flex()
-                        .flex_col()
-                        .w(px(190.))
-                        .h_full()
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .bg(colors.sidebar_bg)
-                        .border_r_1()
-                        .border_color(colors.border)
-                        .px_1();
-                    if self.blame_lines.is_empty() {
-                        gutter = gutter.child(
-                            div()
-                                .p_1()
-                                .text_xs()
-                                .text_color(colors.text_muted)
-                                .child("该文件没有 blame 数据"),
-                        );
-                    }
-                    for line in self.blame_lines.iter().take(400) {
-                        gutter = gutter.child(
-                            div()
-                                .h(px(19.))
-                                .overflow_hidden()
-                                .text_xs()
-                                .text_color(colors.text_muted)
-                                .child(SharedString::from(format!(
-                                    "{} · {}",
-                                    line.short_oid, line.author
-                                ))),
-                        );
-                    }
+                    let gutter = if self.blame_lines.is_empty() {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(190.))
+                            .h_full()
+                            .flex_shrink_0()
+                            .bg(colors.sidebar_bg)
+                            .border_r_1()
+                            .border_color(colors.border)
+                            .p_1()
+                            .text_xs()
+                            .text_color(colors.text_muted)
+                            .child("该文件没有 blame 数据")
+                    } else {
+                        div()
+                            .w(px(190.))
+                            .h_full()
+                            .flex_shrink_0()
+                            .bg(colors.sidebar_bg)
+                            .border_r_1()
+                            .border_color(colors.border)
+                            .px_1()
+                            .child(
+                                uniform_list(
+                                    "blame-gutter",
+                                    self.blame_lines.len(),
+                                    cx.processor(
+                                        |this, range: std::ops::Range<usize>, _window, cx| {
+                                            let colors = theme::colors(cx);
+                                            let mut out = Vec::with_capacity(range.len());
+                                            for idx in range {
+                                                let Some(line) = this.blame_lines.get(idx) else {
+                                                    continue;
+                                                };
+                                                out.push(
+                                                    div()
+                                                        .h(px(19.))
+                                                        .overflow_hidden()
+                                                        .text_xs()
+                                                        .text_color(colors.text_muted)
+                                                        .child(SharedString::from(format!(
+                                                            "{} · {}",
+                                                            line.short_oid, line.author
+                                                        ))),
+                                                );
+                                            }
+                                            out
+                                        },
+                                    ),
+                                )
+                                .track_scroll(&self.blame_scroll),
+                            )
+                    };
                     div()
                         .flex()
                         .flex_row()

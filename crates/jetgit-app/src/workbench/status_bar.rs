@@ -293,9 +293,13 @@ impl Render for StatusBar {
             );
         }
 
-        // 展开的编码选择器（覆盖在状态栏上方，避免挤压右侧布局）。
+        // 展开的编码选择器（绝对定位悬浮在状态栏上方，避免被 h(24px) 裁剪或挤压右侧布局）。
+        let mut encoding_panel = None;
         if self.encoding_menu_open {
             let mut panel = div()
+                .absolute()
+                .bottom(px(28.))
+                .right_2()
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -307,9 +311,33 @@ impl Render for StatusBar {
 
             panel = panel.child(
                 div()
-                    .text_xs()
-                    .text_color(colors.text_muted)
-                    .child("Reopen = 只改解码不改盘；Convert = 转码覆盖写盘"),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(colors.text_muted)
+                            .child("Reopen = 只改解码不改盘；Convert = 转码覆盖写盘"),
+                    )
+                    .child(
+                        div()
+                            .id("encoding-menu-close")
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(colors.diff_hunk_bg)
+                            .text_xs()
+                            .text_color(colors.text_muted)
+                            .child("关闭")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.encoding_menu_open = false;
+                                this.pending_convert = None;
+                                cx.notify();
+                            })),
+                    ),
             );
 
             for (i, option) in EncodingOption::ALL.iter().enumerate() {
@@ -421,7 +449,7 @@ impl Render for StatusBar {
                 panel = panel.child(row);
             }
 
-            right = right.child(panel);
+            encoding_panel = Some(panel);
         }
 
         let eol = eol_label(&self.line_ending);
@@ -448,6 +476,7 @@ impl Render for StatusBar {
         }
 
         div()
+            .relative()
             .flex()
             .flex_row()
             .items_center()
@@ -460,6 +489,7 @@ impl Render for StatusBar {
             .border_color(colors.border)
             .child(left)
             .child(right)
+            .when_some(encoding_panel, |d, panel| d.child(panel))
     }
 }
 

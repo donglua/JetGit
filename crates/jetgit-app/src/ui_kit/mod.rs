@@ -50,7 +50,7 @@ pub mod prelude {
         PanelId, PanelStyle,
     };
     pub use gpui_kit::component::input::{
-        Editor, EditorState, Input, InputEvent, InputState, Textarea, TextareaState,
+        Editor, EditorState, Input, InputEvent, InputState, Position, Textarea, TextareaState,
     };
     pub use gpui_kit::component::label::Label;
     pub use gpui_kit::component::theme::Theme;

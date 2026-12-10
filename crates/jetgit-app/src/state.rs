@@ -75,6 +75,7 @@ impl RequestIds {
 pub enum RepoEvent {
     CommandFinished(CommandOutcome),
     Toast(String),
+    MergeFailed(String),
 }
 
 impl EventEmitter<RepoEvent> for RepoStore {}
@@ -135,16 +136,29 @@ pub struct RepoStore {
 
     /// Commit 拓扑图的历史数据（全量，未过滤）。
     pub history_page: HistoryPage,
+    /// 历史更新代数（每次全量/单文件历史加载或追加递增）。
+    pub history_generation: u64,
     /// 历史是否已加载过（避免重复拉取）。
     pub history_loaded: bool,
     /// 当前选中提交的变更文件列表。
     pub commit_diffs: Arc<Vec<FileDiff>>,
+    /// 提交变更列表更新代数。
+    pub commit_diffs_generation: u64,
     /// Stash 列表。
     pub stashes: Vec<StashEntry>,
+    /// Stash 预览 Diff 列表及更新代数。
+    pub stash_diffs: Arc<Vec<FileDiff>>,
+    pub stash_diff_generation: u64,
     /// 当前打开解决冲突的文件。
     pub merge_file: Option<MergeFile>,
+    /// 冲突文件更新代数。
+    pub merge_generation: u64,
     /// 当前 Tab 的逐行 blame 数据（`ToggleBlame` 后填充）。
     pub blame_lines: Arc<Vec<BlameLine>>,
+    /// 当前 `blame_lines` 对应的文件相对路径。
+    pub blame_path: Option<String>,
+    /// Blame 更新代数。
+    pub blame_generation: u64,
 
     /// 是否正在加载状态（用于状态栏进度提示）。
     pub loading_status: bool,
@@ -182,11 +196,18 @@ impl RepoStore {
             active_line_ending: None,
             large_file_mode: false,
             history_page: HistoryPage::default(),
+            history_generation: 0,
             history_loaded: false,
             commit_diffs: Arc::new(Vec::new()),
+            commit_diffs_generation: 0,
             stashes: Vec::new(),
+            stash_diffs: Arc::new(Vec::new()),
+            stash_diff_generation: 0,
             merge_file: None,
+            merge_generation: 0,
             blame_lines: Arc::new(Vec::new()),
+            blame_path: None,
+            blame_generation: 0,
             undo_ring: UndoRing::new(),
             loading_status: false,
             pending_writes: 0,
@@ -218,11 +239,18 @@ impl RepoStore {
             active_line_ending: None,
             large_file_mode: false,
             history_page: HistoryPage::default(),
+            history_generation: 0,
             history_loaded: false,
             commit_diffs: Arc::new(Vec::new()),
+            commit_diffs_generation: 0,
             stashes: Vec::new(),
+            stash_diffs: Arc::new(Vec::new()),
+            stash_diff_generation: 0,
             merge_file: None,
+            merge_generation: 0,
             blame_lines: Arc::new(Vec::new()),
+            blame_path: None,
+            blame_generation: 0,
             undo_ring: UndoRing::new(),
             loading_status: false,
             pending_writes: 0,
@@ -1041,7 +1069,7 @@ impl StoreHandle {
         .detach();
     }
 
-    /// 把 Diff 右侧编辑的内容写回工作区。
+    /// 把 Diff 右侧编辑的内容按原编码/EOL/BOM 无损写回工作区。
     ///
     /// 写盘 + `after_write` 全部走写队列与后台线程：直接在主线程
     /// `fs::write` 一个大文件会卡住渲染帧，而绕过 `run_exclusive`
@@ -1050,9 +1078,27 @@ impl StoreHandle {
         &self,
         path: String,
         content: String,
+        encoding: EncodingChoice,
+        line_ending: LineEnding,
+        has_bom: bool,
         cx: &mut Context<RepoStore>,
     ) {
         let path_for_write = path.clone();
+        let bytes = DecodedText {
+            text: content,
+            encoding,
+            line_ending,
+            has_bom,
+            guard: LargeFileGuard {
+                large_file_mode: false,
+                has_overlong_line: false,
+                byte_len: 0,
+                longest_line_bytes: 0,
+            },
+            had_errors: false,
+        }
+        .encode();
+
         self.spawn_write(
             format!("write {path}"),
             cx,
@@ -1062,7 +1108,7 @@ impl StoreHandle {
                     if let Some(parent) = full.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
-                    std::fs::write(&full, content.as_bytes())?;
+                    std::fs::write(&full, &bytes)?;
                     Ok(())
                 })
             },
@@ -1102,6 +1148,7 @@ impl StoreHandle {
                         store.history_page = page;
                     }
                     store.history_loaded = true;
+                    store.history_generation = store.history_generation.wrapping_add(1);
                     cx.notify();
                 }
                 Err(err) => {
@@ -1119,6 +1166,7 @@ impl StoreHandle {
         path: String,
         skip: usize,
         limit: usize,
+        append: bool,
         cx: &mut Context<RepoStore>,
     ) {
         let Some(repo) = self.repo.clone() else {
@@ -1131,8 +1179,16 @@ impl StoreHandle {
                 .await;
             this.update(cx, |store, cx| match result {
                 Ok(page) => {
-                    store.history_page = page;
+                    if append {
+                        store.history_page.rows.extend(page.rows);
+                        store.history_page.has_more = page.has_more;
+                        store.history_page.lane_count =
+                            store.history_page.lane_count.max(page.lane_count);
+                    } else {
+                        store.history_page = page;
+                    }
                     store.history_loaded = true;
+                    store.history_generation = store.history_generation.wrapping_add(1);
                     cx.notify();
                 }
                 Err(err) => {
@@ -1157,10 +1213,14 @@ impl StoreHandle {
             this.update(cx, |store, cx| match result {
                 Ok(diffs) => {
                     store.commit_diffs = Arc::new(diffs);
+                    store.commit_diffs_generation =
+                        store.commit_diffs_generation.wrapping_add(1);
                     cx.notify();
                 }
                 Err(err) => {
                     store.commit_diffs = Arc::new(Vec::new());
+                    store.commit_diffs_generation =
+                        store.commit_diffs_generation.wrapping_add(1);
                     cx.emit(RepoEvent::Toast(humanize_error(&err)));
                 }
             })
@@ -1182,6 +1242,7 @@ impl StoreHandle {
             this.update(cx, |store, cx| match result {
                 Ok(file) => {
                     store.merge_file = Some(file);
+                    store.merge_generation = store.merge_generation.wrapping_add(1);
                     cx.notify();
                 }
                 Err(err) => {
@@ -1200,16 +1261,57 @@ impl StoreHandle {
         content: String,
         cx: &mut Context<RepoStore>,
     ) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let ids = self.ids.clone();
+        let repo_for_after = repo.clone();
         let path_for_write = path.clone();
-        self.spawn_write(
-            format!("git add -- {path}"),
-            cx,
-            move |repo| repo.resolve_merge(&path_for_write, &content),
-            move |store, cx| {
-                store.merge_file = None;
-                cx.emit(RepoEvent::Toast(format!("已解决并暂存 {path}")));
-            },
-        );
+        cx.spawn(async move |this, cx| {
+            let started = std::time::Instant::now();
+            let res = cx
+                .background_executor()
+                .spawn(async move { repo.resolve_merge(&path_for_write, &content) })
+                .await;
+            let duration_ms = started.elapsed().as_millis() as u64;
+
+            this.update(cx, |store, cx| {
+                store.pending_writes = store.pending_writes.saturating_sub(1);
+                match res {
+                    Ok(()) => {
+                        store.merge_file = None;
+                        store.merge_generation = store.merge_generation.wrapping_add(1);
+                        cx.emit(RepoEvent::CommandFinished(CommandOutcome {
+                            command: format!("git add -- {path}"),
+                            success: true,
+                            exit_code: Some(0),
+                            stdout: String::new(),
+                            stderr: String::new(),
+                            duration_ms,
+                        }));
+                        cx.emit(RepoEvent::Toast(format!("已解决并暂存 {path}")));
+                    }
+                    Err(err) => {
+                        let msg = humanize_error(&err);
+                        cx.emit(RepoEvent::CommandFinished(CommandOutcome {
+                            command: format!("git add -- {path}"),
+                            success: false,
+                            exit_code: None,
+                            stdout: String::new(),
+                            stderr: err.to_string(),
+                            duration_ms,
+                        }));
+                        cx.emit(RepoEvent::MergeFailed(msg.clone()));
+                        cx.emit(RepoEvent::Toast(msg));
+                    }
+                }
+                let handle = StoreHandle::new(ids, Some(repo_for_after));
+                after_write(&handle, store, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 二进制冲突二选一：`git checkout --ours/--theirs` + `git add`。
@@ -1222,35 +1324,68 @@ impl StoreHandle {
         accept_ours: bool,
         cx: &mut Context<RepoStore>,
     ) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let ids = self.ids.clone();
+        let repo_for_after = repo.clone();
         let path_for_write = path.clone();
         let flag = if accept_ours { "--ours" } else { "--theirs" };
-        self.spawn_write(
-            format!("git checkout {flag} -- {path}"),
-            cx,
-            move |repo| {
-                repo.run_exclusive(|| {
-                    let out = repo.run_logged(&["checkout", flag, "--", &path_for_write])?;
-                    if !out.success {
-                        return Err(GitError::CommandFailed {
-                            code: out.exit_code,
-                            stderr: out.stderr,
-                        });
-                    }
-                    let added = repo.run_logged(&["add", "--", &path_for_write])?;
-                    if !added.success {
-                        return Err(GitError::CommandFailed {
-                            code: added.exit_code,
-                            stderr: added.stderr,
-                        });
-                    }
-                    Ok(())
+        cx.spawn(async move |this, cx| {
+            let started = std::time::Instant::now();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    repo.run_exclusive(|| {
+                        let out = repo.run_logged(&["checkout", flag, "--", &path_for_write])?;
+                        if !out.success {
+                            return Err(GitError::CommandFailed {
+                                code: out.exit_code,
+                                stderr: out.stderr,
+                            });
+                        }
+                        let added = repo.run_logged(&["add", "--", &path_for_write])?;
+                        if !added.success {
+                            return Err(GitError::CommandFailed {
+                                code: added.exit_code,
+                                stderr: added.stderr,
+                            });
+                        }
+                        Ok(())
+                    })
                 })
-            },
-            move |store, cx| {
-                store.merge_file = None;
-                cx.emit(RepoEvent::Toast(format!("已解决 {path}（二进制二选一）")));
-            },
-        );
+                .await;
+            let duration_ms = started.elapsed().as_millis() as u64;
+
+            this.update(cx, |store, cx| {
+                store.pending_writes = store.pending_writes.saturating_sub(1);
+                match res {
+                    Ok(()) => {
+                        store.merge_file = None;
+                        store.merge_generation = store.merge_generation.wrapping_add(1);
+                        cx.emit(RepoEvent::CommandFinished(CommandOutcome {
+                            command: format!("git checkout {flag} -- {path}"),
+                            success: true,
+                            exit_code: Some(0),
+                            stdout: String::new(),
+                            stderr: String::new(),
+                            duration_ms,
+                        }));
+                        cx.emit(RepoEvent::Toast(format!("已解决 {path}（二进制二选一）")));
+                    }
+                    Err(err) => {
+                        let msg = humanize_error(&err);
+                        cx.emit(RepoEvent::MergeFailed(msg.clone()));
+                        cx.emit(RepoEvent::Toast(msg));
+                    }
+                }
+                let handle = StoreHandle::new(ids, Some(repo_for_after));
+                after_write(&handle, store, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 刷新 Stash 列表。
@@ -1286,18 +1421,20 @@ impl StoreHandle {
             "git stash push".to_string(),
             cx,
             move |repo| {
-                let out = repo.stash_save(msg.as_deref(), include_untracked)?;
-                if !out.success {
-                    return Err(GitError::CommandFailed {
-                        code: out.exit_code,
-                        stderr: out.stderr,
-                    });
-                }
-                Ok(())
+                repo.run_exclusive(|| {
+                    let out = repo.stash_save(msg.as_deref(), include_untracked)?;
+                    if !out.success {
+                        return Err(GitError::CommandFailed {
+                            code: out.exit_code,
+                            stderr: out.stderr,
+                        });
+                    }
+                    Ok(())
+                })
             },
             |store, cx| {
+                StoreHandle::from_store(store).refresh_stashes(cx);
                 cx.emit(RepoEvent::Toast("已创建 Stash".to_string()));
-                let _ = store;
             },
         );
     }
@@ -1308,16 +1445,21 @@ impl StoreHandle {
             format!("git stash {} stash@{{{index}}}", if pop { "pop" } else { "apply" }),
             cx,
             move |repo| {
-                let out = repo.stash_apply(index, pop)?;
-                if !out.success {
-                    return Err(GitError::CommandFailed {
-                        code: out.exit_code,
-                        stderr: out.stderr,
-                    });
-                }
-                Ok(())
+                repo.run_exclusive(|| {
+                    let out = repo.stash_apply(index, pop)?;
+                    if !out.success {
+                        return Err(GitError::CommandFailed {
+                            code: out.exit_code,
+                            stderr: out.stderr,
+                        });
+                    }
+                    Ok(())
+                })
             },
-            move |_, cx| {
+            move |store, cx| {
+                if pop {
+                    StoreHandle::from_store(store).refresh_stashes(cx);
+                }
                 cx.emit(RepoEvent::Toast(format!(
                     "已{} stash@{{{index}}}",
                     if pop { "弹出" } else { "应用" }
@@ -1332,16 +1474,19 @@ impl StoreHandle {
             format!("git stash drop stash@{{{index}}}"),
             cx,
             move |repo| {
-                let out = repo.stash_drop(index)?;
-                if !out.success {
-                    return Err(GitError::CommandFailed {
-                        code: out.exit_code,
-                        stderr: out.stderr,
-                    });
-                }
-                Ok(())
+                repo.run_exclusive(|| {
+                    let out = repo.stash_drop(index)?;
+                    if !out.success {
+                        return Err(GitError::CommandFailed {
+                            code: out.exit_code,
+                            stderr: out.stderr,
+                        });
+                    }
+                    Ok(())
+                })
             },
-            move |_, cx| {
+            move |store, cx| {
+                StoreHandle::from_store(store).refresh_stashes(cx);
                 cx.emit(RepoEvent::Toast(format!("已删除 stash@{{{index}}}")));
             },
         );
@@ -1359,7 +1504,8 @@ impl StoreHandle {
                 .await;
             this.update(cx, |store, cx| match result {
                 Ok(diffs) => {
-                    store.commit_diffs = Arc::new(diffs);
+                    store.stash_diffs = Arc::new(diffs);
+                    store.stash_diff_generation = store.stash_diff_generation.wrapping_add(1);
                     cx.notify();
                 }
                 Err(err) => cx.emit(RepoEvent::Toast(humanize_error(&err))),
@@ -1374,6 +1520,7 @@ impl StoreHandle {
         let Some(repo) = self.repo.clone() else {
             return;
         };
+        let path_for_store = path.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -1381,12 +1528,16 @@ impl StoreHandle {
                 .await;
             this.update(cx, |store, cx| match result {
                 Ok(lines) => {
+                    store.blame_path = Some(path_for_store);
                     store.blame_lines = Arc::new(lines);
+                    store.blame_generation = store.blame_generation.wrapping_add(1);
                     cx.notify();
                 }
                 Err(err) => {
                     // 未跟踪文件无法 blame：清空并提示，不是致命错误。
+                    store.blame_path = Some(path_for_store);
                     store.blame_lines = Arc::new(Vec::new());
+                    store.blame_generation = store.blame_generation.wrapping_add(1);
                     cx.emit(RepoEvent::Toast(humanize_error(&err)));
                 }
             })
