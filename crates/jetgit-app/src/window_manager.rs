@@ -183,6 +183,7 @@ pub fn snapshot_tabs(
     tabs: &[(String, bool)],
     active_index: Option<usize>,
     commit_draft: String,
+    recent_files: Vec<String>,
     cursor_of: impl Fn(usize) -> (usize, usize, f32),
 ) -> SessionSnapshot {
     let tab_snapshots = tabs
@@ -204,6 +205,7 @@ pub fn snapshot_tabs(
         tabs: tab_snapshots,
         active_index,
         commit_draft,
+        recent_files,
     }
 }
 
@@ -486,13 +488,19 @@ mod tests {
             ("src/main.rs".to_string(), true),
             ("README.md".to_string(), false),
         ];
-        let snap = snapshot_tabs(&tabs, Some(1), "feat: 草稿".into(), |i| {
-            if i == 0 {
-                (12, 5, 128.0)
-            } else {
-                (1, 1, 0.0)
-            }
-        });
+        let snap = snapshot_tabs(
+            &tabs,
+            Some(1),
+            "feat: 草稿".into(),
+            vec!["src/main.rs".into()],
+            |i| {
+                if i == 0 {
+                    (12, 5, 128.0)
+                } else {
+                    (1, 1, 0.0)
+                }
+            },
+        );
 
         assert_eq!(snap.tabs.len(), 2);
         assert_eq!(snap.tabs[0].cursor_line, 12);
@@ -525,6 +533,7 @@ mod tests {
                 }],
                 active_index: Some(0),
                 commit_draft: "wip".into(),
+                recent_files: Vec::new(),
             },
             drafts: vec![("src_main_rs".to_string(), "未保存内容".to_string())],
         };
@@ -578,6 +587,7 @@ mod tests {
                     ],
                     active_index: Some(2),
                     commit_draft: String::new(),
+                    recent_files: Vec::new(),
                 },
             )
             .unwrap();
@@ -616,6 +626,7 @@ mod tests {
                     }],
                     active_index: Some(0),
                     commit_draft: String::new(),
+                    recent_files: Vec::new(),
                 },
             )
             .unwrap();
@@ -670,6 +681,7 @@ mod tests {
                     ],
                     active_index: Some(1), // 指向即将被丢弃的 Tab
                     commit_draft: String::new(),
+                    recent_files: Vec::new(),
                 },
             )
             .unwrap();
@@ -717,6 +729,7 @@ mod tests {
                     tabs: vec![],
                     active_index: None,
                     commit_draft: "a".into(),
+                    recent_files: Vec::new(),
                 },
                 vec![("b1".into(), "content1".into())],
             ),
@@ -728,6 +741,7 @@ mod tests {
                     tabs: vec![],
                     active_index: None,
                     commit_draft: "b".into(),
+                    recent_files: Vec::new(),
                 },
                 vec![("b2".into(), "content2".into())],
             ),

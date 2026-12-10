@@ -2559,6 +2559,8 @@ pub fn humanize_error(err: &jetgit_core::GitError) -> String {
                 format!("{command} 超时（{secs:.0}s）：{first}")
             }
         }
+        // 明确区分「不支持」与「执行失败」：后者用户重试有用，前者重试永远无用。
+        E::Unsupported { what } => format!("不支持的操作：{what}"),
         E::Io(e) => format!("I/O 失败：{e}"),
         E::InvalidUtf8(e) => format!("输出不是合法 UTF-8：{e}"),
         E::CommandFailed { code, stderr } => {

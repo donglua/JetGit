@@ -1549,10 +1549,18 @@ impl Workbench {
         let data = self.tab_host.read(cx).collect_exit_data(cx);
         // `data.tabs` 已经是完整 `TabSnapshot`（惰性 Tab 原样带出它恢复时那份，
         // 因此光标与滚动位置不丢），直接装进会话快照即可。
+        // `recent_files` 不是退出时才产生的数据：它由 `open_path` 持续写入
+        // 已有的会话文件。退出时必须把盘上那份**原样带过去**，否则这里用
+        // `..Default::default()` 就等于每次关窗都把 Cmd+E 的历史清空。
+        let recent_files = store
+            .load_snapshot(&root_key)
+            .map(|s| s.recent_files)
+            .unwrap_or_default();
         let snapshot = SessionSnapshot {
             tabs: data.tabs,
             active_index: data.active,
             commit_draft,
+            recent_files,
         };
         ExitFlush {
             store,
