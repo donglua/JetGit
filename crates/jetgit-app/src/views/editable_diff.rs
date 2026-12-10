@@ -55,6 +55,11 @@ pub enum DiffEvent {
         hunk_index: usize,
     },
     ToggleStagedSide,
+    /// 进入编辑模式，请求工作台读盘提供编辑区初值。
+    ///
+    /// 视图自己不读盘：读文件是 I/O，必须走后台线程；而 `EditableDiff`
+    /// 是纯渲染组件，让它持有仓库根路径会破坏「视图不含 I/O」的分层。
+    BeginRightEdit { path: String },
     /// 编辑区内容变化：请求以 Index 为基准重算 Diff（200ms 防抖）。
     RecomputeLiveDiff { path: String, content: String },
     /// 把编辑区内容写回工作区。
@@ -630,6 +635,30 @@ impl EditableDiff {
         self.edit_debounce = crate::state::Debounce::new(std::time::Duration::from_millis(200));
     }
 
+    /// 确保编辑器实体已存在（幂等）。由 `render` 在发现缺失时调用。
+    fn ensure_edit_editor(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let language = crate::ui_kit::editor_host::language_for_path(&self.path);
+        let editor = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx);
+            if let Some(lang) = language {
+                state = state.language(lang);
+            }
+            state
+        });
+        editor.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+        });
+        cx.subscribe(&editor, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = state.read(cx).value().to_string();
+                this.mark_edit_changed(&text);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.edit_editor = Some(editor);
+    }
+
     /// 在真窗口里进入编辑模式：额外创建一个 `EditorState` 并订阅内容变化。
     pub fn enter_edit_mode_in_window(
         &mut self,
@@ -732,8 +761,19 @@ impl Default for EditableDiff {
 }
 
 impl Render for EditableDiff {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
+
+        // 编辑态但还没有编辑器实体 → 在这里补建。
+        //
+        // 为什么放在 render 而不是进入编辑态的入口：入口是订阅回调，
+        // 那里拿不到 `&mut Window`，而 `EditorState::new` 必须要有窗口。
+        // render 是唯一既有窗口上下文、又能保证「进入编辑态之后一定会
+        // 被调用一次」的地方。
+        if self.editing_right && self.edit_editor.is_none() {
+            let text = self.edit_draft.clone();
+            self.ensure_edit_editor(text, window, cx);
+        }
 
         // 200ms 防抖到期 → 请求以 Index 为基准重算 Diff。
         //
@@ -1103,18 +1143,14 @@ fn render_diff_toolbar(
                     if this.editing_right {
                         this.exit_edit_mode();
                         cx.notify();
-                    } else {
-                        // 进入编辑时用**工作区**文本作为草稿起点：
-                        // 用户在 Diff 右侧看到的是「工作区 vs Index」，
-                        // 右栏对应的就是工作区内容。
-                        let base = this
-                            .file_diff
-                            .as_ref()
-                            .map(|d| d.new_path.clone())
-                            .unwrap_or_default();
-                        let _ = base;
-                        this.enter_edit_mode(this.edit_draft.clone());
-                        cx.notify();
+                    } else if !this.path.is_empty() {
+                        // 编辑区初值必须是**工作区当前文件内容**（而非空串、
+                        // 也不是 Diff 里的某一段）：用户要在这个基础上改，
+                        // 给空串等于让他重写整个文件。
+                        // 读盘由工作台在后台完成，视图只发请求。
+                        cx.emit(DiffEvent::BeginRightEdit {
+                            path: this.path.clone(),
+                        });
                     }
                 })),
         )
@@ -2153,6 +2189,20 @@ diff --git a/a.rs b/a.rs
         assert!(!view.edit_dirty);
         assert!(view.edit_draft.is_empty());
         assert!(view.edit_editor().is_none());
+    }
+
+    /// 进入编辑模式时草稿必须由调用方提供实际文件内容。
+    ///
+    /// 回归背景：最初实现里 `原地编辑` 按钮传的是 `edit_draft.clone()`，
+    /// 而进入编辑**前**草稿永远是空的 —— 于是编辑框打开是空白，
+    /// 用户以为文件内容丢了。这条测试锁住「初值来自入参而不是残留草稿」。
+    #[test]
+    fn enter_edit_mode_seeds_draft_from_argument_not_stale_state() {
+        let mut view = EditableDiff::new();
+        view.enter_edit_mode("整个文件内容\n第二行\n".into());
+        assert_eq!(view.edit_draft, "整个文件内容\n第二行\n");
+        assert!(view.editing_right);
+        assert!(!view.edit_dirty, "刚进入编辑不应算脏");
     }
 
     /// 防抖窗口必须是 200ms：太短会让子进程排队，太长则「实时」感消失。

@@ -431,6 +431,44 @@ impl Workbench {
                         cx.notify();
                     });
                 }
+                DiffEvent::BeginRightEdit { path } => {
+                    // 读工作区原文作为编辑初值。
+                    //
+                    // 注意两个约束：
+                    // 1. 仓库根必须在**进入 async 块之前**取出来 —— 在后台
+                    //    线程里读 `Entity` 会要求 `Read` 不在 `Send` 边界外，
+                    //    编译器会直接拒绝（`Weak<AppCell>` 不是 `Send`）。
+                    // 2. 编辑器实体不在这里创建：订阅回调拿不到 `&mut Window`。
+                    //    `EditableDiff::render` 会在发现「处于编辑态但没有
+                    //    编辑器实体」时补建一个，那时窗口上下文是现成的。
+                    let Some(root) = store_entity.read(cx).root().map(|p| p.to_path_buf()) else {
+                        return;
+                    };
+                    let path_bg = path.clone();
+                    cx.spawn(async move |weak_this, cx| {
+                        let text = cx
+                            .background_executor()
+                            .spawn(async move {
+                                std::fs::read(root.join(&path_bg)).ok().map(|bytes| {
+                                    jetgit_core::text::encoding::detect_encoding(&bytes, None).text
+                                })
+                            })
+                            .await;
+                        let Some(text) = text else {
+                            return;
+                        };
+                        let _ = weak_this.update(cx, |wb, cx| {
+                            wb.diff_view.update(cx, |diff, cx| {
+                                // 用户可能在读盘期间切走了文件。
+                                if diff.path == path {
+                                    diff.enter_edit_mode(text);
+                                }
+                                cx.notify();
+                            });
+                        });
+                    })
+                    .detach();
+                }
                 DiffEvent::RecomputeLiveDiff { path, content } => {
                     // 纯读重算，不进写队列：用户打字时每 200ms 触发一次，
                     // 若排队会与真正的写操作互相阻塞。
