@@ -52,6 +52,10 @@ pub struct TabHost {
     /// 会话目录句柄（供草稿异步落盘）。
     session_store: Option<Arc<SessionStore>>,
     repo_root: Option<PathBuf>,
+    /// 是否显示行侧 Blame 注释栏。
+    pub blame_visible: bool,
+    /// Blame 数据（按行）。空表示未加载或不支持（未跟踪文件）。
+    pub blame_lines: Arc<Vec<jetgit_core::git::blame::BlameLine>>,
 }
 
 impl TabHost {
@@ -65,6 +69,8 @@ impl TabHost {
             draft_debounce: Debounce::default(),
             session_store: None,
             repo_root: None,
+            blame_visible: false,
+            blame_lines: Arc::new(Vec::new()),
         }
     }
 
@@ -545,6 +551,44 @@ impl TabHost {
         cx.notify();
     }
 
+    /// 切换 Blame 栏可见性。
+    ///
+    /// 返回「需要加载哪一个文件的 blame」：`Some(path)` 表示首次打开且
+    /// 数据为空，调用方应去后台取。返回 `None` 表示只是收起、或已有数据。
+    pub fn toggle_blame(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        self.blame_visible = !self.blame_visible;
+        cx.notify();
+        if !self.blame_visible {
+            return None;
+        }
+        let path = self.tabs.active_tab()?.path.clone();
+        if is_scratch_path(&path) {
+            // 草稿缓冲区没有提交历史可 blame。
+            self.blame_lines = Arc::new(Vec::new());
+            return None;
+        }
+        if self.blame_lines.is_empty() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    /// 载入 blame 结果。
+    pub fn set_blame_lines(
+        &mut self,
+        lines: Vec<jetgit_core::git::blame::BlameLine>,
+        cx: &mut Context<Self>,
+    ) {
+        self.blame_lines = Arc::new(lines);
+        cx.notify();
+    }
+
+    /// 当前激活 Tab 的路径（供 `OpenFileHistory` 等动作取目标文件）。
+    pub fn active_path(&self) -> Option<String> {
+        self.tabs.active_tab().map(|t| t.path.clone())
+    }
+
     fn emit_active_tab(&self, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.active_tab() {
             cx.emit(TabHostEvent::ActiveTabChanged {
@@ -710,12 +754,71 @@ impl Render for TabHost {
             .map(|t| t.editor.clone());
 
         let body = match active_editor {
-            Some(editor) => div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(Editor::new(&editor))
-                .into_any_element(),
+            Some(editor) => {
+                let editor_el = div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(Editor::new(&editor));
+                // Blame 栏：固定在左侧的窄列，只显示「短 oid · 作者 · 日期」。
+                //
+                // 用独立一列而不是塞进编辑器的 gutter：`EditorState` 的
+                // gutter 由组件库自绘（行号 / 折叠标记），我们无法往里插内容；
+                // 而用 `uniform_list` 做第二列还要解决滚动同步。这里取折中：
+                // 一列静态文本，行高与编辑器一致即可，超出靠裁剪。
+                if self.blame_visible {
+                    let colors = theme::colors(cx);
+                    let mut gutter = div()
+                        .flex()
+                        .flex_col()
+                        .w(px(190.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .bg(colors.sidebar_bg)
+                        .border_r_1()
+                        .border_color(colors.border)
+                        .px_1();
+                    if self.blame_lines.is_empty() {
+                        gutter = gutter.child(
+                            div()
+                                .p_1()
+                                .text_xs()
+                                .text_color(colors.text_muted)
+                                .child("该文件没有 blame 数据"),
+                        );
+                    }
+                    for line in self.blame_lines.iter().take(400) {
+                        gutter = gutter.child(
+                            div()
+                                .h(px(19.))
+                                .overflow_hidden()
+                                .text_xs()
+                                .text_color(colors.text_muted)
+                                .child(SharedString::from(format!(
+                                    "{} · {}",
+                                    line.short_oid, line.author
+                                ))),
+                        );
+                    }
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(gutter)
+                        .child(editor_el)
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(editor_el)
+                        .into_any_element()
+                }
+            }
             None => div().flex_1().into_any_element(),
         };
 

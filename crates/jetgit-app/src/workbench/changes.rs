@@ -273,6 +273,14 @@ pub enum ChangesEvent {
         staged: bool,
         is_untracked: bool,
     },
+    /// 点了冲突文件：应打开三方合并视图而不是普通 Diff。
+    ///
+    /// 单独一个事件而不是在 `OpenDiff` 上加 `is_conflicted` 标志：
+    /// 两者的下游处理完全不同（一个走 `refresh_diff`，一个走 `merge_file`
+    /// 并切换中心面板），加标志会让 dock 里的 match 分支再嵌一层 if。
+    OpenMerge {
+        path: String,
+    },
     StagePaths(Vec<String>),
     UnstagePaths(Vec<String>),
     DiscardFile {
@@ -709,6 +717,7 @@ impl Render for ChangesPanel {
                 let row_path = row.path.clone();
                 let is_dir = row.is_dir;
                 let is_untracked = row.status == FileStatusKind::Untracked;
+                let is_conflicted = row.status == FileStatusKind::Conflicted;
                 let expand_paths = rows_to_paths(&rows_snapshot, &row);
 
                 let mut line = div()
@@ -728,13 +737,23 @@ impl Render for ChangesPanel {
                     .cursor_pointer()
                     .hover(|s| s.bg(colors.diff_hunk_bg))
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        if !is_dir {
-                            cx.emit(ChangesEvent::OpenDiff {
-                                path: row_path.clone(),
-                                staged: side == ChangeSide::Staged,
-                                is_untracked,
-                            });
+                        if is_dir {
+                            return;
                         }
+                        // 冲突文件必须进三方合并视图：普通 Diff 只给出
+                        // 「工作区 vs Index」的两侧对比，而冲突文件的
+                        // 工作区内容里带着 `<<<<<<<` 标记，逐行暂存毫无意义。
+                        if is_conflicted {
+                            cx.emit(ChangesEvent::OpenMerge {
+                                path: row_path.clone(),
+                            });
+                            return;
+                        }
+                        cx.emit(ChangesEvent::OpenDiff {
+                            path: row_path.clone(),
+                            staged: side == ChangeSide::Staged,
+                            is_untracked,
+                        });
                     }))
                     .child(
                         div()

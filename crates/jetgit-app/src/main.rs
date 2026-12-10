@@ -302,6 +302,10 @@ fn bind_keys(cx: &mut App) {
         // 视图
         KeyBinding::new(k(MS, "d"), ToggleDiffMode, None),
         KeyBinding::new(k(M, "j"), ToggleBottomBar, None),
+        KeyBinding::new(k(MS, "g"), OpenGitGraph, None),
+        KeyBinding::new(k(MS, "h"), OpenFileHistory, None),
+        KeyBinding::new(k(MS, "b"), ToggleBlame, None),
+        KeyBinding::new(k(MS, "s"), ToggleStashPanel, None),
         // 退出
         KeyBinding::new(k(M, "q"), QuitApp, None),
         // Diff 导航：F7 / Shift+F7 无修饰键，两平台一致。

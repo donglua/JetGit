@@ -5,6 +5,7 @@ pub mod changes;
 pub mod dock;
 pub mod file_tree;
 pub mod quick_open;
+pub mod stash;
 pub mod status_bar;
 pub mod tabs;
 
@@ -13,5 +14,6 @@ pub use changes::{ChangesPanel, ChangesViewMode};
 pub use dock::{Workbench, WorkbenchEvent};
 pub use file_tree::FileTreePanel;
 pub use quick_open::QuickOpen;
+pub use stash::{StashEvent, StashPanel};
 pub use status_bar::StatusBar;
 pub use tabs::TabHost;

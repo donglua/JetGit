@@ -81,6 +81,32 @@ pub mod app_actions {
             ToggleBottomBar,
         ]
     );
+
+    // 进阶 Git 视图。单独一批的原因是 `actions!` 的展开体量会撞 rustc
+    // 递归上限（见本文件末尾说明），每批 5 个是实测安全的上限。
+    gpui_kit::actions!(
+        jetgit,
+        [
+            /// 打开 Commit 拓扑图。
+            OpenGitGraph,
+            /// 打开三方合并冲突解决器。
+            OpenMergeResolver,
+            /// 打开/关闭行侧 Blame 注释。
+            ToggleBlame,
+            /// 查看当前文件的历史。
+            OpenFileHistory,
+            /// 创建 Stash。
+            CreateStash,
+        ]
+    );
+
+    gpui_kit::actions!(
+        jetgit,
+        [
+            /// 切换 Stash 面板可见性。
+            ToggleStashPanel,
+        ]
+    );
 }
 
 pub use app_actions::*;
@@ -133,6 +159,9 @@ pub fn install(cx: &mut App) {
         MenuItem::action("Fetch", Fetch),
         MenuItem::action("Pull", Pull),
         MenuItem::action("Push", Push),
+        MenuItem::separator(),
+        MenuItem::action("创建 Stash…", CreateStash),
+        MenuItem::action("解决冲突…", OpenMergeResolver),
     ]);
 
     let view_menu = Menu::new("视图").items([
@@ -141,6 +170,11 @@ pub fn install(cx: &mut App) {
         MenuItem::separator(),
         MenuItem::action("切换并排/统一视图", ToggleDiffMode),
         MenuItem::action("显示/隐藏 Git 日志", ToggleBottomBar),
+        MenuItem::separator(),
+        MenuItem::action("提交拓扑图", OpenGitGraph),
+        MenuItem::action("文件历史", OpenFileHistory),
+        MenuItem::action("行侧 Blame", ToggleBlame),
+        MenuItem::action("Stash 面板", ToggleStashPanel),
     ]);
 
     cx.set_menus([app_menu, file_menu, edit_menu, git_menu, view_menu]);

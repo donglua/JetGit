@@ -16,12 +16,13 @@ use crate::platform::menus::app_actions::*;
 use crate::state::{RepoEvent, RepoStore, StoreHandle};
 use crate::ui_kit::prelude::*;
 use crate::ui_kit::theme;
-use crate::views::{DiffEvent, EditableDiff};
+use crate::views::{DiffEvent, EditableDiff, GitGraphEvent, GitGraphView, MergeView, MergeViewEvent};
 use crate::window_manager::{snapshot_tabs, ExitFlush};
 use crate::workbench::bottom_bar::BottomBar;
 use crate::workbench::changes::{ChangesEvent, ChangesPanel};
 use crate::workbench::file_tree::{FileTreeEvent, FileTreePanel};
 use crate::workbench::quick_open::{QuickOpen as QuickOpenModal, QuickOpenEvent};
+use crate::workbench::stash::{StashEvent, StashPanel};
 use crate::workbench::status_bar::{StatusBar, StatusBarEvent};
 use crate::workbench::tabs::{TabHost, TabHostEvent};
 
@@ -29,6 +30,10 @@ use crate::workbench::tabs::{TabHost, TabHostEvent};
 pub const LEFT_DOCK_WIDTH: Pixels = px(240.);
 /// 底栏默认高度。Git 命令日志一行约 20px，8 行是「一眼能看出是 hook 挂了」的量。
 pub const BOTTOM_DOCK_HEIGHT: Pixels = px(160.);
+/// 拓扑图每页提交条数。
+///
+/// 500 条实测滚动流畅；再大则首次分配与泳道计算的耗时会进入用户可感知区间。
+pub const HISTORY_PAGE_SIZE: usize = 500;
 
 /// 工作台向上层入口发出的全局应用事件（开新仓、退出）。
 #[derive(Debug, Clone)]
@@ -54,6 +59,9 @@ pub struct Workbench {
     pub bottom_bar: Entity<BottomBar>,
     pub tab_host: Entity<TabHost>,
     pub diff_view: Entity<EditableDiff>,
+    pub graph_view: Entity<GitGraphView>,
+    pub merge_view: Entity<MergeView>,
+    pub stash_panel: Entity<StashPanel>,
     pub quick_open: Entity<QuickOpenModal>,
     pub focus: FocusHandle,
     /// 底栏是否展开。
@@ -61,6 +69,10 @@ pub struct Workbench {
     /// 上一次同步给 `EditableDiff` 的代数，防止重复刷新清空选区。
     last_diff_gen: u64,
     last_viewing_staged: bool,
+    /// 上一次同步给拓扑图的历史代数（用行数近似，历史只增不减）。
+    last_history_len: usize,
+    /// 当前请求的历史总条数（分页累加）。
+    history_limit: usize,
     /// 当前仓库的文件监听停止开关（切仓/销毁时置 true 释放 FSEvents/inotify）。
     watcher_stop: Option<Arc<AtomicBool>>,
 }
@@ -90,6 +102,9 @@ impl Workbench {
         let bottom_bar = cx.new(BottomBar::new);
         let tab_host = cx.new(|cx| TabHost::new(repo_store.clone(), window, cx));
         let diff_view = cx.new(EditableDiff::with_context);
+        let graph_view = cx.new(|cx| GitGraphView::with_window(window, cx));
+        let merge_view = cx.new(MergeView::with_context);
+        let stash_panel = cx.new(|cx| StashPanel::with_window(repo_store.clone(), window, cx));
         let status_bar = cx.new(|_cx| StatusBar::new(repo_store.clone()));
         let quick_open = cx.new(|cx| QuickOpenModal::with_window(window, cx));
 
@@ -102,11 +117,16 @@ impl Workbench {
             bottom_bar: bottom_bar.clone(),
             tab_host: tab_host.clone(),
             diff_view: diff_view.clone(),
+            graph_view: graph_view.clone(),
+            merge_view: merge_view.clone(),
+            stash_panel: stash_panel.clone(),
             quick_open,
             focus: cx.focus_handle(),
             bottom_open: true,
             last_diff_gen: 0,
             last_viewing_staged: false,
+            last_history_len: 0,
+            history_limit: HISTORY_PAGE_SIZE,
             watcher_stop: None,
         };
 
@@ -118,6 +138,9 @@ impl Workbench {
             &bottom_bar,
             &tab_host,
             &diff_view,
+            &graph_view,
+            &merge_view,
+            &stash_panel,
         );
         workbench.bind_subscriptions(window, cx);
 
@@ -159,6 +182,40 @@ impl Workbench {
                     diff.viewing_staged = viewing_staged;
                     diff.load(p, r, file_diff);
                     cx.notify();
+                });
+            }
+
+            // 历史与冲突文件是「低频但结构不同」的数据，只在真正变化时同步，
+            // 否则每帧都重建拓扑图（5,000 行 × clone）会把渲染拖垮。
+            let (history_len, history_page, merge_file) = {
+                let s = store.read(cx);
+                (
+                    s.history_page.rows.len(),
+                    s.history_page.clone(),
+                    s.merge_file.clone(),
+                )
+            };
+            if history_len != this.last_history_len {
+                this.last_history_len = history_len;
+                let graph = this.graph_view.clone();
+                graph.update(cx, |view, cx| {
+                    view.load_page(history_page);
+                    cx.notify();
+                });
+            }
+            if let Some(file) = merge_file {
+                let merge = this.merge_view.clone();
+                merge.update(cx, |view, cx| {
+                    // 同一文件重复载入会重置用户已做的解决选择，
+                    // 因此只在路径变化时才 load。
+                    let same = view
+                        .file
+                        .as_ref()
+                        .is_some_and(|f| f.path == file.path);
+                    if !same {
+                        view.load(file);
+                        cx.notify();
+                    }
                 });
             }
         })
@@ -227,6 +284,16 @@ impl Workbench {
                     let diff_id = PanelId::from(this.diff_view.entity_id());
                     this.dock_area.update(cx, |area, cx| {
                         area.select_panel(diff_id, window, cx);
+                    });
+                }
+                ChangesEvent::OpenMerge { path } => {
+                    let handle = StoreHandle::from_store(store_entity.read(cx));
+                    store_entity.update(cx, |_, cx| {
+                        handle.load_merge_file(path, cx);
+                    });
+                    let merge_id = PanelId::from(this.merge_view.entity_id());
+                    this.dock_area.update(cx, |area, cx| {
+                        area.select_panel(merge_id, window, cx);
                     });
                 }
                 ChangesEvent::StagePaths(paths) => {
@@ -436,6 +503,89 @@ impl Workbench {
         })
         .detach();
 
+        // 监听拓扑图：选中提交 → 拉 commit_diffs；加载更多 → 追加一页。
+        let graph = self.graph_view.clone();
+        cx.subscribe(&graph, |this, _, event: &GitGraphEvent, cx| match event {
+            GitGraphEvent::SelectCommit(oid) => {
+                let oid = oid.clone();
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                store_entity.update(cx, |_, cx| {
+                    handle.load_commit_diffs(oid, cx);
+                });
+            }
+            GitGraphEvent::LoadMore => {
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                this.history_limit = this.history_limit.saturating_add(HISTORY_PAGE_SIZE);
+                let skip = this.last_history_len;
+                let limit = HISTORY_PAGE_SIZE;
+                store_entity.update(cx, |_, cx| {
+                    handle.load_history_page(skip, limit, true, cx);
+                });
+            }
+        })
+        .detach();
+
+        // 监听合并视图：解决完成 → 写回并 git add；二进制 → 二选一。
+        let merge = self.merge_view.clone();
+        cx.subscribe(&merge, |this, _, event: &MergeViewEvent, cx| {
+            let store_entity = this.repo_store.clone();
+            let handle = StoreHandle::from_store(store_entity.read(cx));
+            match event.clone() {
+                MergeViewEvent::Resolve { path, content } => {
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.resolve_merge_file(path, content, cx);
+                    });
+                }
+                MergeViewEvent::ResolveBinary { path, accept_ours } => {
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.resolve_binary_merge(path, accept_ours, cx);
+                    });
+                }
+            }
+        })
+        .detach();
+
+        // 监听 Stash 面板。
+        let stash = self.stash_panel.clone();
+        cx.subscribe(&stash, |this, _, event: &StashEvent, cx| {
+            let store_entity = this.repo_store.clone();
+            let handle = StoreHandle::from_store(store_entity.read(cx));
+            match event.clone() {
+                StashEvent::Refresh => {
+                    store_entity.update(cx, |_, cx| handle.refresh_stashes(cx));
+                }
+                StashEvent::Create {
+                    message,
+                    include_untracked,
+                } => {
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.create_stash(message, include_untracked, cx);
+                    });
+                }
+                StashEvent::Preview(index) => {
+                    store_entity.update(cx, |_, cx| handle.load_stash_diff(index, cx));
+                }
+                StashEvent::Apply { index, pop } => {
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.apply_stash(index, pop, cx);
+                    });
+                }
+                StashEvent::Drop(index) => {
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.drop_stash(index, cx);
+                    });
+                }
+            }
+        })
+        .detach();
+
         // 监听 StatusBar 点击事件。
         let sb = self.status_bar.clone();
         cx.subscribe_in(&sb, window, |this, _, event: &StatusBarEvent, window, cx| {
@@ -489,6 +639,20 @@ impl Workbench {
         });
     }
 
+    /// 打开拓扑图并确保历史已加载。
+    pub fn open_git_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store_entity = self.repo_store.clone();
+        let handle = StoreHandle::from_store(store_entity.read(cx));
+        store_entity.update(cx, |_, cx| {
+            handle.load_history_page(0, HISTORY_PAGE_SIZE, false, cx);
+            handle.refresh_stashes(cx);
+        });
+        let graph_id = PanelId::from(self.graph_view.entity_id());
+        self.dock_area.update(cx, |area, cx| {
+            area.select_panel(graph_id, window, cx);
+        });
+    }
+
     fn perform_undo_discard(&mut self, cx: &mut Context<Self>) {
         let entry = self.repo_store.update(cx, |s, _| s.undo_ring.pop());
         let Some(entry) = entry else {
@@ -512,26 +676,33 @@ impl Workbench {
         bottom_bar: &Entity<BottomBar>,
         tab_host: &Entity<TabHost>,
         diff_view: &Entity<EditableDiff>,
+        graph_view: &Entity<GitGraphView>,
+        merge_view: &Entity<MergeView>,
+        stash_panel: &Entity<StashPanel>,
     ) {
         self.dock_area.update(cx, |area, cx| {
-            // 左栏：文件树与变更列表同组，用 Tab 切换——
-            // 两者都是「按路径找东西」，共享同一栏比占两栏更省地方。
+            // 左栏：变更列表 / 文件树 / Stash 同组，用 Tab 切换——
+            // 三者都是「按路径找东西」，共享同一栏比占三栏更省地方。
             area.set_dock(
                 DockPlacement::Left,
                 DockLayout::tabs()
                     .panel(changes_panel.clone())
                     .panel(left_panel.clone())
+                    .panel(stash_panel.clone())
                     .active_index(0),
                 window,
                 cx,
             );
             area.set_dock_size(DockPlacement::Left, LEFT_DOCK_WIDTH, window, cx);
 
-            // 中栏：EditableDiff 与多 Tab 编辑区共享中心 Dock，按操作自动切换。
+            // 中栏：Diff / 编辑器 / 拓扑图 / 合并解决器共享中心 Dock，
+            // 按用户操作自动切到对应面板。
             area.set_center(
                 DockLayout::tabs()
                     .panel(diff_view.clone())
                     .panel(tab_host.clone())
+                    .panel(graph_view.clone())
+                    .panel(merge_view.clone())
                     .active_index(0),
                 window,
                 cx,
@@ -596,6 +767,7 @@ impl Workbench {
             let handle = StoreHandle::new(ids, repo_handle);
             handle.refresh_status(cx);
             handle.refresh_branches(cx);
+            handle.refresh_stashes(cx);
             if let Some(p) = path {
                 handle.refresh_diff(p, cx);
             }
@@ -805,6 +977,41 @@ dockable_panel_impls!(ChangesPanel, "jetgit-changes", "变更");
 dockable_panel_impls!(FileTreePanel, "jetgit-file-tree", "文件");
 dockable_panel_impls!(TabHost, "jetgit-tab-host", "编辑器");
 dockable_panel_impls!(BottomBar, "jetgit-git-log", "Git 日志");
+
+/// 三个新面板的 `focus` 都是 `Option<FocusHandle>`（便于无窗口单测），
+/// 因此不能套上面那个宏 —— 宏假定 `focus: FocusHandle`。
+/// 手写一遍这组 trait 只多十几行，换回的是「视图逻辑可以脱离 GPUI 测试」。
+macro_rules! optional_focus_panel_impls {
+    ($ty:ty, $name:literal, $title:literal) => {
+        impl EventEmitter<PanelEvent> for $ty {}
+
+        impl Focusable for $ty {
+            fn focus_handle(&self, cx: &App) -> FocusHandle {
+                self.focus.clone().unwrap_or_else(|| cx.focus_handle())
+            }
+        }
+
+        impl BasePanel for $ty {
+            fn panel_name(&self) -> &'static str {
+                $name
+            }
+        }
+
+        impl Panel for $ty {
+            fn title(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                $title
+            }
+        }
+    };
+}
+
+optional_focus_panel_impls!(GitGraphView, "jetgit-git-graph", "拓扑图");
+optional_focus_panel_impls!(MergeView, "jetgit-merge", "冲突解决");
+optional_focus_panel_impls!(StashPanel, "jetgit-stash", "Stash");
 
 impl EventEmitter<PanelEvent> for EditableDiff {}
 
@@ -1026,6 +1233,88 @@ impl Render for Workbench {
             }))
             .on_action(cx.listener(|this, _: &ToggleBottomBar, window, cx| {
                 this.toggle_bottom(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenGitGraph, window, cx| {
+                this.open_git_graph(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenMergeResolver, window, cx| {
+                // 取第一个冲突文件并直接打开；没有冲突时给出提示而不是静默。
+                let conflicted: Option<String> =
+                    this.repo_store.read(cx).status.as_ref().and_then(|s| {
+                        s.entries
+                            .iter()
+                            .find(|e| {
+                                e.unstaged
+                                    == jetgit_core::git::status::FileStatusKind::Conflicted
+                                    || e.staged
+                                        == jetgit_core::git::status::FileStatusKind::Conflicted
+                            })
+                            .map(|e| e.path.clone())
+                    });
+                match conflicted {
+                    Some(path) => {
+                        let store_entity = this.repo_store.clone();
+                        let handle = StoreHandle::from_store(store_entity.read(cx));
+                        store_entity.update(cx, |_, cx| handle.load_merge_file(path, cx));
+                        let merge_id = PanelId::from(this.merge_view.entity_id());
+                        this.dock_area.update(cx, |area, cx| {
+                            area.select_panel(merge_id, window, cx);
+                        });
+                    }
+                    None => {
+                        this.status_bar.update(cx, |sb, cx| {
+                            sb.toast = Some("当前没有冲突文件".to_string());
+                            cx.notify();
+                        });
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBlame, _window, cx| {
+                let target = this.tab_host.update(cx, |host, cx| host.toggle_blame(cx));
+                if let Some(path) = target {
+                    let store_entity = this.repo_store.clone();
+                    let handle = StoreHandle::from_store(store_entity.read(cx));
+                    store_entity.update(cx, |_, cx| handle.load_blame(path, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenFileHistory, window, cx| {
+                let path = this.tab_host.read(cx).active_path().or_else(|| {
+                    this.repo_store.read(cx).active_path.clone()
+                });
+                match path {
+                    Some(p) => {
+                        let store_entity = this.repo_store.clone();
+                        let handle = StoreHandle::from_store(store_entity.read(cx));
+                        store_entity.update(cx, |_, cx| {
+                            handle.load_file_history(p, 0, HISTORY_PAGE_SIZE, cx);
+                        });
+                        let graph_id = PanelId::from(this.graph_view.entity_id());
+                        this.dock_area.update(cx, |area, cx| {
+                            area.select_panel(graph_id, window, cx);
+                        });
+                    }
+                    None => {
+                        this.status_bar.update(cx, |sb, cx| {
+                            sb.toast = Some("没有选中的文件".to_string());
+                            cx.notify();
+                        });
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CreateStash, window, cx| {
+                this.stash_panel.update(cx, |panel, cx| {
+                    panel.open_create(window, cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ToggleStashPanel, window, cx| {
+                // 切到 Stash 面板，并顺带刷新列表（可能被外部 git 命令改过）。
+                let stash_id = PanelId::from(this.stash_panel.entity_id());
+                this.dock_area.update(cx, |area, cx| {
+                    area.select_panel(stash_id, window, cx);
+                });
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                store_entity.update(cx, |_, cx| handle.refresh_stashes(cx));
             }))
             .child(
                 // DockArea 吃掉剩余全部高度，状态栏固定 24px 贴在底部。
