@@ -1,12 +1,12 @@
 use crate::git::diff::{parse_unified_diff, FileDiff};
 use crate::error::{GitError, Result};
 use crate::git::patch::{build_partial_patch, LineSelection, PatchDirection};
-use crate::git::status::{parse_porcelain_v2_z, RepoStatus};
+use crate::git::status::{detect_in_progress_op, parse_porcelain_v2_z, RepoStatus};
 use crate::write_queue::RepoWriteQueue;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// 只读 / 本地写命令的默认超时。
@@ -69,7 +69,28 @@ fn inject_noninteractive_env(cmd: &mut Command) {
         .env("GIT_ASKPASS", "echo")
         .env("GCM_INTERACTIVE", "never")
         .env("SSH_ASKPASS", "echo")
-        .env("SSH_ASKPASS_REQUIRE", "never");
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        // 编辑器一律置为 `true`：它是会立即以 0 退出的空操作。
+        //
+        // 没有这两行时，以下命令会在 GUI 进程里**永久挂死**——它们都可能在
+        // 中途拉起交互式编辑器，而 GUI 进程没有控制终端可供编辑器接管：
+        //
+        // - `git rebase --continue`（复用提交信息 / 编辑 squash 说明）
+        // - `git cherry-pick <oid>`（未带 `--no-edit` 时的兜底路径）
+        // - `git tag -a`（不带 `-m` 时进入消息编辑）
+        // - `git merge --no-edit` 之外的任何合并收尾
+        //
+        // 挂死的代价不只是这一条命令超时：调用方通常正持有 `RepoWriteQueue`
+        // 的独占锁，于是后续所有 stage/commit 都会排队等这把锁。
+        //
+        // 用 `true` 而不是 `/bin/true`：`true` 在 PATH 里必定存在，而 GUI 从
+        // Finder 启动时 PATH 未必包含 `/bin`；即便都找不到，git 也会因编辑器
+        // 启动失败而报错退出，仍然好过挂死。
+        //
+        // `GIT_SEQUENCE_EDITOR` 单独一份是因为 `rebase -i` 的 todo 列表走的是
+        // 它而不是 `GIT_EDITOR`，两者互不回退。
+        .env("GIT_EDITOR", "true")
+        .env("GIT_SEQUENCE_EDITOR", "true");
 
     // `GIT_SSH_COMMAND` 会**覆盖**用户在 shell 里配置的自定义 ssh 命令，
     // 因此只在外部未设置时才追加 BatchMode：BatchMode=yes 让 ssh 在需要
@@ -95,6 +116,12 @@ pub struct GitRepo {
     read_timeout: Duration,
     /// 网络命令（push/pull/fetch）的超时。
     network_timeout: Duration,
+    /// `<git_dir>` 的惰性缓存，见 [`Self::git_dir`]。
+    ///
+    /// `Arc<OnceLock>` 而不是 `OnceLock`：`GitRepo` 是 `Clone` 的，且 clone
+    /// 出来的实例必须共享同一份探测结果 —— 否则每 clone 一次就多跑一次
+    /// `git rev-parse`。`OnceLock` 本身不可 `Clone`，包一层 `Arc` 即可。
+    git_dir: Arc<OnceLock<PathBuf>>,
 }
 
 impl GitRepo {
@@ -146,11 +173,38 @@ impl GitRepo {
             write_queue: None,
             read_timeout: DEFAULT_READ_TIMEOUT,
             network_timeout: DEFAULT_NETWORK_TIMEOUT,
+            git_dir: Arc::new(OnceLock::new()),
         })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// `<git_dir>` 的绝对路径，惰性探测并缓存。
+    ///
+    /// 为什么不能直接用 `root.join(".git")`：linked worktree 与 submodule 下
+    /// `.git` 是一个**文件**（内容形如 `gitdir: /path/to/real/gitdir`），真正的
+    /// git 目录在别处；直接拼路径会得到 `NotADirectory`，所有基于哨兵文件的
+    /// 探测（`MERGE_HEAD`、`rebase-merge/` 等）都会静默失效，表现为「明明在
+    /// rebase 中，界面却显示干净」。
+    ///
+    /// 用 `--absolute-git-dir` 而非 `--git-dir`：后者在 worktree 下可能返回
+    /// 相对路径，相对基准是工作区而非仓库根，转绝对路径时容易算错。
+    ///
+    /// 探测失败时回退到 `root.join(".git")` 并**照常缓存**：缓存失败结果是为了
+    /// 避免每次调用都重跑一次注定失败的子进程；回退值在普通仓库上恰好正确，
+    /// 在异常仓库上也只影响哨兵文件探测，不会让上层误判仓库本身可用。
+    pub fn git_dir(&self) -> &Path {
+        self.git_dir.get_or_init(|| {
+            self.run(&["rev-parse", "--absolute-git-dir"])
+                .ok()
+                .and_then(|out| {
+                    let s = String::from_utf8_lossy(&out).trim().to_string();
+                    (!s.is_empty()).then(|| PathBuf::from(s))
+                })
+                .unwrap_or_else(|| self.root.join(".git"))
+        })
     }
 
     /// 实际使用的 git 可执行文件路径，供上层构造自定义命令时复用。
@@ -261,7 +315,12 @@ impl GitRepo {
             "-z",
             "--untracked-files=all",
         ])?;
-        Ok(parse_porcelain_v2_z(&out))
+        let mut status = parse_porcelain_v2_z(&out);
+        // 分开两步而不是塞进解析函数：porcelain 解析要保持纯函数（可单测、
+        // 无 I/O），哨兵文件探测必须碰文件系统。两者混在一起会让
+        // `parse_porcelain_v2_z` 的每个测试都要准备一个真实目录。
+        status.in_progress_op = detect_in_progress_op(self.git_dir());
+        Ok(status)
     }
 
     /// 读取单文件 Diff。
