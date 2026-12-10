@@ -130,30 +130,8 @@ impl GitRepo {
         self.run_logged(&["branch", if force { "-D" } else { "-d" }, name])
     }
 
-    /// 拉取当前分支的上游变更。`rebase = true` 时用 `--rebase`。
-    pub fn pull(&self, rebase: bool) -> Result<CommandOutcome> {
-        let args: &[&str] = if rebase {
-            &["pull", "--rebase"]
-        } else {
-            &["pull"]
-        };
-        self.run_logged_with_timeout(args, TimeoutClass::Network)
-    }
-
-    /// 推送当前分支。
-    pub fn push(&self, set_upstream: bool) -> Result<CommandOutcome> {
-        let args: &[&str] = if set_upstream {
-            &["push", "-u", "origin", "HEAD"]
-        } else {
-            &["push"]
-        };
-        self.run_logged_with_timeout(args, TimeoutClass::Network)
-    }
-
-    /// 抓取远端引用，不改工作区。
-    pub fn fetch(&self) -> Result<CommandOutcome> {
-        self.run_logged_with_timeout(&["fetch", "--all", "--prune"], TimeoutClass::Network)
-    }
+    // `pull` / `push` / `fetch` 已迁至 `push.rs`：它们都走 `TimeoutClass::Network`，
+    // 失败模式与本地命令完全不同。见 `git::push` 的模块文档。
 
     /// 执行并记录一次 git 命令。
     ///
