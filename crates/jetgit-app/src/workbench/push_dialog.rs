@@ -54,6 +54,13 @@ pub struct PushDialog {
     pub confirming_force: bool,
     /// 预览是否已被联网刷新过（仅用于提示文案）。
     pub refreshed: bool,
+    /// 远端列表是否已至少回填过一次。
+    ///
+    /// 首次打开弹窗时调用方手里的 `remotes` 可能还是空的（`refresh_remotes`
+    /// 是异步的，`show` 用的是刷新**之前**的快照）。此时不能显示「仓库没有
+    /// 配置远端」——那是假报错，一帧之后 `sync_remotes` 就会把列表填上。
+    /// 这个标志用来把「还没加载」与「真的没有远端」区分开。
+    pub remotes_loaded: bool,
     focus: Option<FocusHandle>,
 }
 
@@ -67,6 +74,7 @@ impl PushDialog {
             force_with_lease: false,
             confirming_force: false,
             refreshed: false,
+            remotes_loaded: false,
             focus: None,
         }
     }
@@ -103,6 +111,8 @@ impl PushDialog {
     pub fn sync_remotes(&mut self, remotes: Vec<RemoteInfo>) {
         let prev = self.selected_remote();
         self.remotes = remotes;
+        // 刷新结果已到达：此后空列表才真正意味着「没有远端」。
+        self.remotes_loaded = true;
         if self.remotes.is_empty() {
             self.remote_index = 0;
             return;
@@ -118,6 +128,9 @@ impl PushDialog {
     /// `preview` 是调用方在打开前算好的本地预览（可传 `None` 表示还在算）。
     pub fn show(&mut self, remotes: Vec<RemoteInfo>, preview: Option<PushPreview>) {
         self.remotes = remotes;
+        // 调用方传进来的一定是「当时已知」的列表。非空即视为已加载；
+        // 空列表则留给 `sync_remotes` 判定（它才知道刷新结果）。
+        self.remotes_loaded = !self.remotes.is_empty();
         // 默认选中 origin，否则选第一个：与 core 的 default_remote 规则一致。
         self.remote_index = self
             .remotes
@@ -141,20 +154,28 @@ impl PushDialog {
         self.remotes.get(self.remote_index).map(|r| r.name.clone())
     }
 
-    pub fn move_remote_down(&mut self) {
+    /// 切换到下一个远端并**请求重算预览**。
+    ///
+    /// 返回值是要发出的事件：只改 `remote_index` 而不请求重算是错的 ——
+    /// `preview = None` 之后界面会停在「正在计算预览…」，而实际上没有任何
+    /// 计算在跑，用户只能反复按键重试。
+    pub fn move_remote_down(&mut self) -> Option<PushDialogEvent> {
         if self.remotes.is_empty() {
-            return;
+            return None;
         }
         self.remote_index = (self.remote_index + 1) % self.remotes.len();
         // 换远端后旧预览失效：它说的是另一个远端的差异。
         self.preview = None;
         self.refreshed = false;
         self.confirming_force = false;
+        self.selected_remote()
+            .map(PushDialogEvent::SelectRemote)
     }
 
-    pub fn move_remote_up(&mut self) {
+    /// 切换到上一个远端并请求重算预览。语义同 [`Self::move_remote_down`]。
+    pub fn move_remote_up(&mut self) -> Option<PushDialogEvent> {
         if self.remotes.is_empty() {
-            return;
+            return None;
         }
         self.remote_index = if self.remote_index == 0 {
             self.remotes.len() - 1
@@ -164,6 +185,8 @@ impl PushDialog {
         self.preview = None;
         self.refreshed = false;
         self.confirming_force = false;
+        self.selected_remote()
+            .map(PushDialogEvent::SelectRemote)
     }
 
     pub fn toggle_force(&mut self) {
@@ -192,6 +215,11 @@ impl PushDialog {
     /// （此时它会退化成空串或沿用调用方传入的名字），列表为空才是
     /// 「用户无法选择任何远端」这个真实状态。
     pub fn warning(&self) -> Option<String> {
+        if !self.remotes_loaded {
+            // 远端列表还没回填：既不能说「没有远端」，也不该让用户点推送。
+            // 用一个中性的加载提示，避免假报错。
+            return Some("正在读取远端列表…".to_string());
+        }
         if self.remotes.is_empty() {
             return Some("仓库没有配置远端，请先添加 remote".to_string());
         }
@@ -332,16 +360,14 @@ impl Render for PushDialog {
                         cx.notify();
                     }
                     "up" => {
-                        this.move_remote_up();
-                        if let Some(r) = this.selected_remote() {
-                            cx.emit(PushDialogEvent::SelectRemote(r));
+                        if let Some(e) = this.move_remote_up() {
+                            cx.emit(e);
                         }
                         cx.notify();
                     }
                     "down" => {
-                        this.move_remote_down();
-                        if let Some(r) = this.selected_remote() {
-                            cx.emit(PushDialogEvent::SelectRemote(r));
+                        if let Some(e) = this.move_remote_down() {
+                            cx.emit(e);
                         }
                         cx.notify();
                     }
@@ -738,8 +764,71 @@ mod tests {
     fn no_remote_produces_config_hint() {
         let mut d = PushDialog::new();
         d.show(Vec::new(), Some(preview(1, 0)));
+        // 刚打开、远端列表还没回填：不能说「没有远端」，那是假报错
+        // （`refresh_remotes` 是异步的，一帧后就会填上）。
+        let w = d.warning().unwrap();
+        assert!(w.contains("正在读取"), "未回填时应提示加载中: {w}");
+
+        // 回填后仍为空，才是真的没有远端。
+        d.sync_remotes(Vec::new());
         let w = d.warning().unwrap();
         assert!(w.contains("remote"), "无远端时应提示配置: {w}");
+    }
+
+    /// `sync_remotes` 之后空列表才等于「真的没有远端」。
+    ///
+    /// 这条守的是首次打开弹窗的假报错：`show` 拿到的 `remotes` 来自
+    /// `refresh_remotes` **之前**的快照，通常为空，但仓库其实有 origin。
+    #[test]
+    fn remotes_loaded_gate_distinguishes_pending_from_absent() {
+        let mut d = PushDialog::new();
+        assert!(!d.remotes_loaded);
+
+        d.show(Vec::new(), None);
+        assert!(!d.remotes_loaded, "空列表不算已加载");
+        assert!(d.warning().unwrap().contains("正在读取"));
+
+        d.sync_remotes(remotes());
+        assert!(d.remotes_loaded);
+        assert!(!d.remotes.is_empty());
+        // 有远端且无预览时不该报「没有远端」。
+        assert!(!d
+            .warning()
+            .is_some_and(|w| w.contains("没有配置远端")));
+    }
+
+    /// 切远端必须请求重算预览，否则界面停在「正在计算预览…」。
+    ///
+    /// 原实现 `move_remote_down/up` 只清 `preview` 而不发事件，
+    /// 结果没有任何计算在跑，用户只能反复按键。
+    #[test]
+    fn switching_remote_requests_a_recompute() {
+        let mut d = PushDialog::new();
+        d.show(remotes(), Some(preview(1, 0)));
+        let before = d.selected_remote();
+
+        let ev = d.move_remote_down().expect("切远端必须产生事件");
+        assert!(
+            matches!(ev, PushDialogEvent::SelectRemote(_)),
+            "应为 SelectRemote，实际 {ev:?}"
+        );
+        assert!(d.preview.is_none(), "旧远端预览必须失效");
+        assert_ne!(d.selected_remote(), before, "选中远端应已变化");
+
+        // 上移同样要发事件。
+        assert!(matches!(
+            d.move_remote_up(),
+            Some(PushDialogEvent::SelectRemote(_))
+        ));
+    }
+
+    /// 没有远端时切远端不该产生事件（否则会去算一个不存在的远端）。
+    #[test]
+    fn switching_remote_without_remotes_is_a_noop() {
+        let mut d = PushDialog::new();
+        d.show(Vec::new(), None);
+        assert!(d.move_remote_down().is_none());
+        assert!(d.move_remote_up().is_none());
     }
 
     #[test]

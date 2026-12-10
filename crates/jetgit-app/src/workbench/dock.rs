@@ -1757,8 +1757,13 @@ impl Workbench {
                     // 联网刷新：显式触发，走 fetch_and_preview。
                     // 必须经 `update` 进入 `RepoStore` 上下文 —— 该方法要在
                     // 实体上回填 `push_preview`。
-                    store_entity.update(cx, |s, cx| {
-                        s.pending_writes += 1;
+                    //
+                    // **这里不能自己 `pending_writes += 1`。**
+                    // `fetch_and_preview` 内部走 `spawn_write_with_result`，
+                    // 那条路径在开始时已经加一、完成时减一。外面再加一次就
+                    // 只加不减 —— 计数器只涨不落，`pending_writes` 永远 > 0，
+                    // 后续所有「写操作进行中」的 UI 判定都会错。
+                    store_entity.update(cx, |_, cx| {
                         handle.fetch_and_preview(remote, cx);
                     });
                 }
