@@ -153,6 +153,12 @@ pub struct DefinitionPicker {
     pub candidates: Vec<SymbolLocation>,
     /// 当前高亮下标（在 `candidates` 里）。
     pub active: usize,
+    /// 焦点句柄。
+    ///
+    /// **没有它，`.on_key_down` 收不到任何事件** —— GPUI 只把键盘事件派发给
+    /// 持焦点的元素。`show()` 之前这里为 `None`（无窗口单测路径），
+    /// 由 `show_and_focus()` 在真窗口里补上并真正 `focus()`。
+    focus: Option<FocusHandle>,
 }
 
 impl Default for DefinitionPicker {
@@ -168,7 +174,29 @@ impl DefinitionPicker {
             symbol: String::new(),
             candidates: Vec::new(),
             active: 0,
+            focus: None,
         }
+    }
+
+    /// 打开面板并把焦点交给它（真窗口路径）。
+    ///
+    /// 键盘导航（↑ / ↓ / Enter / Esc）依赖焦点，因此打开时必须真的
+    /// `focus()`，否则候选面板只能鼠标点。
+    pub fn show_and_focus(
+        &mut self,
+        symbol: impl Into<String>,
+        candidates: Vec<SymbolLocation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.focus.is_none() {
+            self.focus = Some(cx.focus_handle());
+        }
+        self.show(symbol, candidates);
+        if let Some(focus) = &self.focus {
+            focus.focus(window, cx);
+        }
+        cx.notify();
     }
 
     /// 打开面板并载入候选。
@@ -312,6 +340,9 @@ impl Render for DefinitionPicker {
                     .border_1()
                     .border_color(colors.border)
                     .rounded_md()
+                    // `track_focus` 是让 `.on_key_down` 生效的前提：
+                    // 没有焦点句柄的元素永远收不到键盘事件。
+                    .when_some(self.focus.clone(), |el, focus| el.track_focus(&focus))
                     .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                         match ev.keystroke.key.as_str() {
                             "up" => {

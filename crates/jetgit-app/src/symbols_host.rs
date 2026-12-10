@@ -245,7 +245,11 @@ impl IndexGeneration {
     }
 }
 
-/// 从一行文本里取出 `column`（0-based UTF-16 列）处的标识符。
+/// 从一行文本里取出 `column` 处的标识符。
+///
+/// **`column` 是 0-based UTF-16 码元偏移**（GPUI 的 `Position.character`），
+/// 但本函数内部按 `chars()` 下标工作，因此**必须先换算**。直接拿 UTF-16
+/// 列当 chars 下标，含 emoji 等 4 字节字符的行会偏。
 ///
 /// 返回 `None` 表示光标没有落在可跳转的标识符上——空白、标点、行尾都算。
 /// 光标位置按编辑器习惯处理：点在标识符**末尾之后**也算命中前一个标识符
@@ -262,6 +266,21 @@ pub fn word_at(line: &str, column: usize) -> Option<String> {
     fn is_ident(c: char) -> bool {
         c.is_alphanumeric() || c == '_' || c == '$'
     }
+
+    // UTF-16 码元偏移 → chars 下标。两者对纯 ASCII 相同，对含 emoji 的行
+    // 相差一格以上，混用会让 `word_at` 取到相邻字符。
+    let column = {
+        let mut units = 0usize;
+        let mut idx = chars.len();
+        for (i, ch) in chars.iter().enumerate() {
+            if units >= column {
+                idx = i;
+                break;
+            }
+            units += ch.len_utf16();
+        }
+        idx
+    };
 
     // 光标落在行尾之后：退一格，支持「词尾按 F12」。
     let start = column.min(chars.len());

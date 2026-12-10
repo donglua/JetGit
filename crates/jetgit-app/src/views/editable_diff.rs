@@ -561,14 +561,47 @@ pub const RULER_BUCKETS: usize = 400;
 /// 与 VS Code 的 minimap 轨道同量级。
 pub const RULER_WIDTH: f32 = 8.0;
 
-/// 新建一个标尺高度槽。
-pub fn ruler_height_slot() -> Arc<std::sync::atomic::AtomicU32> {
-    Arc::new(std::sync::atomic::AtomicU32::new(0))
+/// 标尺在**窗口坐标系**下的 top 与高度。
+///
+/// `gpui::MouseDownEvent::position` 的文档原话是 "The position of the mouse
+/// **on the window**" —— 它给的是窗口坐标，不是元素内局部坐标。因此换算
+/// 比例必须 `(position.y - top) / height`，少了减 `top` 这一步，点击会因为
+/// 顶部工具栏与 Tab 条的高度而整体向下偏移（偏移量恰好等于那些条的高度）。
+///
+/// 两个 `f32` 各占一个 `AtomicU32`（存位模式）：prepaint 闭包不能持有
+/// `&mut self`，而点击处理器要读它们。
+#[derive(Debug, Default)]
+pub struct RulerGeometry {
+    top_bits: std::sync::atomic::AtomicU32,
+    height_bits: std::sync::atomic::AtomicU32,
 }
 
-/// 从槽里读回像素高度（0.0 表示尚未渲染过）。
-pub fn read_ruler_height(slot: &Arc<std::sync::atomic::AtomicU32>) -> f32 {
-    f32::from_bits(slot.load(std::sync::atomic::Ordering::Relaxed))
+impl RulerGeometry {
+    pub fn store(&self, top: f32, height: f32) {
+        self.top_bits
+            .store(top.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        self.height_bits
+            .store(height.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// 返回 `(top, height)`；尚未渲染过时为 `(0.0, 0.0)`。
+    pub fn load(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.top_bits.load(std::sync::atomic::Ordering::Relaxed)),
+            f32::from_bits(self.height_bits.load(std::sync::atomic::Ordering::Relaxed)),
+        )
+    }
+}
+
+/// 把窗口坐标的点击 y 换算成标尺内的 `0.0..=1.0` 比例。
+///
+/// 抽成自由函数是为了可单测：这个换算错一位，标尺就会整体偏移，而偏移量
+/// 恰好等于顶部栏高，肉眼很难判断到底错在哪。
+pub fn ruler_offset_fraction(window_y: f32, top: f32, height: f32) -> Option<f32> {
+    if height <= 0.0 {
+        return None;
+    }
+    Some(((window_y - top) / height).clamp(0.0, 1.0))
 }
 
 /// 把对齐行聚合成概览标尺色块。
@@ -710,12 +743,12 @@ pub struct EditableDiff {
     edit_has_bom: bool,
     /// 虚拟列表滚动句柄，供 F7 / Shift+F7 精确跳转。
     pub scroll_handle: UniformListScrollHandle,
-    /// 标尺像素高度的共享槽（`f32` 的位模式）。
+    /// 标尺的几何信息（窗口坐标系下的 top 与高度），供点击换算。
     ///
-    /// 为什么不用普通字段：高度只在 canvas 的 **prepaint** 回调里才知道，
-    /// 那个闭包不能持有 `&mut self`；而点击处理器需要读它。两处分属不同
+    /// 为什么不用普通字段：这两个值只在 canvas 的 **prepaint** 回调里才知道，
+    /// 那个闭包不能持有 `&mut self`；而点击处理器需要读它们。两处分属不同
     /// 回调，只有共享原子量能在其间传值。
-    pub ruler_height_slot: Option<Arc<std::sync::atomic::AtomicU32>>,
+    pub ruler_geometry: Option<Arc<RulerGeometry>>,
 }
 
 impl EditableDiff {
@@ -742,7 +775,7 @@ impl EditableDiff {
             edit_line_ending: LineEnding::Lf,
             edit_has_bom: false,
             scroll_handle: UniformListScrollHandle::new(),
-            ruler_height_slot: None,
+            ruler_geometry: None,
         }
     }
 
@@ -932,18 +965,21 @@ impl EditableDiff {
     /// 在哪个 Hunk 上」。判定用 `current_row`，它由 F7 / Shift+F7 与点击
     /// 共同维护，因此与「用户看到的当前位置」始终一致。
     ///
-    /// 返回 `None` 的三种情况都必须区分对待，不能统一当成「没有 Hunk」：
-    /// - 视图为空（没有打开文件）；
-    /// - `current_row` 落在 Hunk 头或上下文行上（不在任何增删行内）；
-    /// - 该行没有所属 Hunk。
+    /// **`hunk_index` 是从 0 起算的合法值，不能拿 0 当「无 Hunk」的哨兵。**
+    /// 曾经这里写成 `if row.hunk_index == 0 { return None }`，导致光标落在
+    /// 文件第一个 Hunk 上时快捷键静默失效——而这恰恰是最常见的位置
+    /// （刚打开一个只改了几行的文件，第一个 Hunk 就在 `current_row == 0`）。
+    ///
+    /// 判「有没有 Hunk」只看行的语义：只有 `Context` / `HunkHeader` 不属于
+    /// 任何可暂存的改动，其余三种（Added / Deleted / Modified）都属于。
     pub fn current_hunk_index(&self) -> Option<usize> {
         let row = self.rows.get(self.current_row)?;
-        if row.hunk_index == 0 && !matches!(row.kind, AlignedRowKind::HunkHeader) {
-            // `hunk_index` 从 0 起算，但 HunkHeader 以外的第 0 个 Hunk 行
-            // 也可能合法；这里只排除「空文件占位行」这类无 Hunk 的行。
-            return None;
+        match row.kind {
+            AlignedRowKind::Context | AlignedRowKind::HunkHeader => None,
+            AlignedRowKind::Added | AlignedRowKind::Deleted | AlignedRowKind::Modified => {
+                Some(row.hunk_index)
+            }
         }
-        Some(row.hunk_index)
     }
 
     /// 按 `DiffEvent` 派发一次动作。
@@ -1084,8 +1120,8 @@ impl Render for EditableDiff {
             // 标尺像素高度由 prepaint 写入、点击时读取。用 `Arc<AtomicU32>`
             // 存 f32 位模式：prepaint 闭包不能持有 `&mut self`，而这两处
             // 分属两条不同回调，只有共享原子量能在其间传值。
-            let ruler_h = ruler_height_slot();
-            self.ruler_height_slot = Some(ruler_h.clone());
+            let ruler_geom = Arc::new(RulerGeometry::default());
+            self.ruler_geometry = Some(ruler_geom.clone());
             let added = colors.status_added;
             let deleted = colors.status_deleted;
             let modified = colors.status_modified;
@@ -1104,18 +1140,19 @@ impl Render for EditableDiff {
                     cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
                         // 点击换算成「比例 → 行号 → scroll_to_item」。
                         //
-                        // `on_mouse_down` 给的是**元素内局部坐标**，因此直接
-                        // 除以 `ruler_height`（上一帧 prepaint 记下的标尺高度）
-                        // 就是内容百分比。没有这一步就会把窗口绝对 y 当成
-                        // 局部 y，标尺一点就跳到错位置。
-                        let Some(slot) = this.ruler_height_slot.clone() else {
+                        // `MouseDownEvent::position` 是**窗口坐标**（见
+                        // `RulerGeometry` 的文档），所以必须减去标尺自身的
+                        // top 再除以高度。少了减 top 这一步，偏移量恰好等于
+                        // 顶部工具栏 + Tab 条的高度。
+                        let Some(geom) = this.ruler_geometry.clone() else {
                             return;
                         };
-                        let bounds_h = read_ruler_height(&slot);
-                        if bounds_h <= 0.0 {
+                        let (top, height) = geom.load();
+                        let Some(frac) =
+                            ruler_offset_fraction(f32::from(ev.position.y), top, height)
+                        else {
                             return;
-                        }
-                        let frac = f32::from(ev.position.y) / bounds_h;
+                        };
                         if let Some(row) = ruler_offset_to_row(frac, total_rows) {
                             let scroll_idx = match this.mode {
                                 DiffMode::SideBySide => row,
@@ -1135,9 +1172,10 @@ impl Render for EditableDiff {
                     canvas(
                         move |bounds, _window, _cx| bounds,
                         move |bounds, _prepaint, window, _cx| {
-                            ruler_h.store(
-                                f32::from(bounds.size.height).to_bits(),
-                                std::sync::atomic::Ordering::Relaxed,
+                            // 记下窗口坐标系下的 top 与高度，供点击换算。
+                            ruler_geom.store(
+                                f32::from(bounds.origin.y),
+                                f32::from(bounds.size.height),
                             );
                             for m in &marks {
                                 let color = match m.kind {
@@ -2130,6 +2168,74 @@ diff --git a/demo.rs b/demo.rs
             "单行变更也要抬到最小可见高度，实际 {}",
             marks[0].height_frac
         );
+    }
+
+    /// `MouseDownEvent::position` 是窗口坐标，换算必须减去标尺 top。
+    ///
+    /// 这条钉住的是一个真实修过的 Bug：原实现直接 `position.y / height`，
+    /// 于是偏移量恰好等于顶部工具栏 + Tab 条的高度，点击整体下移。
+    #[test]
+    fn ruler_offset_subtracts_element_top() {
+        // 标尺在窗口 y=120 处、高 600：点窗口 420 应该是正中间。
+        assert_eq!(ruler_offset_fraction(420.0, 120.0, 600.0), Some(0.5));
+        // 点标尺顶端是 0.0，底端是 1.0。
+        assert_eq!(ruler_offset_fraction(120.0, 120.0, 600.0), Some(0.0));
+        assert_eq!(ruler_offset_fraction(720.0, 120.0, 600.0), Some(1.0));
+        // 点在标尺上方：夹到 0 而不是负比例。
+        assert_eq!(ruler_offset_fraction(0.0, 120.0, 600.0), Some(0.0));
+    }
+
+    #[test]
+    fn ruler_offset_rejects_zero_height() {
+        assert_eq!(ruler_offset_fraction(10.0, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn ruler_geometry_roundtrips() {
+        let g = RulerGeometry::default();
+        assert_eq!(g.load(), (0.0, 0.0), "未渲染过时为 0");
+        g.store(120.5, 600.25);
+        let (top, height) = g.load();
+        assert!((top - 120.5).abs() < 1e-4, "top 实际 {top}");
+        assert!((height - 600.25).abs() < 1e-4, "height 实际 {height}");
+    }
+
+    /// 第一个 Hunk 的 `hunk_index` 是 **0**，属于合法值，不能当「无 Hunk」的哨兵。
+    ///
+    /// 原实现写成 `if row.hunk_index == 0 { return None }`，导致光标落在文件
+    /// 第一个 Hunk 上时 `Alt+Enter` / `Shift+Alt+Backspace` 静默失效——而那
+    /// 恰恰是最常见的位置。
+    #[test]
+    fn current_hunk_index_accepts_hunk_zero() {
+        let mut diff = EditableDiff::new();
+        diff.rows = Arc::new(vec![
+            mk_row(AlignedRowKind::HunkHeader),
+            mk_row(AlignedRowKind::Added),
+        ]);
+        // 让第一行的 hunk_index 为 0（默认 `mk_row` 用的是 1）。
+        let mut rows = (*diff.rows).clone();
+        rows[0].hunk_index = 0;
+        rows[1].hunk_index = 0;
+        diff.rows = Arc::new(rows);
+
+        diff.current_row = 1;
+        assert_eq!(
+            diff.current_hunk_index(),
+            Some(0),
+            "第 0 个 Hunk 必须返回 Some(0)，否则第一个 Hunk 的快捷键失效"
+        );
+
+        // Hunk 头与上下文行不属于任何可暂存改动。
+        diff.current_row = 0;
+        assert_eq!(diff.current_hunk_index(), None, "Hunk 头不该被判为有 Hunk");
+    }
+
+    #[test]
+    fn current_hunk_index_ignores_context_rows() {
+        let mut diff = EditableDiff::new();
+        diff.rows = Arc::new(vec![mk_row(AlignedRowKind::Context)]);
+        diff.current_row = 0;
+        assert_eq!(diff.current_hunk_index(), None);
     }
 
     #[test]

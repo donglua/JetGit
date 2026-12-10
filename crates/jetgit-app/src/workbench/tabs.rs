@@ -59,6 +59,10 @@ pub struct TabHost {
     /// 会话目录句柄（供草稿异步落盘）。
     session_store: Option<Arc<SessionStore>>,
     repo_root: Option<PathBuf>,
+    /// 内存中的最近文件表（最新在前）。磁盘那份是它的持久化副本。
+    recent_files: Vec<String>,
+    /// 最近文件落盘任务的串行链。
+    recent_write: Task<()>,
     /// 是否显示行侧 Blame 注释栏。
     pub blame_visible: bool,
     /// Blame 数据（按行）。空表示未加载或不支持（未跟踪文件）。
@@ -74,6 +78,42 @@ pub struct TabHost {
     /// 有窗口的帧里补做。用 `Option` 而不是队列：连续点两个 Tab 时，
     /// 只有最后一个需要建实体，前面的中间态本来就会被丢弃。
     pending_materialize: Option<usize>,
+}
+
+/// 把一行文本里的 **UTF-8 字节偏移** 换算成 **UTF-16 码元偏移**。
+///
+/// 两个口径的差别只在非 ASCII 上体现，但差得很明显：
+/// - 中文 `中` 占 3 字节 / 1 个 UTF-16 码元；
+/// - emoji `😀` 占 4 字节 / 2 个 UTF-16 码元。
+///
+/// 内核搜索（`jetgit_core::search`）给的是字节偏移，GPUI 编辑器的
+/// `Position.character` 要的是 UTF-16 码元偏移。混用的表现是「含中文的行
+/// 光标固定在词的后方若干格」。
+///
+/// 越界或落在字符中间时，退回最近的字符边界而不是 panic。
+pub fn byte_col_to_utf16(line: &str, byte_col: usize) -> usize {
+    let clamped = byte_col.min(line.len());
+    // 落到字符中间时向下取整到前一个边界，保证 `&line[..end]` 合法。
+    let end = (0..=clamped)
+        .rev()
+        .find(|i| line.is_char_boundary(*i))
+        .unwrap_or(0);
+    line[..end].encode_utf16().count()
+}
+
+/// 把 **UTF-16 码元偏移** 换算回 UTF-8 字节偏移。
+///
+/// `word_at` 按 `chars()` 下标切分，因此需要先得到字符下标；这里直接给出
+/// 字节偏移，调用方再按需转字符。与 [`byte_col_to_utf16`] 互为逆运算。
+pub fn utf16_col_to_byte(line: &str, utf16_col: usize) -> usize {
+    let mut units = 0usize;
+    for (byte_idx, ch) in line.char_indices() {
+        if units >= utf16_col {
+            return byte_idx;
+        }
+        units += ch.len_utf16();
+    }
+    line.len()
 }
 
 /// 一次「光标处是什么」的快照。
@@ -105,6 +145,8 @@ impl TabHost {
             draft_debounce: Debounce::default(),
             session_store: None,
             repo_root: None,
+            recent_files: Vec::new(),
+            recent_write: Task::ready(()),
             blame_visible: false,
             blame_lines: Arc::new(Vec::new()),
             blame_path: None,
@@ -114,8 +156,18 @@ impl TabHost {
     }
 
     pub fn bind_session(&mut self, root: PathBuf, store: Arc<SessionStore>) {
+        // 先把盘上那份读进内存，否则 Cmd+E 在本次会话里会看不到历史记录。
+        self.recent_files = store
+            .load_snapshot(&root.to_string_lossy())
+            .map(|s| s.recent_files)
+            .unwrap_or_default();
         self.repo_root = Some(root);
         self.session_store = Some(store);
+    }
+
+    /// 当前最近文件表（供 Cmd+E 直接读取，不必再碰磁盘）。
+    pub fn recent_files(&self) -> &[String] {
+        &self.recent_files
     }
 
     /// 会话存储句柄（供 `Workbench` 恢复草稿 Tab 时读取 drafts）。
@@ -248,6 +300,7 @@ impl TabHost {
             // 惰性恢复留下的占位 Tab 也要能被「打开同一文件」命中：
             // 需要激活时走 `activate`；仅预热但不切换焦点时，只记
             // `pending_materialize` 而不改写 `tabs.active`。
+            self.record_recent_file(&path, cx);
             if activate_tab {
                 self.activate(existing, None, cx);
             } else if self.tabs.tabs[existing].editor.is_none() {
@@ -302,7 +355,17 @@ impl TabHost {
     ///
     /// 写盘策略是「读整份快照 → 改一个字段 → 写回」：`recent_files` 与
     /// Tab/草稿共享同一个 `state.json`，单独写会互相覆盖。
-    fn record_recent_file(&mut self, path: &str) {
+    ///
+    /// **整个读改写都放在后台线程**：`load_snapshot` + `save_snapshot`
+    /// 包含三次同步文件操作（读、写、`sync_all`），在机械盘或网络盘上
+    /// 可达数毫秒到数十毫秒，放 UI 线程会直接表现为「打开文件卡一下」。
+    /// 内存里的那份最近列表同步更新，因此 UI 立刻可见，不必等落盘。
+    fn record_recent_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        // 内存表先更新：Cmd+E 立刻能看到新顺序。
+        self.recent_files.retain(|p| p != path);
+        self.recent_files.insert(0, path.to_string());
+        self.recent_files.truncate(jetgit_core::MAX_RECENT_FILES);
+
         let Some(store) = self.session_store.clone() else {
             return;
         };
@@ -311,10 +374,20 @@ impl TabHost {
             return;
         };
         let root_key = root.to_string_lossy().into_owned();
-        // 缺失/损坏的旧快照按默认值起步（`load_snapshot` 已负责隔离损坏文件）。
-        let mut snapshot = store.load_snapshot(&root_key).unwrap_or_default();
-        snapshot.record_recent_file(path);
-        let _ = store.save_snapshot(&root_key, &snapshot);
+        let snapshot_recent = self.recent_files.clone();
+
+        // 后台落盘。用内存表覆盖磁盘上的 recent_files：内存表是唯一权威
+        // 来源，否则并发的两次写回可能把刚加进去的项又抹掉。
+        //
+        // 不做「链式串行」：`Task` 没有 chain 语义，而这里最坏情况只是两次
+        // 写回交错——两者内容都来自同一个不断前进的内存表，最终落盘的
+        // 必是其中较新或较旧的一份完整列表，不会出现半写坏文件
+        //（`save_snapshot` 内部是 tmp + rename 的原子写）。
+        self.recent_write = cx.background_executor().spawn(async move {
+            let mut snapshot = store.load_snapshot(&root_key).unwrap_or_default();
+            snapshot.recent_files = snapshot_recent;
+            let _ = store.save_snapshot(&root_key, &snapshot);
+        });
     }
 
     pub fn open_path(
@@ -325,6 +398,9 @@ impl TabHost {
         cx: &mut Context<Self>,
     ) {
         if let Some(existing) = self.tabs.find(path) {
+            // 切回已打开的文件也算「最近使用」：用户重新聚焦它，说明此刻
+            // 最重要。不记录的话 Cmd+E 的顺序会与实际使用习惯脱节。
+            self.record_recent_file(path, cx);
             self.activate(existing, Some(window), cx);
             return;
         }
@@ -387,7 +463,7 @@ impl TabHost {
         // 决策 #42：`open_path` 成功后**统一**在这里记录 recent_files。
         // 单一写入点覆盖 QuickOpen / FindInFiles / FileTree / 定义跳转四条
         // 路径；分散写会在「新增一条打开路径但忘了记录」时静默漏掉。
-        self.record_recent_file(path);
+        self.record_recent_file(path, cx);
 
         let display = path.rsplit('/').next().unwrap_or(path).to_string();
         self.tabs.tabs.push(crate::state::Tab {
@@ -443,9 +519,13 @@ impl TabHost {
 
     /// 打开（或激活）`path` 并把光标移到指定位置。
     ///
-    /// 位置语义与内核搜索契约对齐：`line_number` 是 **1-based**，`column`
-    /// 是 **0-based** 字节偏移；编辑器 `Position` 两者都从 0 起算，因此
-    /// 只给行号做 `-1`。这正是 `find_in_files::jump_position` 钉住的那条。
+    /// **列的单位必须在这里转换。** 内核搜索返回的 `column` 是 **0-based
+    /// UTF-8 字节偏移**，而 GPUI 的 `Position.character` 是 **UTF-16 码元
+    /// 偏移**。两者对纯 ASCII 行相同，但含中文（3 字节 / 1 个 UTF-16 码元）
+    /// 或 emoji（4 字节 / 2 个 UTF-16 码元）的行会明显跳偏——直接当
+    /// `character` 用，光标会落到词的后方。
+    ///
+    /// `line_number` 是 1-based，编辑器从 0 起算，因此只给行号做 `-1`。
     ///
     /// 若文件已在某个 Tab 里，直接切过去并移动光标，不新开 Tab ——
     /// 全局搜索点十条结果不该变成十个同名 Tab。
@@ -471,7 +551,14 @@ impl TabHost {
             return;
         };
         let line = line_number.saturating_sub(1) as u32;
-        let character = column as u32;
+        // 字节偏移 → UTF-16 码元偏移。取该行原文来换算，因为换算依赖
+        // 行内实际字符（同一字节数在不同内容下对应的码元数不同）。
+        let line_text = editor.read(cx).value().lines().nth(line as usize).map(str::to_string);
+        let character = match line_text.as_deref() {
+            Some(text) => byte_col_to_utf16(text, column) as u32,
+            // 拿不到行文本时退回原值：至少行号是对的，列可能偏但不 panic。
+            None => column as u32,
+        };
         editor.update(cx, |state, cx| {
             state.set_cursor_position(Position { line, character }, window, cx);
         });
@@ -1599,5 +1686,71 @@ mod tests {
         assert!(is_scratch_path("scratch:"));
         assert!(!is_scratch_path("src/main.rs"));
         assert!(!is_scratch_path("scratch"), "无冒号不是 scratch id");
+    }
+
+    // ---- 列偏移单位换算（字节 ↔ UTF-16）----
+
+    /// 纯 ASCII 行两种口径相同，换算必须是恒等的。
+    #[test]
+    fn byte_to_utf16_is_identity_for_ascii() {
+        let line = "let needle = 1;";
+        for i in 0..=line.len() {
+            assert_eq!(byte_col_to_utf16(line, i), i);
+        }
+    }
+
+    /// 中文占 3 字节但只有 1 个 UTF-16 码元。
+    ///
+    /// 这条钉的是一个真实 Bug：内核搜索给字节偏移，编辑器要 UTF-16，
+    /// 混用时含中文的行光标会固定落到词的后方。
+    #[test]
+    fn byte_to_utf16_handles_cjk() {
+        let line = "中文 HELLO 结尾";
+        // "中文 " = 3+3+1 = 7 字节 → 3 个 UTF-16 码元。
+        assert_eq!(byte_col_to_utf16(line, 7), 3);
+        assert_eq!(byte_col_to_utf16(line, 0), 0);
+    }
+
+    /// emoji 占 4 字节、2 个 UTF-16 码元（代理对）。
+    #[test]
+    fn byte_to_utf16_handles_surrogate_pairs() {
+        let line = "😀x";
+        assert_eq!(byte_col_to_utf16(line, 0), 0);
+        assert_eq!(byte_col_to_utf16(line, 4), 2, "emoji 后应前进 2 个码元");
+        assert_eq!(byte_col_to_utf16(line, 5), 3);
+    }
+
+    /// 落在字符中间或越界时向下取整到边界，不能 panic 也不能切片越界。
+    #[test]
+    fn byte_to_utf16_clamps_to_char_boundary() {
+        let line = "中文";
+        // 1 与 2 都落在 `中` 的中间（3 字节），应回退到 0。
+        assert_eq!(byte_col_to_utf16(line, 1), 0);
+        assert_eq!(byte_col_to_utf16(line, 2), 0);
+        // 越界回退到整行长度。
+        assert_eq!(byte_col_to_utf16(line, 999), 2);
+    }
+
+    #[test]
+    fn utf16_to_byte_is_inverse_of_byte_to_utf16() {
+        for line in ["let x = 1;", "中文 HELLO", "😀abc", "mixed 中文 😀 end"] {
+            let mut checked = 0;
+            for (byte_idx, _) in line.char_indices() {
+                let u16_col = byte_col_to_utf16(line, byte_idx);
+                assert_eq!(
+                    utf16_col_to_byte(line, u16_col),
+                    byte_idx,
+                    "行 {line:?} 字节 {byte_idx} 往返失败"
+                );
+                checked += 1;
+            }
+            assert!(checked > 0);
+        }
+    }
+
+    #[test]
+    fn utf16_to_byte_past_end_returns_len() {
+        let line = "abc";
+        assert_eq!(utf16_col_to_byte(line, 999), 3);
     }
 }

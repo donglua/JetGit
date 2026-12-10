@@ -116,6 +116,19 @@ impl FindInFilesPanel {
         this
     }
 
+    /// 聚焦搜索输入框。
+    ///
+    /// 打开面板后必须调它：用户按 `Cmd+Shift+F` 的意图就是「马上打字」，
+    /// 焦点落在面板容器而不是输入框上时，第一下按键会丢失。
+    pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.input.clone() {
+            input.update(cx, |state, cx| {
+                state.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
     /// 切换仓库：丢掉旧引擎与旧结果。
     ///
     /// 必须重建引擎而不是复用：`SearchEngine` 的索引缓存以仓库根为键，

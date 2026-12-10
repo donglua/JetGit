@@ -92,6 +92,14 @@ pub struct Workbench {
     pub find_in_files: Option<Entity<FindInFilesPanel>>,
     /// 符号索引持有者（F12 / Cmd+Click）。随仓库切换重建。
     pub symbols_host: Option<crate::symbols_host::SymbolsHost>,
+    /// 是否已挂上后台轮询，等待符号索引构建完成。
+    ///
+    /// `SymbolsHost::poll_build()` 需要被周期调用才能把 `phase` 从
+    /// `Building` 推进到 `Ready`。这个标志保证同一时刻只有一个轮询循环。
+    symbols_polling: bool,
+    /// 轮询任务句柄。保存它而不是 `detach`：切仓时能主动丢弃旧轮询，
+    /// 否则旧循环会一直跑到它自己发现 host 换了为止。
+    symbols_poll_task: Option<Task<()>>,
     /// 多结果定义跳转的候选面板。
     pub definition_picker: Option<Entity<crate::workbench::DefinitionPicker>>,
     /// 从 GitGraph 右键菜单「在此提交打标签」带入的目标提交。
@@ -189,6 +197,8 @@ impl Workbench {
             recent_files: None,
             find_in_files: None,
             symbols_host: None,
+            symbols_polling: false,
+            symbols_poll_task: None,
             definition_picker: None,
             tag_target_oid: None,
             focus: cx.focus_handle(),
@@ -885,9 +895,13 @@ impl Workbench {
             // 构建是异步的：这一帧先如实告知，别让用户以为符号不存在。
             self.repo_store.update(cx, |_, cx| {
                 cx.emit(crate::state::RepoEvent::Toast(
-                    "符号索引构建中，请稍后重试 F12".to_string(),
+                    "符号索引构建中，完成后会自动重试 F12".to_string(),
                 ));
             });
+            // 起一个后台轮询把 phase 推进到 Ready，并在就绪后自动补做一次
+            // 跳转 —— 否则用户必须自己再按一次 F12，而提示里写着「稍后重试」，
+            // 等于把实现细节推给用户。
+            self.start_symbols_poll(window, cx);
             return;
         }
 
@@ -920,6 +934,56 @@ impl Workbench {
         });
     }
 
+    /// 后台轮询符号索引构建状态，就绪后自动补做一次跳转。
+    ///
+    /// 为什么需要它：`SymbolsHost::ensure_built` 只是**发起**构建，`phase`
+    /// 会停在 `Building`，直到有人调 `poll_build()` 才推进到 `Ready`。
+    /// 若不轮询，首次 F12 之后 `phase` 永久停在 `Building`，后续每次查不到
+    /// 符号都会提示「构建中」而永远不会变成「未找到定义」——索引其实早就
+    /// 建好了，只是没人去取结果。
+    ///
+    /// 用 `background_executor().timer()` 而不是 `std::thread::sleep`：
+    /// 后者会占住一个系统线程且无法被 GPUI 取消。
+    fn start_symbols_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.symbols_polling {
+            return;
+        }
+        self.symbols_polling = true;
+        let task = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                // 250ms 一轮：索引构建在中等仓库上是几百毫秒量级，
+                // 更细的轮询没有收益，只会多占调度。
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+
+                let done = this
+                    .update_in(cx, |wb, window, cx| {
+                        let Some(host) = wb.symbols_host.as_mut() else {
+                            wb.symbols_polling = false;
+                            return true;
+                        };
+                        let ready = host.poll_build().is_some()
+                            || host.phase() != crate::symbols_host::IndexPhase::Building;
+                        if ready {
+                            wb.symbols_polling = false;
+                        }
+                        if ready {
+                            // 就绪：自动补做一次跳转，不用用户再按 F12。
+                            wb.goto_definition_at_cursor(window, cx);
+                        }
+                        ready
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+        });
+        // 不 detach 到无主状态：任务随 Workbench 一起丢弃。
+        self.symbols_poll_task = Some(task);
+    }
+
     /// 多结果时打开候选面板。
     fn open_definition_picker(
         &mut self,
@@ -930,10 +994,10 @@ impl Workbench {
     ) {
         let picker = self.ensure_definition_picker(window, cx);
         picker.update(cx, |p, cx| {
-            p.show(symbol, candidates);
-            cx.notify();
+            // 用 show_and_focus 而不是 show：没有焦点，↑/↓/Enter/Esc 全部
+            // 收不到（GPUI 只把键盘事件派发给持焦点的元素）。
+            p.show_and_focus(symbol, candidates, window, cx);
         });
-        let _ = window;
     }
 
     fn ensure_definition_picker(
@@ -1375,6 +1439,11 @@ impl Workbench {
         self.dock_area.update(cx, |area, cx| {
             area.select_panel(panel_id, window, cx);
         });
+        // 选中面板后必须把焦点送到输入框：`Cmd+Shift+F` 的意图就是马上打字，
+        // 焦点留在面板容器上时第一下按键会丢。
+        panel.update(cx, |p, cx| {
+            p.focus_input(window, cx);
+        });
         cx.notify();
     }
 
@@ -1407,14 +1476,10 @@ impl Workbench {
 
     /// 打开最近文件弹窗。
     fn open_recent_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // `session_store` 归 `TabHost` 持有（它是写入方，见决策 #42），
-        // 这里只借来读一次 recent_files。
-        let store = self.tab_host.read(cx).session_store_handle();
-        let recent = store
-            .zip(self.repo_store.read(cx).root().map(|p| p.to_string_lossy().into_owned()))
-            .and_then(|(store, root)| store.load_snapshot(&root))
-            .map(|s| s.recent_files)
-            .unwrap_or_default();
+        // 直接读 `TabHost` 的内存表：它由 `bind_session` 从盘上载入、
+        // 由 `record_recent_file` 持续更新，是本次会话的权威顺序。
+        // 走磁盘会既慢又可能读到比内存更旧的版本。
+        let recent = self.tab_host.read(cx).recent_files().to_vec();
         let modal = self.ensure_recent_files(window, cx);
         modal.update(cx, |m, cx| {
             m.show_and_focus(recent, window, cx);
@@ -1758,21 +1823,59 @@ impl Workbench {
                 return;
             };
 
+            // **把 `RepoWatcher` 的所有权 move 进一个专属 OS 线程**（决策 #19），
+            // 彻底消除原来的 `unsafe { &*(ptr as *const RepoWatcher) }`。
+            //
+            // 为什么不是 `Arc<RepoWatcher>`：`next_batch(&self)` 内部是
+            // `mpsc::Receiver::recv_timeout`，而 `Receiver` 是 `!Sync`，
+            // 装进 `Arc` 后 future 不再 `Send`，`background_executor().spawn`
+            // 直接拒绝编译。这也是原实现不得不借用裸指针的真正原因。
+            //
+            // 为什么不是 `Arc<Mutex<RepoWatcher>>`：决策 #19 **明令禁止**。
+            // 后台线程会在持锁状态下阻塞在 `recv_timeout` 里，此时切仓/销毁
+            // 路径若也要取锁就会直接死锁。
+            //
+            // 采用「watcher 归线程 + batch 走 channel」：线程独占 watcher
+            // 因而无需任何同步原语，GPUI 侧的 async 循环只消费 channel。
+            // 线程在 `stop` 置位后自行退出并 drop watcher（释放 FSEvents）。
+            let (batch_tx, batch_rx) = std::sync::mpsc::channel();
+            // `Receiver` 是 `!Sync` 且不可 clone，因此用 `Mutex` 包一层让它
+            // 能被 async 块共享。**这把锁与被禁止的
+            // `Arc<Mutex<RepoWatcher>>` 是两回事**：此处锁里只有一次带超时
+            // 的 `recv_timeout`，没有任何其它路径会去抢它（`stop` 是独立的
+            // 原子量），因此不存在「持锁阻塞 + 另一路径等锁」的死锁组合。
+            let batch_rx = Arc::new(std::sync::Mutex::new(batch_rx));
+            let stop_for_thread = stop.clone();
+            std::thread::Builder::new()
+                .name("jetgit-repo-watcher".to_string())
+                .spawn(move || {
+                    while !stop_for_thread.load(Ordering::SeqCst) {
+                        if let Some(batch) = watcher.next_batch(Duration::from_millis(250)) {
+                            // 接收端已丢弃说明窗口关了，直接退出。
+                            if batch_tx.send(batch).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    watcher.shutdown();
+                })
+                .ok();
+
             while !stop.load(Ordering::SeqCst) {
                 let batch = cx
                     .background_executor()
                     .spawn({
                         let rx_stop = stop.clone();
-                        // 在后台阻塞等待一小批事件；退出时最多 250ms 退出。
-                        let ptr = &watcher as *const RepoWatcher as usize;
+                        let rx = batch_rx.clone();
+                        // 在后台阻塞等待一小批事件；退出路径最多等 250ms。
                         async move {
                             if rx_stop.load(Ordering::SeqCst) {
                                 return None;
                             }
-                            // SAFETY: `watcher` 在当前 async fn 栈帧内独占且串行 `.await`，
-                            // 同一时刻没有其它并发引用访问它。
-                            let w = unsafe { &*(ptr as *const RepoWatcher) };
-                            w.next_batch(Duration::from_millis(250))
+                            rx.lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .recv_timeout(Duration::from_millis(250))
+                                .ok()
                         }
                     })
                     .await;
@@ -1805,12 +1908,19 @@ impl Workbench {
                                 if let Some(panel) = wb.find_in_files.clone() {
                                     panel.read(cx).invalidate_index();
                                 }
+                                // 符号索引同理做增量重解析。不接这一步的话，
+                                // 用户改完一个函数名再按 F12 会跳到旧位置 ——
+                                // 索引只在首次构建时读过文件，此后完全过期。
+                                if let Some(host) = wb.symbols_host.as_mut() {
+                                    host.apply_changes(&b.paths);
+                                }
                             }
                         });
                     }
                 }
             }
-            watcher.shutdown();
+            // watcher 由专属线程持有并在其退出时 `shutdown()` 释放，
+            // 这里不再碰它。
         })
         .detach();
     }
