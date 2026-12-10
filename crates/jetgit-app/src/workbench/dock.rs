@@ -100,6 +100,12 @@ pub struct Workbench {
     /// 轮询任务句柄。保存它而不是 `detach`：切仓时能主动丢弃旧轮询，
     /// 否则旧循环会一直跑到它自己发现 host 换了为止。
     symbols_poll_task: Option<Task<()>>,
+    /// `Cmd+Click` 请求跳转的待处理标记。
+    ///
+    /// 订阅回调拿不到 `&mut Window`，而 `goto_definition_at_cursor` 需要它
+    /// （要打开 Tab 并可能弹候选面板）。因此记下意图，由 `render` 在下一个
+    /// 有窗口的帧里消费——与 `pending_materialize` 同一套解法。
+    goto_definition_requested: bool,
     /// 多结果定义跳转的候选面板。
     pub definition_picker: Option<Entity<crate::workbench::DefinitionPicker>>,
     /// 从 GitGraph 右键菜单「在此提交打标签」带入的目标提交。
@@ -199,6 +205,7 @@ impl Workbench {
             symbols_host: None,
             symbols_polling: false,
             symbols_poll_task: None,
+            goto_definition_requested: false,
             definition_picker: None,
             tag_target_oid: None,
             focus: cx.focus_handle(),
@@ -760,6 +767,12 @@ impl Workbench {
         // 监听 TabHost 激活标签页变化 -> 同步状态栏编码/EOL。
         let tabs = self.tab_host.clone();
         cx.subscribe(&tabs, |this, _, event: &TabHostEvent, cx| match event {
+            // Cmd+Click 与 F12 走同一条路径：符号提取、候选面板、Toast
+            // 全部共用，只是触发方式不同。
+            TabHostEvent::GotoDefinitionAtCursor => {
+                this.goto_definition_requested = true;
+                cx.notify();
+            }
             TabHostEvent::ActiveTabChanged {
                 encoding,
                 line_ending,
@@ -2178,7 +2191,7 @@ impl Focusable for Workbench {
 }
 
 impl Render for Workbench {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // `first_render_done`：主门禁指标。
         //
         // 打点位置在**函数入口**而不是返回前：GPUI 的 `render` 只是构造
@@ -2187,6 +2200,12 @@ impl Render for Workbench {
         // 用入口时间会低估、用下一次 tick 会高估，因此取「构造完成」这个
         // 语义边界——本函数返回前的最后一刻与入口之间只差几十微秒。
         crate::startup_trace::trace().mark_first_render_once();
+
+        // 消费 `Cmd+Click` 的待处理跳转意图（订阅回调拿不到 `&mut Window`）。
+        if self.goto_definition_requested {
+            self.goto_definition_requested = false;
+            self.goto_definition_at_cursor(window, cx);
+        }
         let colors = theme::colors(cx);
         // 弹窗未构造时不可能处于打开状态，因此 `None` 直接等价于「不画」。
         let qo_open = self.quick_open.as_ref().is_some_and(|qo| qo.read(cx).open);

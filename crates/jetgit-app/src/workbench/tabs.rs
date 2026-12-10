@@ -30,6 +30,12 @@ pub enum TabHostEvent {
     },
     /// 切换标签页且 Blame 栏展开时，请求为新激活文件拉取 blame。
     BlameNeeded(String),
+    /// 按住主修饰键点击了编辑器：请求跳转到光标处符号的定义。
+    ///
+    /// 编辑器内部的点击处理**先于**外层的 `on_mouse_down` 执行（编辑器自己
+    /// 消费左键以设置光标），因此外层的处理器读到的光标位置已经是点击后的
+    /// 位置 —— 这正是 `Cmd+Click` 需要的位置。
+    GotoDefinitionAtCursor,
     Toast(String),
 }
 
@@ -1351,10 +1357,32 @@ impl Render for TabHost {
 
         let body = match active_editor {
             Some(editor) => {
+                // `Cmd+Click`（其它平台 `Ctrl+Click`）跳转到定义。
+                //
+                // 外层包一个 `on_mouse_down`：编辑器自己先消费左键并把光标
+                // 移到点击处，然后事件冒泡到这一层；此时读 `cursor_position`
+                // 拿到的就是「点中的那个字符」，不必自己做坐标→字符的反解，
+                // 也就不用依赖 `Editor` 内部的布局细节（决策 §10 假设 4）。
                 let editor_el = div()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, ev: &gpui_kit::MouseDownEvent, _, cx| {
+                            // 主修饰键：macOS 是 Cmd（`platform` 位），
+                            // 其它平台是 Ctrl。只认主修饰键，不带 Shift/Alt，
+                            // 避免与「Shift+点击扩选」等既有交互抢事件。
+                            let primary = if cfg!(target_os = "macos") {
+                                ev.modifiers.platform
+                            } else {
+                                ev.modifiers.control
+                            };
+                            if primary && !ev.modifiers.shift && !ev.modifiers.alt {
+                                cx.emit(TabHostEvent::GotoDefinitionAtCursor);
+                            }
+                        }),
+                    )
                     .child(Editor::new(&editor));
                 // Blame 栏：固定在左侧的窄列，使用 `uniform_list` 虚拟化渲染，
                 // 只显示「短 oid · 作者」，大文件也能无上限展示。
