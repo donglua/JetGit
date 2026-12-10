@@ -444,6 +444,27 @@ impl Workbench {
                     amend,
                     all,
                 } => {
+                    // 提交守卫在**进入写队列之前**完成（决策 #25 / #25b）。
+                    //
+                    // 放在这里的理由：`StoreHandle` 刻意不持有 `RepoStore`
+                    // （会触发 GPUI 重入 abort），因此它读不到 `status`；而本处
+                    // 在 `update` 闭包之外，可以安全 `read` 实体拿到最新状态。
+                    //
+                    // 三个提交入口（快捷键 / 菜单 / 面板按钮）最终都会汇到这条
+                    // `ChangesEvent::Commit`，所以这里是唯一的收口点。
+                    let blocked = store_entity
+                        .read(cx)
+                        .ensure_commit_allowed(amend)
+                        .err();
+                    if let Some(blocked) = blocked {
+                        // 不进写队列：立刻反馈，且不留一个注定失败的 git 子进程。
+                        // 输入框内容保持原样，用户处理完冲突后可以直接再提交。
+                        store_entity.update(cx, |_, cx| {
+                            cx.emit(RepoEvent::Toast(blocked.message().to_string()));
+                        });
+                        return;
+                    }
+
                     let handle = StoreHandle::from_store(store_entity.read(cx));
                     store_entity.update(cx, |s, cx| {
                         s.pending_writes += 1;

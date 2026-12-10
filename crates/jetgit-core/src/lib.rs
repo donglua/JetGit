@@ -26,6 +26,8 @@ pub use git::{
     select_by_file_lines, select_entire_file, select_entire_hunk, BranchInfo, DiffHunk, DiffLine,
     DiffLineKind, FileDiff, FileStatusEntry, FileStatusKind, GitRepo, LineSelection, PatchDirection,
     RepoStatus,
+    // P1 起的内核增量：进阶 Git 操作与远端同步。
+    detect_in_progress_op, InProgressOp, PushOptions, PushPreview, RemoteInfo, ResetMode, TagInfo,
 };
 pub use session::{SessionStore, SessionSnapshot, TabSnapshot};
 pub use text::encoding::{detect_encoding, DecodedText, EncodingChoice, LineEnding};

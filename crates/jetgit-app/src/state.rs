@@ -166,6 +166,87 @@ pub struct RepoStore {
     pub pending_writes: usize,
 }
 
+/// 提交被拒绝的原因。
+///
+/// 用枚举而不是 `String`：调用方（UI）需要按原因决定展示方式 —— 有的要引导
+/// 用户去 Continue/Abort，有的只是提示「先解决冲突」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitBlocked {
+    /// 正在 rebase：普通提交会产生游离 HEAD 提交，破坏变基的线性历史。
+    DuringRebase,
+    /// 有正在进行中的操作（merge/cherry-pick/revert），且 amend 会改写
+    /// 一条与当前操作无关的历史提交。
+    AmendDuringOperation,
+    /// 存在未解决的冲突文件，git 本身也会拒绝提交。
+    UnmergedConflicts,
+}
+
+impl CommitBlocked {
+    /// 给用户看的说明。
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::DuringRebase => {
+                "正在 Rebase 中，不能直接提交。请先解决冲突并选择「继续 Rebase」或「中止 Rebase」。"
+            }
+            Self::AmendDuringOperation => {
+                "有进行中的操作，不能修改上一条提交。请先完成或中止当前操作。"
+            }
+            Self::UnmergedConflicts => "还有未解决的冲突文件，解决并暂存后才能提交。",
+        }
+    }
+}
+
+impl RepoStore {
+    /// 提交/amend 的统一守卫（决策 #25 / #25b）。
+    ///
+    /// **为什么必须集中一处**：只拦 `commit()` 会漏掉两条同样有害的路径 ——
+    /// `amend()` 与局部提交入口。而这三者的判定条件并不相同：
+    ///
+    /// | 场景 | commit | amend |
+    /// | :--- | :--- | :--- |
+    /// | Rebase 进行中 | 禁止（会产出游离 HEAD 提交） | 禁止 |
+    /// | Merge/CherryPick/Revert 进行中 | 允许（正是 Continue 的落地方式） | **禁止**（会改写无关历史） |
+    /// | 存在未解决冲突 | 禁止 | 禁止 |
+    ///
+    /// Rebase 期间之所以连普通提交都禁：rebase 逐条重放提交的过程中，用户的
+    /// 普通 `git commit` 会创建一个不属于任何分支的游离提交，rebase 继续后它
+    /// 就被丢弃，用户以为提交成功实则丢失内容。
+    ///
+    /// Merge/CherryPick/Revert 期间则相反：解决完冲突后就是要做一次提交，
+    /// 禁止提交会让流程无路可走。但 `amend` 在任何进行中状态下都必须禁止 ——
+    /// 它改写的是**当前操作之前**的那条提交，与正在进行的操作毫无关系。
+    pub fn ensure_commit_allowed(&self, amend: bool) -> Result<(), CommitBlocked> {
+        let Some(status) = self.status.as_ref() else {
+            // 状态还没读到：不拦。让 git 自己去拒绝，好过基于残缺信息误拦。
+            return Ok(());
+        };
+        let has_conflicts = status.conflicted_count() > 0;
+
+        // 判定顺序即优先级，每个原因只出现一次。
+        //
+        // Rebase **必须排第一**：rebase 卡在冲突时「有冲突」与「在 rebase」两个
+        // 条件同时成立，若先判冲突，用户看到的是「先解决冲突再提交」——
+        // 而正确指引是「解决后继续 Rebase」。指引错了用户就会去按提交按钮，
+        // 然后撞上第二条拦截，白白绕一圈。
+        match status.in_progress_op {
+            // Rebase 期间连普通提交也要禁：会产生游离 HEAD 提交，rebase 继续
+            // 后该提交被丢弃，用户以为提交成功实则丢失内容。
+            Some(jetgit_core::InProgressOp::Rebase) => Err(CommitBlocked::DuringRebase),
+
+            // 冲突未解决：git 本身也会拒绝提交，提前给出可读原因。
+            _ if has_conflicts => Err(CommitBlocked::UnmergedConflicts),
+
+            // 其他进行中操作（Merge/CherryPick/Revert）：
+            // - commit 允许 —— 解决完冲突后正是靠它结案；
+            // - amend 禁止 —— 它改写的是当前操作**之前**那条提交，与正在进行的
+            //   操作无关，会静默改写历史。
+            Some(_) if amend => Err(CommitBlocked::AmendDuringOperation),
+
+            _ => Ok(()),
+        }
+    }
+}
+
 impl RepoStore {
     /// 打开仓库并挂上共享写队列。
     pub fn open(path: impl AsRef<Path>, write_queue: Arc<RepoWriteQueue>) -> CoreResult<Self> {
@@ -769,6 +850,9 @@ impl StoreHandle {
         all: bool,
         cx: &mut Context<RepoStore>,
     ) {
+        // 守卫在 `dock.rs` 的调用点完成（那里能在 `update` 闭包外读到实体状态）。
+        // 此处不再重复判断：`StoreHandle` 刻意不持有 `RepoStore`（否则触发 GPUI
+        // 重入 abort），拿不到 `status`。
         self.spawn_logged_write(
             cx,
             move |repo| {
@@ -2133,6 +2217,132 @@ impl Default for Debounce {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    // ---- 提交守卫 ----
+
+    /// 构造一个带指定 `in_progress_op` / 冲突数的 store，用于守卫测试。
+    fn store_with(op: Option<jetgit_core::InProgressOp>, conflicts: usize) -> RepoStore {
+        let mut store = RepoStore::placeholder();
+        let mut status = jetgit_core::RepoStatus {
+            in_progress_op: op,
+            ..Default::default()
+        };
+        for i in 0..conflicts {
+            status.entries.push(jetgit_core::FileStatusEntry {
+                path: format!("c{i}.txt"),
+                orig_path: None,
+                staged: jetgit_core::FileStatusKind::Conflicted,
+                unstaged: jetgit_core::FileStatusKind::Conflicted,
+                is_conflicted: true,
+            });
+        }
+        store.status = Some(Arc::new(status));
+        store
+    }
+
+    #[test]
+    fn clean_repo_allows_commit_and_amend() {
+        let store = store_with(None, 0);
+        assert_eq!(store.ensure_commit_allowed(false), Ok(()));
+        assert_eq!(store.ensure_commit_allowed(true), Ok(()));
+    }
+
+    #[test]
+    fn rebase_blocks_commit_and_amend() {
+        use jetgit_core::InProgressOp;
+        let store = store_with(Some(InProgressOp::Rebase), 0);
+        assert_eq!(
+            store.ensure_commit_allowed(false),
+            Err(CommitBlocked::DuringRebase),
+            "rebase 期间普通提交必须被拦（否则产生游离 HEAD 提交）"
+        );
+        assert_eq!(
+            store.ensure_commit_allowed(true),
+            Err(CommitBlocked::DuringRebase)
+        );
+    }
+
+    /// rebase 卡在冲突时，指引必须是「继续 Rebase」而不是「先解决冲突」。
+    ///
+    /// 两个条件同时成立，判定顺序决定用户看到哪句话。指引错了会让用户去按
+    /// 提交按钮，再撞一次拦截，白白绕一圈。
+    #[test]
+    fn rebase_with_conflicts_reports_rebase_not_conflicts() {
+        use jetgit_core::InProgressOp;
+        let store = store_with(Some(InProgressOp::Rebase), 3);
+        assert_eq!(
+            store.ensure_commit_allowed(false),
+            Err(CommitBlocked::DuringRebase),
+            "有冲突时仍应优先报 rebase，因为可操作建议是 Continue/Abort"
+        );
+    }
+
+    #[test]
+    fn conflicts_block_commit_but_message_differs_from_rebase() {
+        let store = store_with(None, 2);
+        assert_eq!(
+            store.ensure_commit_allowed(false),
+            Err(CommitBlocked::UnmergedConflicts)
+        );
+    }
+
+    /// Merge/CherryPick/Revert 期间：提交允许（这正是结案方式），amend 禁止。
+    #[test]
+    fn other_operations_allow_commit_but_block_amend() {
+        use jetgit_core::InProgressOp;
+        for op in [
+            InProgressOp::Merge,
+            InProgressOp::CherryPick,
+            InProgressOp::Revert,
+        ] {
+            let store = store_with(Some(op), 0);
+            assert_eq!(
+                store.ensure_commit_allowed(false),
+                Ok(()),
+                "{op:?} 期间应允许提交（解决冲突后靠它结案）"
+            );
+            assert_eq!(
+                store.ensure_commit_allowed(true),
+                Err(CommitBlocked::AmendDuringOperation),
+                "{op:?} 期间 amend 必须被拦（会改写无关历史）"
+            );
+        }
+    }
+
+    /// 其他操作进行中且仍有冲突：提交被拦，原因是冲突。
+    #[test]
+    fn other_operations_with_conflicts_block_commit() {
+        use jetgit_core::InProgressOp;
+        let store = store_with(Some(InProgressOp::Merge), 1);
+        assert_eq!(
+            store.ensure_commit_allowed(false),
+            Err(CommitBlocked::UnmergedConflicts)
+        );
+    }
+
+    /// 状态未读取时不拦：残缺信息下误拦比放行更糟。
+    #[test]
+    fn missing_status_does_not_block() {
+        let store = RepoStore::placeholder();
+        assert!(store.status.is_none());
+        assert_eq!(store.ensure_commit_allowed(false), Ok(()));
+        assert_eq!(store.ensure_commit_allowed(true), Ok(()));
+    }
+
+    #[test]
+    fn blocked_messages_are_non_empty_and_distinct() {
+        let all = [
+            CommitBlocked::DuringRebase,
+            CommitBlocked::AmendDuringOperation,
+            CommitBlocked::UnmergedConflicts,
+        ];
+        for b in all {
+            assert!(!b.message().is_empty());
+        }
+        // 三种原因的文案必须互不相同，否则用户无法区分该做什么。
+        let msgs: std::collections::HashSet<&str> = all.iter().map(|b| b.message()).collect();
+        assert_eq!(msgs.len(), all.len(), "每种拦截原因的文案应唯一");
+    }
 
     // ---- request_id ----
 
