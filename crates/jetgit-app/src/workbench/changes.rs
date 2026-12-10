@@ -11,9 +11,9 @@
 
 use crate::ui_kit::prelude::*;
 
-use jetgit_core::git::status::{FileStatusEntry, FileStatusKind};
+use jetgit_core::git::status::{FileStatusEntry, FileStatusKind, InProgressOp};
 
-use crate::state::RepoStore;
+use crate::state::{CommitBlocked, RepoStore};
 use crate::ui_kit::theme;
 
 /// Conventional Commits 快捷前缀。
@@ -251,6 +251,36 @@ pub fn commit_blocked_reason(
     None
 }
 
+/// 综合「进行中多步操作 + 冲突 + 暂存 + 消息」计算 Commit 面板按钮状态与提示文案。
+///
+/// 与 [`RepoStore::ensure_commit_allowed`] 保持同一套优先级规则：
+/// - `Rebase` 期间禁止一切普通提交/Amend，引导走 Continue/Abort；
+/// - `Merge` / `CherryPick` / `Revert` 期间禁止 `Amend`，但允许普通 Commit 结案；
+/// - 存在冲突时禁止一切提交。
+pub fn commit_panel_state(
+    message: &str,
+    has_staged: bool,
+    has_conflicts: bool,
+    commit_all: bool,
+    amend: bool,
+    in_progress_op: Option<InProgressOp>,
+) -> (bool, Option<&'static str>) {
+    match in_progress_op {
+        Some(InProgressOp::Rebase) => return (false, Some(CommitBlocked::DuringRebase.message())),
+        Some(_) if amend => return (false, Some(CommitBlocked::AmendDuringOperation.message())),
+        _ => {}
+    }
+    if has_conflicts {
+        return (false, Some("存在未解决的冲突，先解决再提交"));
+    }
+    if amend {
+        return (true, None);
+    }
+    let can = can_commit(message, has_staged, false, commit_all);
+    let reason = commit_blocked_reason(message, has_staged, false, commit_all);
+    (can, reason)
+}
+
 /// 在消息开头插入 Conventional Commit 前缀。
 ///
 /// 已经带前缀时替换而不是叠加：连续点 `fix` 再点 `feat` 应该得到
@@ -295,6 +325,8 @@ pub enum ChangesEvent {
     Push,
     Pull,
     Fetch,
+    ContinueOperation,
+    AbortOperation,
     SwitchBranch(String),
     MessageDraftChanged(String),
 }
@@ -407,7 +439,7 @@ impl ChangesPanel {
     }
 
     pub fn try_commit(&mut self, cx: &mut Context<Self>) {
-        let (has_staged, has_conflicts) = {
+        let (has_staged, has_conflicts, blocked) = {
             let store = self.repo_store.read(cx);
             let (s, _) = store.grouped();
             let conflicts = store
@@ -415,8 +447,17 @@ impl ChangesPanel {
                 .as_ref()
                 .map(|st| st.conflicted_count() > 0)
                 .unwrap_or(false);
-            (!s.is_empty(), conflicts)
+            (!s.is_empty(), conflicts, store.ensure_commit_allowed(self.amend).err())
         };
+        if let Some(reason) = blocked {
+            cx.emit(ChangesEvent::Commit {
+                message: self.message.clone(),
+                amend: self.amend,
+                all: self.commit_all,
+            });
+            let _ = reason;
+            return;
+        }
         if can_commit(&self.message, has_staged, has_conflicts, self.commit_all)
             || (self.amend && !has_conflicts)
         {
@@ -439,7 +480,7 @@ pub fn discard_confirm_text(path: &str) -> String {
 impl Render for ChangesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
-        let (staged, unstaged, branches, current_branch, has_conflicts) = {
+        let (staged, unstaged, branches, current_branch, has_conflicts, in_progress_op) = {
             let store = self.repo_store.read(cx);
             let (s, u) = store.grouped();
             let conflicts = store
@@ -447,12 +488,14 @@ impl Render for ChangesPanel {
                 .as_ref()
                 .map(|st| st.conflicted_count() > 0)
                 .unwrap_or(false);
+            let op = store.status.as_ref().and_then(|st| st.in_progress_op);
             (
                 s.into_iter().cloned().collect::<Vec<_>>(),
                 u.into_iter().cloned().collect::<Vec<_>>(),
                 store.branches.clone(),
                 store.branch_name().to_string(),
                 conflicts,
+                op,
             )
         };
 
@@ -556,7 +599,79 @@ impl Render for ChangesPanel {
 
         root = root.child(header);
 
-        if has_conflicts {
+        if let Some(op) = in_progress_op {
+            let banner_label = if has_conflicts {
+                format!("正在进行 {}（存在未解决冲突）", op.label())
+            } else {
+                format!("正在进行 {}（冲突已处理，可继续或中止）", op.label())
+            };
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .bg(colors.log_error)
+                    .border_b_1()
+                    .border_color(colors.border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(colors.status_conflicted)
+                            .child(SharedString::from(banner_label)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("changes-op-continue")
+                                    .px_1()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(if has_conflicts {
+                                        colors.diff_hunk_bg
+                                    } else {
+                                        colors.accent
+                                    })
+                                    .text_xs()
+                                    .text_color(if has_conflicts {
+                                        colors.text_muted
+                                    } else {
+                                        colors.accent_fg
+                                    })
+                                    .child("继续")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(ChangesEvent::ContinueOperation);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("changes-op-abort")
+                                    .px_1()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(colors.danger)
+                                    .text_xs()
+                                    .text_color(colors.accent_fg)
+                                    .child("中止")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(ChangesEvent::AbortOperation);
+                                    })),
+                            ),
+                    ),
+            );
+        } else if has_conflicts {
             root = root.child(
                 div()
                     .px_2()
@@ -832,13 +947,14 @@ impl Render for ChangesPanel {
 
         // Commit 面板。
         let has_staged = !staged.is_empty();
-        let can = can_commit(&self.message, has_staged, has_conflicts, self.commit_all)
-            || (self.amend && !has_conflicts);
-        let reason = if self.amend && !has_conflicts {
-            None
-        } else {
-            commit_blocked_reason(&self.message, has_staged, has_conflicts, self.commit_all)
-        };
+        let (can, reason) = commit_panel_state(
+            &self.message,
+            has_staged,
+            has_conflicts,
+            self.commit_all,
+            self.amend,
+            in_progress_op,
+        );
 
         let mut prefix_bar = div().flex().flex_row().flex_wrap().gap_1();
         for (short, full_prefix) in CONVENTIONAL_PREFIXES.iter().take(6) {
@@ -1194,5 +1310,33 @@ mod tests {
     #[test]
     fn side_labels_are_distinct() {
         assert_ne!(ChangeSide::Staged.label(), ChangeSide::Unstaged.label());
+    }
+
+    #[test]
+    fn commit_panel_state_blocks_commit_and_amend_during_rebase() {
+        let (can, reason) =
+            commit_panel_state("msg", true, false, false, false, Some(InProgressOp::Rebase));
+        assert!(!can);
+        assert_eq!(reason, Some(CommitBlocked::DuringRebase.message()));
+
+        let (can_amend, _) =
+            commit_panel_state("msg", true, false, false, true, Some(InProgressOp::Rebase));
+        assert!(!can_amend);
+    }
+
+    #[test]
+    fn commit_panel_state_allows_commit_but_blocks_amend_during_merge() {
+        let (can, reason) =
+            commit_panel_state("merge", true, false, false, false, Some(InProgressOp::Merge));
+        assert!(can);
+        assert_eq!(reason, None);
+
+        let (can_amend, amend_reason) =
+            commit_panel_state("merge", true, false, false, true, Some(InProgressOp::Merge));
+        assert!(!can_amend);
+        assert_eq!(
+            amend_reason,
+            Some(CommitBlocked::AmendDuringOperation.message())
+        );
     }
 }

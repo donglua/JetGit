@@ -581,6 +581,20 @@ impl Workbench {
                         handle.fetch(cx);
                     });
                 }
+                ChangesEvent::ContinueOperation => {
+                    let handle = StoreHandle::from_store(store_entity.read(cx));
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.continue_operation(cx);
+                    });
+                }
+                ChangesEvent::AbortOperation => {
+                    let handle = StoreHandle::from_store(store_entity.read(cx));
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.abort_operation(cx);
+                    });
+                }
                 ChangesEvent::SwitchBranch(name) => {
                     let handle = StoreHandle::from_store(store_entity.read(cx));
                     store_entity.update(cx, |s, cx| {

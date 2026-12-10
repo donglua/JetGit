@@ -234,6 +234,8 @@ pub fn install(cx: &mut App) {
         MenuItem::separator(),
         MenuItem::action("创建 Stash…", CreateStash),
         MenuItem::action("解决冲突…", OpenMergeResolver),
+        MenuItem::action("继续当前操作", ContinueOperation),
+        MenuItem::action("中止当前操作", AbortOperation),
         MenuItem::separator(),
         MenuItem::action("分支…", OpenBranchPopover),
         // 标签弹窗**只走菜单**，不绑键（决策 §9）。
