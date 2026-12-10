@@ -73,6 +73,11 @@ impl TabHost {
         self.session_store = Some(store);
     }
 
+    /// 会话存储句柄（供 `Workbench` 恢复草稿 Tab 时读取 drafts）。
+    pub fn session_store_handle(&self) -> Option<Arc<SessionStore>> {
+        self.session_store.clone()
+    }
+
     /// 面板标题（停靠 Tab 上显示）。
     pub fn panel_title(&self) -> &'static str {
         "编辑器"
@@ -396,6 +401,150 @@ impl TabHost {
         cx.notify();
     }
 
+    /// 把当前内容按指定编码写出磁盘（Convert，转码覆盖写盘）。
+    ///
+    /// 与 [`Self::reopen_active_encoding`] 的区别是本方法**改盘**：
+    ///
+    /// - Reopen：只换解码方式重读，磁盘字节不变，随时可撤销（重开即可）。
+    /// - Convert：按新编码重新编码后覆盖原文件，**不可逆**。
+    ///
+    /// 因此 UI 侧（状态栏）必须为 Convert 提供二次确认。本方法自身不做确认，
+    /// 只负责执行——它是「已经确认过」之后才被调用的路径。
+    pub fn convert_active_encoding(
+        &mut self,
+        encoding: EncodingChoice,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.repo_root.clone() else {
+            return;
+        };
+        let Some(tab) = self.tabs.tabs.get_mut(self.tabs.active) else {
+            return;
+        };
+        if is_scratch_path(&tab.path) {
+            // 草稿缓冲区没有落盘位置，Convert 无意义。
+            cx.emit(TabHostEvent::Toast(
+                "草稿缓冲区没有磁盘文件，无法转码".to_string(),
+            ));
+            return;
+        }
+
+        let path = tab.path.clone();
+        let text = tab.editor.read(cx).value().to_string();
+        let line_ending = tab.line_ending_kind;
+        // BOM 跟随目标编码：UTF-8 系沿用当前设置，其它编码按惯例写 BOM
+        //（尤其 UTF-16，没有 BOM 几乎无法被外部工具识别）。
+        let has_bom = match &encoding {
+            EncodingChoice::Utf8 => false,
+            EncodingChoice::Utf8Bom => true,
+            _ => true,
+        };
+        let bytes = encode_with_choice(&text, &encoding, line_ending, has_bom);
+
+        let label = encoding.label();
+        let encoding_for_bg = encoding.clone();
+        let text_for_bg = text.clone();
+        let path_for_bg = path.clone();
+        let session_store = self.session_store.clone();
+        let root_str = root.to_string_lossy().into_owned();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let full = root.join(&path_for_bg);
+                    std::fs::write(&full, &bytes)?;
+                    if let Some(store) = session_store {
+                        let _ = store.remove_draft(&root_str, &path_for_bg);
+                    }
+                    Ok::<_, std::io::Error>(())
+                })
+                .await;
+
+            this.update(cx, |host, cx| {
+                match res {
+                    Ok(()) => {
+                        if let Some(idx) = host.tabs.find(&path) {
+                            let tab = &mut host.tabs.tabs[idx];
+                            tab.saved_text = SharedString::from(text_for_bg);
+                            tab.encoding = encoding_for_bg.label();
+                            tab.encoding_choice = encoding_for_bg;
+                            tab.has_bom = has_bom;
+                        }
+                        cx.emit(TabHostEvent::Toast(format!(
+                            "已按 {label} 转码写回 {path}"
+                        )));
+                        host.emit_active_tab(cx);
+                    }
+                    Err(e) => {
+                        cx.emit(TabHostEvent::Toast(format!("转码 {path} 失败：{e}")));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 用给定内容打开一个 `scratch:` 草稿 Tab（供会话恢复）。
+    ///
+    /// 草稿 Tab 不绑定任何磁盘文件：`save_active` 对它直接短路，
+    /// 退出时依靠 `SessionStore::save_draft` 保留内容。
+    pub fn open_scratch_with_content(
+        &mut self,
+        path: String,
+        content: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(existing) = self.tabs.find(&path) {
+            self.activate(existing, cx);
+            return;
+        }
+
+        let editor = cx.new(|cx| EditorState::new(window, cx));
+        editor.update(cx, |state, cx| {
+            state.set_value(content.clone(), window, cx);
+        });
+
+        cx.subscribe(&editor, |host, _editor, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                host.draft_debounce.touch();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let display = path
+            .strip_prefix("scratch:")
+            .unwrap_or(&path)
+            .to_string();
+        self.tabs.tabs.push(crate::state::Tab {
+            path,
+            display,
+            editor,
+            saved_text: SharedString::from(String::new()),
+            large_file: false,
+            encoding: "UTF-8".to_string(),
+            line_ending: "LF",
+            encoding_choice: EncodingChoice::Utf8,
+            line_ending_kind: LineEnding::Lf,
+            has_bom: false,
+            guard: jetgit_core::text::encoding::LargeFileGuard {
+                large_file_mode: false,
+                has_overlong_line: false,
+                byte_len: content.len(),
+                longest_line_bytes: content.lines().map(str::len).max().unwrap_or(0),
+            },
+        });
+        if self.tabs.tabs.len() == 1 {
+            self.tabs.active = 0;
+        }
+        self.emit_active_tab(cx);
+        cx.notify();
+    }
+
     fn emit_active_tab(&self, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.active_tab() {
             cx.emit(TabHostEvent::ActiveTabChanged {
@@ -423,6 +572,44 @@ impl TabHost {
             .map(|t| t.path.clone())
             .collect()
     }
+}
+
+/// `scratch:` 前缀判定。
+///
+/// 与 `save_active` 的短路条件、`restore_tabs` 的恢复分支共用同一个判据，
+/// 三处若各自硬编码字符串前缀，迟早会出现「一个改了另一个没改」的漂移。
+pub fn is_scratch_path(path: &str) -> bool {
+    path.strip_prefix("scratch:").is_some()
+}
+
+/// 按指定编码、换行符与 BOM 设置把文本编码成字节。
+///
+/// 单拎成自由函数（而不是内联在 `convert_active_encoding` 里）是为了能
+/// 直接单测编码往返——这是本功能里最容易出错、又最难靠肉眼验证的部分。
+///
+/// 实现委托给 [`DecodedText::encode`]：Reopen / Convert / 普通保存三条
+/// 路径必须共用同一套编码规则，否则会出现「保存与转码写出的字节不同」
+/// 这种极难排查的漂移。
+pub fn encode_with_choice(
+    text: &str,
+    encoding: &EncodingChoice,
+    line_ending: LineEnding,
+    has_bom: bool,
+) -> Vec<u8> {
+    DecodedText {
+        text: text.to_string(),
+        encoding: encoding.clone(),
+        line_ending,
+        has_bom,
+        guard: jetgit_core::text::encoding::LargeFileGuard {
+            large_file_mode: false,
+            has_overlong_line: false,
+            byte_len: text.len(),
+            longest_line_bytes: text.lines().map(str::len).max().unwrap_or(0),
+        },
+        had_errors: false,
+    }
+    .encode()
 }
 
 impl Render for TabHost {
@@ -573,5 +760,52 @@ mod tests {
         store.active = 0;
         store.close(5); // 越界
         assert_eq!(store.active, 0);
+    }
+
+    #[test]
+    fn convert_bytes_produces_target_encoding_and_preserves_line_ending() {
+        let gbk = EncodingChoice::UserForced("gbk".to_string());
+        let bytes = encode_with_choice("你好\nworld\n", &gbk, LineEnding::CrLf, false);
+        let decoded = jetgit_core::text::encoding::detect_encoding(&bytes, Some("gbk"));
+        assert_eq!(decoded.text, "你好\nworld\n");
+        assert_eq!(decoded.line_ending, LineEnding::CrLf);
+    }
+
+    /// UTF-8 BOM 必须精确写出三字节前缀，否则 Excel / PowerShell 一类
+    /// 依赖 BOM 的工具会把中文认成乱码。
+    #[test]
+    fn encode_with_utf8_bom_writes_exact_prefix() {
+        let bytes = encode_with_choice("hi\n", &EncodingChoice::Utf8Bom, LineEnding::Lf, true);
+        assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF], "UTF-8 BOM 前缀不对");
+        assert_eq!(&bytes[3..], b"hi\n");
+    }
+
+    /// 无 BOM 的 UTF-8 不能凭空多出 BOM。
+    #[test]
+    fn encode_without_bom_has_no_prefix() {
+        let bytes = encode_with_choice("hi\n", &EncodingChoice::Utf8, LineEnding::Lf, false);
+        assert_eq!(bytes, b"hi\n");
+    }
+
+    /// UTF-16LE 必须走 BOM + 双字节编码，且换行符要还原成 CRLF。
+    #[test]
+    fn encode_utf16le_roundtrips_newlines() {
+        let utf16 = EncodingChoice::UserForced("utf-16le".to_string());
+        let bytes = encode_with_choice("a\nb\n", &utf16, LineEnding::CrLf, true);
+        // BOM + 5 个 UTF-16 单元（a \r \n b \r \n 中的 \r\n 各占一单元）
+        assert_eq!(&bytes[..2], &[0xFF, 0xFE], "UTF-16LE BOM 前缀不对");
+        let decoded = jetgit_core::text::encoding::detect_encoding(&bytes, Some("utf-16le"));
+        assert_eq!(decoded.text, "a\nb\n", "解码应还原为 LF 归一化文本");
+        assert_eq!(decoded.line_ending, LineEnding::CrLf);
+    }
+
+    /// `scratch:` 前缀的判定必须与 `save_active` 里的短路条件一致：
+    /// 两边不一致会让草稿 Tab 要么被误写进仓库根，要么保存失效。
+    #[test]
+    fn scratch_path_recognition_matches_save_guard() {
+        assert!(is_scratch_path("scratch:untitled-1"));
+        assert!(is_scratch_path("scratch:"));
+        assert!(!is_scratch_path("src/main.rs"));
+        assert!(!is_scratch_path("scratch"), "无冒号不是 scratch id");
     }
 }

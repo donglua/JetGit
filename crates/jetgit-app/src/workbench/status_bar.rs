@@ -13,8 +13,52 @@
 
 use crate::ui_kit::prelude::*;
 
+use jetgit_core::text::encoding::EncodingChoice;
+
 use crate::state::{sync_summary, RepoStore};
 use crate::ui_kit::theme;
+
+/// 编码选择器里的可选项。
+///
+/// 只列真正有意义的四种：UTF-8（事实标准）、UTF-8 BOM（Windows 兼容）、
+/// GBK（中文旧文件主力）、UTF-16 LE（Windows 记事本默认）。
+/// 不列 Big5 / Shift-JIS 一类——那会需要一个带搜索的长列表，
+/// 与「状态栏一点就切」的定位冲突；确实需要的用户可以用 `Reopen` 之外的
+/// 外部工具处理。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncodingOption {
+    Utf8,
+    Utf8Bom,
+    Gbk,
+    Utf16Le,
+}
+
+impl EncodingOption {
+    pub const ALL: [Self; 4] = [Self::Utf8, Self::Utf8Bom, Self::Gbk, Self::Utf16Le];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 BOM",
+            Self::Gbk => "GBK",
+            Self::Utf16Le => "UTF-16 LE",
+        }
+    }
+
+    /// 转成内核的编码选择。
+    ///
+    /// UTF-8 系用专用变体（内核据此决定是否写 BOM），其它走 `UserForced`
+    /// —— 这是**用户显式指定**而不是探测结果，语义上必须是 `UserForced`，
+    /// 否则状态栏会显示成「GBK（探测）」，误导用户以为是自动识别的。
+    pub fn to_choice(&self) -> EncodingChoice {
+        match self {
+            Self::Utf8 => EncodingChoice::Utf8,
+            Self::Utf8Bom => EncodingChoice::Utf8Bom,
+            Self::Gbk => EncodingChoice::UserForced("gbk".to_string()),
+            Self::Utf16Le => EncodingChoice::UserForced("utf-16le".to_string()),
+        }
+    }
+}
 
 /// 状态栏向工作台发出的点击事件。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +66,10 @@ pub enum StatusBarEvent {
     OpenBottomBar,
     UndoDiscard,
     ToggleLineEnding,
+    /// Reopen：按指定编码重新解码当前文件，**不改磁盘**。
+    ReopenEncoding(EncodingChoice),
+    /// Convert：按指定编码转码并覆盖写盘（不可逆，已二次确认）。
+    ConvertEncoding(EncodingChoice),
 }
 
 impl EventEmitter<StatusBarEvent> for StatusBar {}
@@ -43,6 +91,13 @@ pub struct StatusBar {
     pub can_undo_discard: bool,
     /// 是否正在加载状态。
     pub loading: bool,
+    /// 编码选择器是否展开。
+    pub encoding_menu_open: bool,
+    /// Convert 已选编码、等待二次确认。
+    ///
+    /// 这个状态必须存在实体上而不是局部变量：确认按钮与取消按钮分布在
+    /// 两次独立的 render 之间，没有它就无法表达「正在等用户确认」。
+    pub pending_convert: Option<EncodingChoice>,
 }
 
 impl StatusBar {
@@ -57,6 +112,8 @@ impl StatusBar {
             toast: None,
             can_undo_discard: false,
             loading: false,
+            encoding_menu_open: false,
+            pending_convert: None,
         }
     }
 
@@ -208,16 +265,163 @@ impl Render for StatusBar {
 
         let enc = encoding_label(&self.encoding, self.degrade_reason.is_some());
         if !enc.is_empty() {
+            // 点击编码标签展开「Reopen / Convert」二选一，再选目标编码。
+            //
+            // 为什么一定要把两个动作分开展示：它们对用户文件的影响完全
+            // 不同 —— Reopen 只换读法（可撤销），Convert 会改写磁盘字节
+            //（不可逆）。把两者合成一个「切换编码」按钮，迟早会有人以为
+            // 自己只是换了个显示方式，实际把文件转码了。
             right = right.child(
                 div()
                     .id("statusbar-encoding")
                     .px_2()
                     .rounded_sm()
-                    .bg(colors.chrome_bg)
+                    .cursor_pointer()
+                    .bg(if self.encoding_menu_open {
+                        colors.selection_bg
+                    } else {
+                        colors.chrome_bg
+                    })
                     .text_xs()
                     .text_color(colors.text_muted)
-                    .child(SharedString::from(enc)),
+                    .child(SharedString::from(enc))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.encoding_menu_open = !this.encoding_menu_open;
+                        this.pending_convert = None;
+                        cx.notify();
+                    })),
             );
+        }
+
+        // 展开的编码选择器（覆盖在状态栏上方，避免挤压右侧布局）。
+        if self.encoding_menu_open {
+            let mut panel = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .bg(colors.sidebar_bg)
+                .border_1()
+                .border_color(colors.border)
+                .rounded_md();
+
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(colors.text_muted)
+                    .child("Reopen = 只改解码不改盘；Convert = 转码覆盖写盘"),
+            );
+
+            for (i, option) in EncodingOption::ALL.iter().enumerate() {
+                let label = option.label();
+                let reopen_choice = option.to_choice();
+                let convert_choice = option.to_choice();
+                let pending_choice = option.to_choice();
+                let is_pending = self.pending_convert.as_ref() == Some(&pending_choice);
+
+                let mut row = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .text_xs()
+                            .text_color(colors.text)
+                            .child(SharedString::from(label)),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "encoding-reopen-{i}"
+                            ))))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(colors.diff_hunk_bg)
+                            .text_xs()
+                            .text_color(colors.accent)
+                            .child("Reopen")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.encoding_menu_open = false;
+                                this.pending_convert = None;
+                                cx.emit(StatusBarEvent::ReopenEncoding(reopen_choice.clone()));
+                                cx.notify();
+                            })),
+                    );
+
+                if is_pending {
+                    // 二次确认态：把 Convert 换成「确认转码 / 取消」，
+                    // 且**默认焦点不落在确认上**（用户可能正在敲回车）。
+                    row = row
+                        .child(
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "encoding-convert-confirm-{i}"
+                                ))))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .bg(colors.danger)
+                                .text_xs()
+                                .text_color(colors.accent_fg)
+                                .child("确认转码")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let Some(choice) = this.pending_convert.clone() else {
+                                        return;
+                                    };
+                                    this.encoding_menu_open = false;
+                                    this.pending_convert = None;
+                                    cx.emit(StatusBarEvent::ConvertEncoding(choice));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "encoding-convert-cancel-{i}"
+                                ))))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .bg(colors.diff_hunk_bg)
+                                .text_xs()
+                                .text_color(colors.text_muted)
+                                .child("取消")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pending_convert = None;
+                                    cx.notify();
+                                })),
+                        );
+                } else {
+                    row = row.child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "encoding-convert-{i}"
+                            ))))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(colors.diff_hunk_bg)
+                            .text_xs()
+                            .text_color(colors.warning)
+                            .child("Convert")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pending_convert = Some(convert_choice.clone());
+                                cx.notify();
+                            })),
+                    );
+                }
+
+                panel = panel.child(row);
+            }
+
+            right = right.child(panel);
         }
 
         let eol = eol_label(&self.line_ending);

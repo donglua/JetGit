@@ -458,6 +458,18 @@ impl Workbench {
                         host.toggle_active_eol(cx);
                     });
                 }
+                StatusBarEvent::ReopenEncoding(choice) => {
+                    let choice = choice.clone();
+                    this.tab_host.update(cx, |host, cx| {
+                        host.reopen_active_encoding(choice, window, cx);
+                    });
+                }
+                StatusBarEvent::ConvertEncoding(choice) => {
+                    let choice = choice.clone();
+                    this.tab_host.update(cx, |host, cx| {
+                        host.convert_active_encoding(choice, cx);
+                    });
+                }
             }
         })
         .detach();
@@ -682,8 +694,27 @@ impl Workbench {
         };
 
         let active_idx = snapshot.active_index.unwrap_or(0);
+        let session_store = self
+            .tab_host
+            .read(cx)
+            .session_store_handle();
+
         for (i, tab) in snapshot.tabs.into_iter().enumerate() {
-            if tab.path.starts_with("scratch:") {
+            // 草稿缓冲区（`scratch:*`）没有磁盘文件，只能从 SessionStore
+            // 的 drafts 里恢复内容。旧实现直接 `continue` 跳过，于是用户
+            // 上次没保存的草稿在重启后整体消失。
+            if crate::workbench::tabs::is_scratch_path(&tab.path) {
+                let content = session_store
+                    .as_ref()
+                    .and_then(|store| store.load_draft(&root.to_string_lossy(), &tab.path))
+                    .unwrap_or_default();
+                let path = tab.path.clone();
+                self.tab_host.update(cx, |host, cx| {
+                    host.open_scratch_with_content(path, content, window, cx);
+                    if i == active_idx {
+                        host.activate(host.tabs.tabs.len().saturating_sub(1), cx);
+                    }
+                });
                 continue;
             }
             let path = tab.path.clone();
