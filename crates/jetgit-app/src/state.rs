@@ -1105,13 +1105,29 @@ impl StoreHandle {
         message: String,
         cx: &mut Context<RepoStore>,
     ) {
+        self.create_tag_at(name, message, None, cx);
+    }
+
+    /// 在指定提交上创建标签。`target = None` 表示指向 `HEAD`。
+    ///
+    /// 单独一个方法而不是给 `create_tag` 加参数：绝大多数创建场景（工具栏、
+    /// 快捷键）都指向 HEAD，让它们各自传 `None` 只是噪音；而 GitGraph 右键
+    /// 「在此提交打标签」必须把目标显式带下去，否则标签会落到 HEAD 上，
+    /// 用户以为标了旧版本、实际标了最新提交。
+    pub fn create_tag_at(
+        &self,
+        name: String,
+        message: String,
+        target: Option<String>,
+        cx: &mut Context<RepoStore>,
+    ) {
         let name_for_toast = name.clone();
         self.spawn_logged_write(
             cx,
             move |repo| {
                 repo.run_exclusive(|| {
                     let msg = (!message.trim().is_empty()).then_some(message.as_str());
-                    repo.create_tag(&name, None, msg)
+                    repo.create_tag(&name, target.as_deref(), msg)
                 })
             },
             move |outcome, store, cx| {

@@ -1264,9 +1264,12 @@ impl Workbench {
             match event {
                 TagDialogEvent::Create { name, message } => {
                     let (name, message) = (name.clone(), message.clone());
+                    // 消费掉右键带入的目标：标签落在用户右键的那个提交上，
+                    // 而不是 HEAD。取走后清空，避免下一次无关的创建沿用旧目标。
+                    let target = this.tag_target_oid.take();
                     store_entity.update(cx, |s, cx| {
                         s.pending_writes += 1;
-                        handle.create_tag(name, message, cx);
+                        handle.create_tag_at(name, message, target, cx);
                     });
                 }
                 TagDialogEvent::Delete(name) => {
@@ -1848,6 +1851,10 @@ impl Render for Workbench {
                 this.open_branch_popover(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenTagDialog, window, cx| {
+                // 从菜单/快捷键打开时目标固定是 HEAD，必须清掉可能残留的
+                // 右键目标 —— 否则上次「在此提交打标签」选了一半又取消，
+                // 这次新建的标签会意外落到那个历史提交上。
+                this.tag_target_oid = None;
                 this.open_tag_dialog(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenPushDialog, window, cx| {
