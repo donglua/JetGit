@@ -805,6 +805,51 @@ impl Workbench {
         });
     }
 
+    /// 定位当前 Hunk 并按 `stage` 派发已有的 `DiffEvent`。
+    ///
+    /// 暂存侧（`viewing_staged == true`）与工作区侧的语义相反：
+    /// - 工作区：`ToggleStageHunk` 应「暂存」，`RollbackHunk` 应「回滚」；
+    /// - 暂存区：`ToggleStageHunk` 应「取消暂存」，而「回滚已暂存内容」
+    ///   不是一个安全的单独动作（要去改 index），因此不发事件。
+    ///
+    /// 这个方向判断必须在这里做而不是在 `EditableDiff` 里：视图知道
+    /// `viewing_staged`，但它不该知道「回滚 index 是危险的」这种产品规则。
+    fn dispatch_current_hunk(&mut self, cx: &mut Context<Self>, stage: bool) {
+        let (path, viewing_staged, hunk_index) = {
+            let d = self.diff_view.read(cx);
+            let Some(hunk) = d.current_hunk_index() else {
+                // 当前行不在任何 Hunk 内：静默忽略而不是弹提示。
+                // 用户按快捷键时位置不对是常态（刚打开文件、光标在头部）。
+                return;
+            };
+            (d.path.clone(), d.viewing_staged, hunk)
+        };
+        if path.is_empty() {
+            return;
+        }
+
+        let event = match (stage, viewing_staged) {
+            (true, false) => DiffEvent::StageHunk {
+                path,
+                hunk_index,
+            },
+            (true, true) => DiffEvent::UnstageHunk {
+                path,
+                hunk_index,
+            },
+            (false, false) => DiffEvent::DiscardHunk {
+                path,
+                hunk_index,
+            },
+            // 暂存侧不做「回滚」：那等于直接改 index，风险远超一次快捷键。
+            (false, true) => return,
+        };
+
+        self.diff_view.update(cx, |d, cx| {
+            d.dispatch(event, cx);
+        });
+    }
+
     /// 打开文件并跳转到指定行列（全局搜索结果、定义跳转共用）。
     pub fn open_editor_at(
         &mut self,
@@ -2086,6 +2131,15 @@ impl Render for Workbench {
             }))
             .on_action(cx.listener(|this, _: &UndoDiscard, _window, cx| {
                 this.perform_undo_discard(cx);
+            }))
+            // Hunk 快捷（决策 #12）：**只做定位与派发，复用已有 `DiffEvent`**。
+            // 新建一套 Event 会让两条处理路径慢慢漂移 —— stage/discard 的
+            // 冲突检测、刷新时机、错误回显都在下游统一处理，不该分叉。
+            .on_action(cx.listener(|this, _: &ToggleStageHunk, _window, cx| {
+                this.dispatch_current_hunk(cx, true);
+            }))
+            .on_action(cx.listener(|this, _: &RollbackHunk, _window, cx| {
+                this.dispatch_current_hunk(cx, false);
             }))
             .on_action(cx.listener(|this, _: &NextHunk, _window, cx| {
                 this.diff_view.update(cx, |d, cx| {

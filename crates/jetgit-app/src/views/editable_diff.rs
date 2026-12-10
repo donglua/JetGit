@@ -540,6 +540,131 @@ pub fn flatten_unified(rows: &[AlignedDiffRow]) -> Vec<UnifiedRow> {
     out
 }
 
+/// 概览标尺上的一段色块（已按像素行聚合）。
+///
+/// `top_frac` / `height_frac` 都是 `0.0..=1.0` 的比例值而不是像素：
+/// 标尺高度只在渲染时才知道，存比例才能让同一份聚合结果在窗口缩放后仍然正确。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RulerMark {
+    pub top_frac: f32,
+    pub height_frac: f32,
+    pub kind: AlignedRowKind,
+}
+
+/// 标尺聚合的像素行上限（决策 #43）。
+///
+/// 5,000 行的 Diff 不聚合会画出数千个 rect，滚动时直接掉帧。按像素行聚类后
+/// 最多 [RULER_BUCKETS] 个色块，绘制量因此**与 Diff 大小无关**。
+pub const RULER_BUCKETS: usize = 400;
+
+/// 概览标尺宽度（像素）。8px 是「够窄不抢空间、够宽能看清色块」的折中，
+/// 与 VS Code 的 minimap 轨道同量级。
+pub const RULER_WIDTH: f32 = 8.0;
+
+/// 新建一个标尺高度槽。
+pub fn ruler_height_slot() -> Arc<std::sync::atomic::AtomicU32> {
+    Arc::new(std::sync::atomic::AtomicU32::new(0))
+}
+
+/// 从槽里读回像素高度（0.0 表示尚未渲染过）。
+pub fn read_ruler_height(slot: &Arc<std::sync::atomic::AtomicU32>) -> f32 {
+    f32::from_bits(slot.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// 把对齐行聚合成概览标尺色块。
+///
+/// 算法是「按像素行聚类 + 同类合并」两步：
+/// 1. 每个可映射的行算出它落在哪个 bucket（`row_index * BUCKETS / total`）；
+/// 2. 同一 bucket 内若出现多种类型，取**优先级最高的那种**（新增 > 删除 >
+///    修改），这样一屏里既有增又有删时，标尺不会闪烁成两半。
+///
+/// 只统计真正含变更的行：`Context` 与 `HunkHeader` 不计入，否则大半条
+/// 标尺都会被上下文染成有色，反而看不出哪里改了。
+pub fn build_ruler_marks(rows: &[AlignedDiffRow], buckets: usize) -> Vec<RulerMark> {
+    if rows.is_empty() || buckets == 0 {
+        return Vec::new();
+    }
+    // bucket -> 该 bucket 内出现过的最高优先级类型。
+    let mut slots: Vec<Option<AlignedRowKind>> = vec![None; buckets];
+    let total = rows.len();
+
+    for (i, row) in rows.iter().enumerate() {
+        let kind = match row.kind {
+            AlignedRowKind::Added => AlignedRowKind::Added,
+            AlignedRowKind::Deleted => AlignedRowKind::Deleted,
+            AlignedRowKind::Modified => AlignedRowKind::Modified,
+            // 上下文与 Hunk 头不上标尺。
+            AlignedRowKind::Context | AlignedRowKind::HunkHeader => continue,
+        };
+        // `total - 1` 保证最后一行落在 buckets-1 而不是溢出到 buckets。
+        let idx = (i * buckets) / total.max(1);
+        let idx = idx.min(buckets - 1);
+        slots[idx] = Some(match slots[idx] {
+            None => kind,
+            Some(existing) => dominant_kind(existing, kind),
+        });
+    }
+
+    // 相邻同类型 bucket 合并成一条，进一步减少 rect 数量。
+    let mut marks: Vec<RulerMark> = Vec::new();
+    for (i, slot) in slots.iter().enumerate() {
+        let Some(kind) = slot else { continue };
+        match marks.last_mut() {
+            Some(last) if last.kind == *kind => {
+                // 延长上一条：高度按「到下一条边界」重算。
+                last.height_frac = (i + 1) as f32 / buckets as f32 - last.top_frac;
+            }
+            _ => marks.push(RulerMark {
+                top_frac: i as f32 / buckets as f32,
+                height_frac: 1.0 / buckets as f32,
+                kind: *kind,
+            }),
+        }
+    }
+
+    // 最小可见高度：一个 bucket 在 600px 高的标尺上不到 2px，肉眼看不见。
+    // 抬到 0.004（约 2.4px）让单行变更也能被看到。
+    for m in &mut marks {
+        if m.height_frac < 0.004 {
+            m.height_frac = 0.004;
+        }
+    }
+    marks
+}
+
+/// 同一 bucket 内的类型优先级：新增 > 删除 > 修改。
+///
+/// 新增优先是因为「这段是新写的」比「这段被改了」更需要被看见；
+/// 删除优先于修改是因为删除会改变行数，滚动定位时更容易找错地方。
+fn dominant_kind(a: AlignedRowKind, b: AlignedRowKind) -> AlignedRowKind {
+    fn rank(k: AlignedRowKind) -> u8 {
+        match k {
+            AlignedRowKind::Added => 3,
+            AlignedRowKind::Deleted => 2,
+            AlignedRowKind::Modified => 1,
+            _ => 0,
+        }
+    }
+    if rank(a) >= rank(b) {
+        a
+    } else {
+        b
+    }
+}
+
+/// 标尺点击位置（0.0..=1.0 比例）→ 应滚动到的行下标。
+///
+/// 抽成自由函数是为了可单测：标尺点击错位是那种「差一点点、总感觉不对」
+/// 的问题，靠肉眼看很难判断到底是聚合误差还是坐标换算错。
+pub fn ruler_offset_to_row(offset_frac: f32, total_rows: usize) -> Option<usize> {
+    if total_rows == 0 {
+        return None;
+    }
+    let clamped = offset_frac.clamp(0.0, 1.0);
+    let idx = (clamped * total_rows as f32).floor() as usize;
+    Some(idx.min(total_rows - 1))
+}
+
 /// Diff 视图。
 pub struct EditableDiff {
     /// 停靠面板必需的焦点句柄。
@@ -585,6 +710,12 @@ pub struct EditableDiff {
     edit_has_bom: bool,
     /// 虚拟列表滚动句柄，供 F7 / Shift+F7 精确跳转。
     pub scroll_handle: UniformListScrollHandle,
+    /// 标尺像素高度的共享槽（`f32` 的位模式）。
+    ///
+    /// 为什么不用普通字段：高度只在 canvas 的 **prepaint** 回调里才知道，
+    /// 那个闭包不能持有 `&mut self`；而点击处理器需要读它。两处分属不同
+    /// 回调，只有共享原子量能在其间传值。
+    pub ruler_height_slot: Option<Arc<std::sync::atomic::AtomicU32>>,
 }
 
 impl EditableDiff {
@@ -611,6 +742,7 @@ impl EditableDiff {
             edit_line_ending: LineEnding::Lf,
             edit_has_bom: false,
             scroll_handle: UniformListScrollHandle::new(),
+            ruler_height_slot: None,
         }
     }
 
@@ -794,6 +926,35 @@ impl EditableDiff {
         }
     }
 
+    /// 当前光标所在 Hunk 的下标。
+    ///
+    /// Hunk 快捷键（`Alt+Enter` / `Shift+Alt+Backspace`）需要知道「用户此刻
+    /// 在哪个 Hunk 上」。判定用 `current_row`，它由 F7 / Shift+F7 与点击
+    /// 共同维护，因此与「用户看到的当前位置」始终一致。
+    ///
+    /// 返回 `None` 的三种情况都必须区分对待，不能统一当成「没有 Hunk」：
+    /// - 视图为空（没有打开文件）；
+    /// - `current_row` 落在 Hunk 头或上下文行上（不在任何增删行内）；
+    /// - 该行没有所属 Hunk。
+    pub fn current_hunk_index(&self) -> Option<usize> {
+        let row = self.rows.get(self.current_row)?;
+        if row.hunk_index == 0 && !matches!(row.kind, AlignedRowKind::HunkHeader) {
+            // `hunk_index` 从 0 起算，但 HunkHeader 以外的第 0 个 Hunk 行
+            // 也可能合法；这里只排除「空文件占位行」这类无 Hunk 的行。
+            return None;
+        }
+        Some(row.hunk_index)
+    }
+
+    /// 按 `DiffEvent` 派发一次动作。
+    ///
+    /// 存在的理由：`cx.emit` 只能在 `Context<Self>` 里调，而 Hunk 快捷键的
+    /// 处理器在 `Workbench` 的 `on_action` 闭包里，那里持有的是
+    /// `Context<Workbench>`。包一层让调用方不必自己去拼 `Context` 类型。
+    pub fn dispatch(&mut self, event: DiffEvent, cx: &mut Context<Self>) {
+        cx.emit(event);
+    }
+
     /// 是否有可暂存/回滚的选择。
     pub fn has_selection(&self) -> bool {
         !self.selection.is_empty()
@@ -910,6 +1071,97 @@ impl Render for EditableDiff {
             )
         };
 
+        // 概览标尺（决策 #17/#43）：自建 8px Canvas，不动 `gpui-base` 的
+        // `OverviewRulerDecoration` —— 后者只作用于 editor 元素，与本视图
+        // 自绘的 uniform_list 不通，硬接会得到一个永远空白的轨道。
+        //
+        // 聚合在渲染前一次算好，因此每帧绘制量固定 ≤ RULER_BUCKETS，
+        // 与 Diff 实际有多少行无关。
+        let ruler = {
+            let marks = build_ruler_marks(&self.rows, RULER_BUCKETS);
+            let total_rows = self.rows.len();
+            let scroll = self.scroll_handle.clone();
+            // 标尺像素高度由 prepaint 写入、点击时读取。用 `Arc<AtomicU32>`
+            // 存 f32 位模式：prepaint 闭包不能持有 `&mut self`，而这两处
+            // 分属两条不同回调，只有共享原子量能在其间传值。
+            let ruler_h = ruler_height_slot();
+            self.ruler_height_slot = Some(ruler_h.clone());
+            let added = colors.status_added;
+            let deleted = colors.status_deleted;
+            let modified = colors.status_modified;
+
+            div()
+                .id("diff-ruler")
+                .relative()
+                .flex_none()
+                .w(px(RULER_WIDTH))
+                .h_full()
+                .bg(colors.chrome_bg)
+                .border_l_1()
+                .border_color(colors.border)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
+                        // 点击换算成「比例 → 行号 → scroll_to_item」。
+                        //
+                        // `on_mouse_down` 给的是**元素内局部坐标**，因此直接
+                        // 除以 `ruler_height`（上一帧 prepaint 记下的标尺高度）
+                        // 就是内容百分比。没有这一步就会把窗口绝对 y 当成
+                        // 局部 y，标尺一点就跳到错位置。
+                        let Some(slot) = this.ruler_height_slot.clone() else {
+                            return;
+                        };
+                        let bounds_h = read_ruler_height(&slot);
+                        if bounds_h <= 0.0 {
+                            return;
+                        }
+                        let frac = f32::from(ev.position.y) / bounds_h;
+                        if let Some(row) = ruler_offset_to_row(frac, total_rows) {
+                            let scroll_idx = match this.mode {
+                                DiffMode::SideBySide => row,
+                                DiffMode::Unified => this
+                                    .unified_rows
+                                    .iter()
+                                    .position(|u| u.source_row == row)
+                                    .unwrap_or(row),
+                            };
+                            this.current_row = row;
+                            scroll.scroll_to_item(scroll_idx, ScrollStrategy::Top);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    canvas(
+                        move |bounds, _window, _cx| bounds,
+                        move |bounds, _prepaint, window, _cx| {
+                            ruler_h.store(
+                                f32::from(bounds.size.height).to_bits(),
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            for m in &marks {
+                                let color = match m.kind {
+                                    AlignedRowKind::Added => added,
+                                    AlignedRowKind::Deleted => deleted,
+                                    _ => modified,
+                                };
+                                let total_h = f32::from(bounds.size.height);
+                                let y = f32::from(bounds.origin.y) + total_h * m.top_frac;
+                                let h = (total_h * m.height_frac).max(1.0);
+                                let quad = fill(
+                                    Bounds {
+                                        origin: point(bounds.origin.x, px(y)),
+                                        size: size(bounds.size.width, px(h)),
+                                    },
+                                    color,
+                                );
+                                window.paint_quad(quad);
+                            }
+                        },
+                    ),
+                )
+        };
+
         // 编辑态：左侧保留对齐 Diff 预览（实时反映右侧编辑），右侧是可编辑正文。
         let body = if self.editing_right {
             let editor = self.edit_editor.clone().map(|e| Editor::new(&e).into_any_element());
@@ -956,9 +1208,17 @@ impl Render for EditableDiff {
                 .min_h_0()
                 .child(diff_list)
                 .child(right)
+                .child(ruler)
                 .into_any_element()
         } else {
-            div().flex().flex_col().flex_1().min_h_0().child(diff_list).into_any_element()
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .child(diff_list)
+                .child(ruler)
+                .into_any_element()
         };
 
         div()
@@ -1758,6 +2018,136 @@ diff --git a/demo.rs b/demo.rs
 +new2
  ctx3
 ";
+
+    // ---- 概览标尺（决策 #43）----
+
+    fn mk_row(kind: AlignedRowKind) -> AlignedDiffRow {
+        AlignedDiffRow {
+            hunk_index: 1,
+            kind,
+            left: None,
+            right: None,
+            header_context: String::new(),
+        }
+    }
+
+    /// 5,000 行的大 Diff 必须被压到 ≤ RULER_BUCKETS 个色块。
+    ///
+    /// 这条是决策 #43 的门禁：不聚合就会单帧画数千个 rect，滚动直接掉帧。
+    #[test]
+    fn ruler_coalesces_large_diff_into_bounded_marks() {
+        let mut rows = Vec::new();
+        for i in 0..5_000 {
+            rows.push(mk_row(if i % 2 == 0 {
+                AlignedRowKind::Added
+            } else {
+                AlignedRowKind::Context
+            }));
+        }
+        let marks = build_ruler_marks(&rows, RULER_BUCKETS);
+        assert!(
+            marks.len() <= RULER_BUCKETS,
+            "色块数 {} 必须 ≤ {}",
+            marks.len(),
+            RULER_BUCKETS
+        );
+        assert!(!marks.is_empty(), "有变更就不该是空标尺");
+    }
+
+    /// 上下文行与 Hunk 头不上标尺，否则整条会被染满看不出哪里改了。
+    #[test]
+    fn ruler_ignores_context_and_hunk_headers() {
+        let rows = vec![
+            mk_row(AlignedRowKind::Context),
+            mk_row(AlignedRowKind::HunkHeader),
+            mk_row(AlignedRowKind::Context),
+        ];
+        assert!(
+            build_ruler_marks(&rows, RULER_BUCKETS).is_empty(),
+            "没有增删改就不该有色块"
+        );
+    }
+
+    #[test]
+    fn ruler_maps_added_deleted_modified() {
+        let rows = vec![
+            mk_row(AlignedRowKind::Added),
+            mk_row(AlignedRowKind::Deleted),
+            mk_row(AlignedRowKind::Modified),
+        ];
+        let marks = build_ruler_marks(&rows, RULER_BUCKETS);
+        assert_eq!(marks.len(), 3, "三种类型各成一段");
+        assert_eq!(marks[0].kind, AlignedRowKind::Added);
+        assert_eq!(marks[1].kind, AlignedRowKind::Deleted);
+        assert_eq!(marks[2].kind, AlignedRowKind::Modified);
+    }
+
+    /// 同一 bucket 内混类型时取优先级最高的（新增 > 删除 > 修改）。
+    ///
+    /// 否则一屏里既有增又有删时标尺会闪烁成两半，用户读不出「这块改动大」。
+    #[test]
+    fn ruler_prefers_higher_priority_kind_within_bucket() {
+        // 1 个 bucket 把所有行压在一起。
+        let rows = vec![
+            mk_row(AlignedRowKind::Modified),
+            mk_row(AlignedRowKind::Deleted),
+            mk_row(AlignedRowKind::Added),
+        ];
+        let marks = build_ruler_marks(&rows, 1);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(
+            marks[0].kind,
+            AlignedRowKind::Added,
+            "新增优先级最高（见 dominant_kind 文档）"
+        );
+    }
+
+    /// 相邻同类型 bucket 必须合并成一条，进一步压缩 rect 数。
+    #[test]
+    fn ruler_merges_adjacent_same_kind() {
+        let rows: Vec<_> = (0..100).map(|_| mk_row(AlignedRowKind::Added)).collect();
+        let marks = build_ruler_marks(&rows, 100);
+        assert_eq!(marks.len(), 1, "连续同类型应合成一整段");
+        assert!(marks[0].height_frac > 0.9, "合并后应几乎占满标尺");
+    }
+
+    #[test]
+    fn ruler_handles_empty_and_zero_buckets() {
+        assert!(build_ruler_marks(&[], RULER_BUCKETS).is_empty());
+        let rows = vec![mk_row(AlignedRowKind::Added)];
+        assert!(build_ruler_marks(&rows, 0).is_empty(), "buckets=0 不该 panic");
+    }
+
+    /// 单个变更行也要有可见高度，否则 5,000 行里改了一行等于看不见。
+    #[test]
+    fn ruler_enforces_minimum_visible_height() {
+        let mut rows: Vec<_> = (0..4_999).map(|_| mk_row(AlignedRowKind::Context)).collect();
+        rows.push(mk_row(AlignedRowKind::Added));
+        let marks = build_ruler_marks(&rows, RULER_BUCKETS);
+        assert_eq!(marks.len(), 1);
+        assert!(
+            marks[0].height_frac >= 0.004,
+            "单行变更也要抬到最小可见高度，实际 {}",
+            marks[0].height_frac
+        );
+    }
+
+    #[test]
+    fn ruler_offset_maps_proportionally_to_rows() {
+        assert_eq!(ruler_offset_to_row(0.0, 100), Some(0));
+        assert_eq!(ruler_offset_to_row(0.5, 100), Some(50));
+        // 1.0 必须夹到最后一行，不能越界成 100。
+        assert_eq!(ruler_offset_to_row(1.0, 100), Some(99));
+        assert_eq!(ruler_offset_to_row(0.999, 100), Some(99));
+    }
+
+    /// 越界或空内容时点击标尺不能 panic。
+    #[test]
+    fn ruler_offset_clamps_and_handles_empty() {
+        assert_eq!(ruler_offset_to_row(-5.0, 10), Some(0));
+        assert_eq!(ruler_offset_to_row(5.0, 10), Some(9));
+        assert_eq!(ruler_offset_to_row(0.5, 0), None, "空内容不该返回行号");
+    }
 
     // ---- 选择 ----
 
