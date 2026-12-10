@@ -245,9 +245,104 @@ impl IndexGeneration {
     }
 }
 
+/// 从一行文本里取出 `column`（0-based UTF-16 列）处的标识符。
+///
+/// 返回 `None` 表示光标没有落在可跳转的标识符上——空白、标点、行尾都算。
+/// 光标位置按编辑器习惯处理：点在标识符**末尾之后**也算命中前一个标识符
+/// （用户在词尾按 F12 是最常见的姿势）。
+///
+/// 判定「标识符」用 Unicode 字母数字 + `_` + `$`，并额外接受
+/// Rust/JS 常见的作用域分隔（`::`、`.`）之外的纯符号名本身——分隔符不纳入，
+/// 否则 `a::b` 会整体去查索引，永远查不到。
+pub fn word_at(line: &str, column: usize) -> Option<String> {
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    fn is_ident(c: char) -> bool {
+        c.is_alphanumeric() || c == '_' || c == '$'
+    }
+
+    // 光标落在行尾之后：退一格，支持「词尾按 F12」。
+    let start = column.min(chars.len());
+    let idx = if start >= chars.len() {
+        chars.len() - 1
+    } else if is_ident(chars[start]) {
+        start
+    } else if start > 0 && is_ident(chars[start - 1]) {
+        start - 1
+    } else {
+        return None;
+    };
+    if !is_ident(chars[idx]) {
+        return None;
+    }
+
+    let mut lo = idx;
+    while lo > 0 && is_ident(chars[lo - 1]) {
+        lo -= 1;
+    }
+    let mut hi = idx;
+    while hi + 1 < chars.len() && is_ident(chars[hi + 1]) {
+        hi += 1;
+    }
+    let word: String = chars[lo..=hi].iter().collect();
+    // 纯数字（`123`）不是符号；但 `_1`、`v2` 这类是。
+    if word.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(word)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_at_extracts_identifier_under_cursor() {
+        let line = "    let needle = compute(1);";
+        // `needle` 从第 8 列开始。
+        assert_eq!(word_at(line, 8).as_deref(), Some("needle"));
+        assert_eq!(word_at(line, 10).as_deref(), Some("needle"));
+        assert_eq!(word_at(line, 13).as_deref(), Some("needle"));
+    }
+
+    /// 词尾（光标紧跟在标识符之后）也算命中——那是按 F12 最常见的姿势。
+    #[test]
+    fn word_at_handles_cursor_just_past_the_word() {
+        let line = "let abc = 1;";
+        assert_eq!(word_at(line, 7).as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn word_at_returns_none_on_non_identifier() {
+        assert_eq!(word_at("", 0), None);
+        assert_eq!(word_at("    ", 2), None);
+        assert_eq!(word_at("a + b", 2), None);
+        assert_eq!(word_at("123", 1), None, "纯数字不是符号");
+    }
+
+    /// `::` 与 `.` 不纳入标识符，否则 `a::b` 会整体去查索引，永远查不到。
+    #[test]
+    fn word_at_stops_at_scope_separators() {
+        // "std::io::Result" 的列：0..3 = std, 3..5 = ::, 5..7 = io
+        assert_eq!(word_at("std::io::Result", 1).as_deref(), Some("std"));
+        assert_eq!(word_at("std::io::Result", 6).as_deref(), Some("io"));
+        // 正好点在 `::` 上：两侧都不是标识符字符，如实返回 None。
+        // 切到「相邻的某个符号」会让用户在分隔符上按 F12 时跳到
+        // 一个他没指的东西，比什么都不做更意外。
+        assert_eq!(word_at("std::io::Result", 4), None);
+        // 列 3 是 `std` 的最后一个字符 `d`，仍是标识符。
+        assert_eq!(word_at("std::io::Result", 3).as_deref(), Some("std"));
+        assert_eq!(word_at("a.b.c", 2).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn word_at_supports_unicode_and_dollar() {
+        assert_eq!(word_at("名字变量 = 1", 1).as_deref(), Some("名字变量"));
+        assert_eq!(word_at("let $x = 1", 5).as_deref(), Some("$x"));
+        assert_eq!(word_at("let v2 = 1", 5).as_deref(), Some("v2"));
+    }
 
     #[test]
     fn fresh_host_is_idle_and_empty() {

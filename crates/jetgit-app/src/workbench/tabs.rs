@@ -76,6 +76,24 @@ pub struct TabHost {
     pending_materialize: Option<usize>,
 }
 
+/// 一次「光标处是什么」的快照。
+///
+/// 抽成独立结构而不是在处理器里就地取，是为了让**符号提取**能脱离 GPUI
+/// 单测：`word_at` 只需要文本与列号，不需要 `EditorState`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CursorContext {
+    /// 仓库相对路径。
+    pub path: String,
+    /// 0-based 行号。
+    pub line: usize,
+    /// 0-based UTF-16 列。
+    pub character: usize,
+    /// 光标所在行的完整文本。
+    pub line_text: String,
+    /// 整个缓冲区文本（多行符号判定需要）。
+    pub buffer: String,
+}
+
 impl TabHost {
     /// `repo_store` 仅用于初始化时的完整性检查；打开文件所需的仓库根路径
     /// 由调用方显式传入（见 [`Self::open_path_async`]）。
@@ -103,6 +121,26 @@ impl TabHost {
     /// 会话存储句柄（供 `Workbench` 恢复草稿 Tab 时读取 drafts）。
     pub fn session_store_handle(&self) -> Option<Arc<SessionStore>> {
         self.session_store.clone()
+    }
+
+    /// 取当前激活 Tab 的光标位置与所在行文本。
+    ///
+    /// 返回 `None` 的三种情况：没有激活 Tab、Tab 还没 materialize（惰性）、
+    /// 该 Tab 没有编辑器实体。定义跳转需要三者齐全才能继续。
+    pub fn active_cursor_context(&self, cx: &App) -> Option<CursorContext> {
+        let tab = self.tabs.tabs.get(self.tabs.active)?;
+        let editor = tab.editor.as_ref()?;
+        let state = editor.read(cx);
+        let pos = state.cursor_position();
+        let text = state.value().to_string();
+        let line_text = text.lines().nth(pos.line as usize)?.to_string();
+        Some(CursorContext {
+            path: tab.path.clone(),
+            line: pos.line as usize,
+            character: pos.character as usize,
+            line_text,
+            buffer: text,
+        })
     }
 
     /// 面板标题（停靠 Tab 上显示）。

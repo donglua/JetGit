@@ -90,6 +90,10 @@ pub struct Workbench {
     pub recent_files: Option<Entity<RecentFilesModal>>,
     /// 全局搜索面板（Cmd+Shift+F）。**dock 内面板**，不是 overlay（决策 #34）。
     pub find_in_files: Option<Entity<FindInFilesPanel>>,
+    /// 符号索引持有者（F12 / Cmd+Click）。随仓库切换重建。
+    pub symbols_host: Option<crate::symbols_host::SymbolsHost>,
+    /// 多结果定义跳转的候选面板。
+    pub definition_picker: Option<Entity<crate::workbench::DefinitionPicker>>,
     /// 从 GitGraph 右键菜单「在此提交打标签」带入的目标提交。
     ///
     /// `None` 表示从菜单/快捷键打开标签弹窗，此时标签指向 `HEAD`。
@@ -184,6 +188,8 @@ impl Workbench {
             push_dialog: None,
             recent_files: None,
             find_in_files: None,
+            symbols_host: None,
+            definition_picker: None,
             tag_target_oid: None,
             focus: cx.focus_handle(),
             bottom_open: true,
@@ -803,6 +809,135 @@ impl Workbench {
         self.dock_area.update(cx, |area, cx| {
             area.select_panel(tab_id, window, cx);
         });
+    }
+
+    /// 跳转到光标处符号的定义（F12 / Cmd+Click）。
+    ///
+    /// 决策 #18 / #39：**不用** `gpui-base` 的 `DefinitionProvider` /
+    /// `hover_definition`。那条路径有两个硬伤：`handle_click_hover_definition`
+    /// 是 `pub(crate)`（拿不到），而且它只跳 `locations.first()`，多结果
+    /// 时用户没有选择权。因此这里自建：取光标词 → 查本地符号索引 →
+    /// 单结果直跳、多结果开 `DefinitionPicker`。
+    ///
+    /// 索引是**惰性构建**的（`symbols_host.rs`）：冷启动第一次按 F12 会先
+    /// 发起后台解析并提示「索引构建中」，而不是报「未找到定义」的假否定。
+    fn goto_definition_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ctx_snapshot) = self.tab_host.read(cx).active_cursor_context(cx) else {
+            return;
+        };
+        let Some(symbol) = crate::symbols_host::word_at(&ctx_snapshot.line_text, ctx_snapshot.character)
+        else {
+            // 光标不在标识符上：静默忽略。弹「没找到定义」在这里是噪音 ——
+            // 用户在空白处按 F12 是常态。
+            return;
+        };
+
+        let Some(root) = self.repo_store.read(cx).root().map(|p| p.to_path_buf()) else {
+            return;
+        };
+
+        // 首次使用时惰性建索引。文件列表复用全局搜索的索引（同一份
+        // `git ls-files` 结果），避免再起一次 git 子进程。
+        if self.symbols_host.is_none() {
+            self.symbols_host = Some(crate::symbols_host::SymbolsHost::new(root.clone()));
+        }
+        // 复用文件树已加载的列表；它来自 `git ls-files`，天然尊重 .gitignore。
+        // 未加载时退回同一条扫描（不在跳转路径上新起 git 子进程）。
+        let files = {
+            let tree = self.left_panel.read(cx);
+            if tree.loaded && !tree.all_files.is_empty() {
+                tree.all_files.clone()
+            } else {
+                crate::state::list_tracked_files(&root, 25_000)
+            }
+        };
+
+        let Some(host) = self.symbols_host.as_mut() else {
+            return;
+        };
+        if host.ensure_built(files) {
+            // 构建是异步的：这一帧先如实告知，别让用户以为符号不存在。
+            self.repo_store.update(cx, |_, cx| {
+                cx.emit(crate::state::RepoEvent::Toast(
+                    "符号索引构建中，请稍后重试 F12".to_string(),
+                ));
+            });
+            return;
+        }
+
+        let query = host.goto_definition(&symbol, Some(&ctx_snapshot.path));
+        if !query.candidates.is_empty() {
+            if query.candidates.len() == 1 {
+                let loc = &query.candidates[0];
+                let path = loc.file_path.clone();
+                // `SymbolLocation.line` 是 0-based，而 `open_editor_at` 要
+                // 1-based 行号（内核搜索契约），这里 +1 转换。
+                let line = loc.line + 1;
+                let col = loc.col_utf16;
+                self.open_editor_at(path, line, col, window, cx);
+                return;
+            }
+            // 多结果：开候选面板让用户选（决策 #39）。
+            self.open_definition_picker(symbol, query.candidates, window, cx);
+            return;
+        }
+
+        // 空结果要区分「索引还没好」与「确实没有」，否则冷启动后
+        // 第一次 F12 会看到假否定。
+        let msg = if query.phase == crate::symbols_host::IndexPhase::Building {
+            "符号索引构建中，请稍后重试 F12"
+        } else {
+            "未找到定义"
+        };
+        self.repo_store.update(cx, |_, cx| {
+            cx.emit(crate::state::RepoEvent::Toast(msg.to_string()));
+        });
+    }
+
+    /// 多结果时打开候选面板。
+    fn open_definition_picker(
+        &mut self,
+        symbol: String,
+        candidates: Vec<jetgit_core::symbols::SymbolLocation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picker = self.ensure_definition_picker(window, cx);
+        picker.update(cx, |p, cx| {
+            p.show(symbol, candidates);
+            cx.notify();
+        });
+        let _ = window;
+    }
+
+    fn ensure_definition_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::workbench::DefinitionPicker> {
+        if let Some(existing) = &self.definition_picker {
+            return existing.clone();
+        }
+        let picker = cx.new(|_cx| crate::workbench::DefinitionPicker::new());
+        cx.subscribe_in(
+            &picker,
+            window,
+            |this, _, event: &crate::workbench::DefinitionPickerEvent, window, cx| {
+                if let crate::workbench::DefinitionPickerEvent::Jump(loc) = event {
+                    // `SymbolLocation.line` 是 0-based，`open_editor_at` 要 1-based。
+                    this.open_editor_at(
+                        loc.file_path.clone(),
+                        loc.line + 1,
+                        loc.col_utf16,
+                        window,
+                        cx,
+                    );
+                }
+            },
+        )
+        .detach();
+        self.definition_picker = Some(picker.clone());
+        picker
     }
 
     /// 定位当前 Hunk 并按 `stage` 派发已有的 `DiffEvent`。
@@ -1929,6 +2064,9 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &RecentFiles, window, cx| {
                 this.open_recent_files(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &GotoDefinition, window, cx| {
+                this.goto_definition_at_cursor(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
                 // 弹窗关闭时不构造实体：那等于「按 Esc 付出一次构造代价」。
                 let is_open = this.quick_open.as_ref().is_some_and(|qo| qo.read(cx).open);
@@ -2306,6 +2444,10 @@ impl Render for Workbench {
                 .clone()
                 .filter(|m| m.read(cx).open)
                 .map(Modal::RecentFiles),
+            self.definition_picker
+                .clone()
+                .filter(|m| m.read(cx).open)
+                .map(Modal::Definition),
         ]
         .into_iter()
         .flatten()
@@ -2331,6 +2473,7 @@ enum Modal {
     Tag(Entity<TagDialogModal>),
     Push(Entity<PushDialogModal>),
     RecentFiles(Entity<RecentFilesModal>),
+    Definition(Entity<crate::workbench::DefinitionPicker>),
 }
 
 impl Modal {
@@ -2340,6 +2483,7 @@ impl Modal {
             Modal::Tag(e) => ("tag-dialog-backdrop", e.into_any_element()),
             Modal::Push(e) => ("push-dialog-backdrop", e.into_any_element()),
             Modal::RecentFiles(e) => ("recent-files-backdrop", e.into_any_element()),
+            Modal::Definition(e) => ("definition-picker-backdrop", e.into_any_element()),
         };
         div()
             .id(id)
