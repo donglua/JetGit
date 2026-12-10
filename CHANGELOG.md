@@ -4,7 +4,23 @@
 
 ### 新增功能
 
+- **全局文本搜索（Find in Files）**：`Cmd+Shift+F` 打开 dock 内搜索面板，跨仓库检索文本并提供行级结果列表，点击即可打开文件并定位到对应行列。文件索引走 `git ls-files --cached --others --exclude-standard -z`（天然尊重 `.gitignore`），非 Git 目录退化为目录遍历；索引缓存 30s 并在文件增删时立即失效。扫描并行度取 `min(cores, 8)`，取消采用「世代号丢弃过期结果 + 取消令牌真中断线程」双层机制，快速连续输入不会堆积全仓扫描。二进制文件（前 8KB 含 NUL）与超过 5 MB 的文件跳过。
+- **最近打开的文件**：`Cmd+E` 打开最近文件列表，每仓库保留 30 条，按打开时间倒序且不做模糊重排。读取 `state.json` 新增的 `recent_files` 字段（`#[serde(default)]`，旧版会话文件零破坏兼容）。
+- **跳转到定义**：`F12` 与 `Cmd+Click` 在 Python、Java、Swift、Rust、TypeScript/TSX、JavaScript 中跳转到符号定义；存在多个候选时弹出候选面板供键盘选择。符号索引下沉至 `jetgit-core` 并以可选 feature `symbols` 隔离，纯内核构建不引入 tree-sitter。
+- **Diff 概览标尺与 Hunk 快捷键**：Diff 视图右侧新增 8px 概览标尺，按新增/删除/修改着色，点击按比例跳转。5,000 行 Diff 按像素行聚合为至多 400 个色块，绘制量与 Diff 大小无关。`Alt+Enter` 暂存/取消暂存当前 Hunk，`Shift+Alt+Backspace` 回滚当前 Hunk。
+- **语法高亮扩展**：新增 YAML、Shell、Markdown（仅高亮）与 Java、Swift（高亮 + 符号）。Kotlin 高亮因单一 grammar 增加 5.54 MB 二进制体积、超出门禁，改为可选 feature `kotlin-highlight`。Dart 暂缓（依赖的 gpui-kit 无对应 grammar）。
 - **符号跳转支持 Python**：符号索引新增 Python（`.py` / `.pyi`），跳转到定义覆盖自由函数、类、类方法与类属性，以及 PEP 695 `type` 别名。类内 `def` 在候选列表中标注为 `method` 而非 `function`，带装饰器的方法同样可跳转。`async def` 复用同一 `function_definition` 节点，无需额外规则。
+
+### 快捷键变更
+
+新增 `Cmd+Shift+F`（Find in Files）与 `Cmd+B`（分支弹窗）后，两个原有绑定让位：
+
+| 动作 | 原键位 | 新键位 |
+| :--- | :--- | :--- |
+| Fetch | `Cmd+Shift+F` | `Cmd+Shift+Alt+F` |
+| 行侧 Blame | `Cmd+B` | `Cmd+Shift+B` |
+
+其余新增绑定：`Cmd+E`（最近文件）、`F12`（跳转到定义）、`Alt+Enter`（暂存/取消暂存 Hunk）、`Shift+Alt+Backspace`（回滚 Hunk）。标签弹窗只经菜单进入，不绑定键位。
 
 ## [0.6.0] - 2026-12-09
 

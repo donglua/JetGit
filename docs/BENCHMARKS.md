@@ -464,3 +464,75 @@ Apple Silicon + macOS 27 上，`gpui-fast` 不提供冷启动优势。
 > 中文 IME 是**一票否决项**：若输入法在 `Input` / `Editor` 内存在候选窗
 > 不跟随、退格吞字或选区替换错乱，则必须先向上游提最小复现或回退到稳定版本，
 > 不应在此基础上继续堆业务视图。
+
+---
+
+## 九、语法扩展包体账本（RFC-004 P1 Step 4）
+
+决策 #56 规定：本轮不跑 `.dmg` 打包（耗时长且需人工交互项），改用
+**release 裸二进制的字节增量**逐 grammar 记账，保住「单 grammar > 400 KB
+需评估」这条门禁的可执行性。
+
+### 测量口径
+
+| 项 | 值 |
+| :--- | :--- |
+| 命令 | `cargo build -p jetgit-app --release` |
+| 被测产物 | `target/release/jetgit-app`（已 `strip = "symbols"`、`lto = true`、`codegen-units = 1`） |
+| 测量日期 | 2026-12-10 |
+| 方法 | 逐个增删 `crates/jetgit-app/Cargo.toml` 的 gpui-kit grammar feature，每次全量重编后取文件字节数 |
+
+### 逐 grammar 增量
+
+| 配置 | 裸二进制字节 | 相对基线增量 |
+| :--- | ---: | ---: |
+| **基线**（无任何 P1 新 grammar） | 18,803,360 | — |
+| 第一批：python + yaml + bash + markdown | 27,904,368 | **+9.10 MB** |
+| 第一批 + java | 27,904,352 | +9.10 MB（java 增量 ≈ 0） |
+| 第一批 + java + swift | 27,920,880 | +9.12 MB |
+| 全量（再 + kotlin） | 33,733,280 | **+14.93 MB** |
+| **最终采纳**（kotlin 改可选，默认关闭） | **27,920,880** | **+9.12 MB** |
+
+### 单 grammar 体积与门禁判定
+
+`target/release/build/*/out/libtree_sitter_*.rlib` 的实际体积：
+
+| grammar | rlib 字节 | 门禁（> 400 KB 需评估） | 归属 |
+| :--- | ---: | :--- | :--- |
+| kotlin-sg 0.4.0 | 6,269,168 | ❌ **超 15 倍** | 移入可选 feature |
+| swift 0.7.4 | 5,730,752 | ❌ 超 14 倍 | 保留（实测增量仅 +0.02 MB） |
+| typescript 0.23.2 | 3,390,336 | ❌ | 既有，非本轮新增 |
+| bash | 1,519,184 | ❌ | 保留 |
+| rust 0.24.2 | 1,370,600 | ❌ | 既有 |
+| md | 892,992 | ❌ | 保留 |
+| python 0.23.6 | 621,952 | ❌ | 保留 |
+| java 0.23.5 | 618,288 | ❌ | 保留（增量 ≈ 0，已由 symbols 侧引入） |
+| javascript 0.23.1 | 536,448 | ❌ | 既有 |
+| tags 0.27.2 | 509,912 | — | 符号索引运行时 |
+| yaml 0.7.1 | 232,944 | ✅ | 保留 |
+
+> **rlib 体积 ≠ 二进制增量**，两者差异极大，这一点必须说清楚，否则账本会
+> 误导人。`rustc` 的 LTO + `strip` 会把大量未被引用的语法表节点裁剪掉：
+> swift 的 rlib 有 5.73 MB，但进二进制只增加了约 16 KB。因此**门禁判定
+> 应以二进制增量为准**，rlib 体积只作为「这个 grammar 本身很重」的旁证。
+
+### kotlin 的处理与理由
+
+`kotlin` 二进制增量 **+5.54 MB**，是唯一一个既超门禁、增量又实在的 grammar。
+移入可选 feature `kotlin-highlight` 的判断依据：
+
+1. 它**只提供高亮**——`tree-sitter-kotlin-sg 0.4.0` 没有 `tags.scm`，不带来
+   任何符号跳转能力；
+2. 5.54 MB 相当于基线二进制的 29%，为一个纯装饰性能力付这个代价不划算；
+3. 默认关闭时 `editor_host::language_for_path` 对 `.kt` 返回 `None`，
+   退化成纯文本——比映射一个没编译进来的语法名（会拿到空语法表、表现为
+   「能打开但永远不高亮」）更容易排查。
+
+需要 Kotlin 上色时显式开启：`cargo build -p jetgit-app --features kotlin-highlight`。
+
+### 与 `.dmg` 门禁的关系
+
+P0 的 `.dmg ≤ 15 MB` 门禁以 `gpui-pre` 的 7.9 MB 为基线。本轮新增 9.12 MB
+**裸二进制**增量，但 `.dmg` 走 LZMA 压缩且语法表高度可压缩，实际增量会显著
+小于此数。**本轮无法给出精确 `.dmg` 数值**（未打包），因此该门禁维持
+「P0 已通过、P1 增量待复核」状态，不在本文件伪造结论。
