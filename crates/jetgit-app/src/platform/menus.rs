@@ -143,6 +143,38 @@ pub mod app_actions {
             AbortOperation,
         ]
     );
+
+    // 批次 A：搜索与导航（决策 §8）。3 个，仍在每批 5 个的上限内。
+    gpui_kit::actions!(
+        jetgit,
+        [
+            /// 全局文本搜索面板（Cmd+Shift+F）。
+            ///
+            /// 这个键位是从 `Fetch` 手里接管的（决策 #6）：`Fetch` 已让位到
+            /// `Cmd+Shift+Alt+F`。
+            FindInFiles,
+            /// 最近打开的文件（Cmd+E）。
+            RecentFiles,
+            /// 跳转到光标处符号的定义（F12 / Cmd+Click）。
+            GotoDefinition,
+        ]
+    );
+
+    // 批次 D：Hunk 快捷操作（决策 §8）。2 个。
+    //
+    // `ToggleStageHunk` / `RollbackHunk` **只做「定位当前 Hunk + 派发已有
+    // Event」**，不新建 Event（决策 #12）：`EditableDiff` 已有
+    // `DiffEvent::{StageHunk, UnstageHunk, DiscardHunk}`，重造一套只会
+    // 让两条处理路径慢慢漂移。
+    gpui_kit::actions!(
+        jetgit,
+        [
+            /// 暂存/取消暂存光标所在 Hunk（Alt+Enter）。
+            ToggleStageHunk,
+            /// 回滚光标所在 Hunk（Shift+Alt+Backspace）。
+            RollbackHunk,
+        ]
+    );
 }
 
 pub use app_actions::*;
@@ -180,6 +212,10 @@ pub fn install(cx: &mut App) {
         MenuItem::action("撤销回滚", UndoDiscard),
         MenuItem::separator(),
         MenuItem::action("快速打开…", QuickOpen),
+        MenuItem::action("在文件中查找…", FindInFiles),
+        MenuItem::action("最近打开的文件…", RecentFiles),
+        MenuItem::separator(),
+        MenuItem::action("跳转到定义", GotoDefinition),
     ]);
 
     let git_menu = Menu::new("Git").items([
@@ -198,11 +234,18 @@ pub fn install(cx: &mut App) {
         MenuItem::separator(),
         MenuItem::action("创建 Stash…", CreateStash),
         MenuItem::action("解决冲突…", OpenMergeResolver),
+        MenuItem::separator(),
+        MenuItem::action("分支…", OpenBranchPopover),
+        // 标签弹窗**只走菜单**，不绑键（决策 §9）。
+        MenuItem::action("标签…", OpenTagDialog),
+        MenuItem::action("推送…", OpenPushDialog),
     ]);
 
     let view_menu = Menu::new("视图").items([
         MenuItem::action("下一个 Hunk", NextHunk),
         MenuItem::action("上一个 Hunk", PrevHunk),
+        MenuItem::action("暂存/取消暂存 Hunk", ToggleStageHunk),
+        MenuItem::action("回滚 Hunk", RollbackHunk),
         MenuItem::separator(),
         MenuItem::action("切换并排/统一视图", ToggleDiffMode),
         MenuItem::action("显示/隐藏 Git 日志", ToggleBottomBar),

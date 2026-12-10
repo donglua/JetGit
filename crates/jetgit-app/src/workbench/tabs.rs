@@ -256,6 +256,29 @@ impl TabHost {
     }
 
     /// 同步路径（保留给需要立即建 Tab 的测试/直调方）。
+    /// 把 `path` 记进「最近打开的文件」并落盘。
+    ///
+    /// 只在会话存储已绑定时做事：未绑定时（无窗口单测、启动早期）静默跳过，
+    /// 而不是让打开文件失败 —— recent_files 是便利功能，不该成为打开路径的
+    /// 前置条件。
+    ///
+    /// 写盘策略是「读整份快照 → 改一个字段 → 写回」：`recent_files` 与
+    /// Tab/草稿共享同一个 `state.json`，单独写会互相覆盖。
+    fn record_recent_file(&mut self, path: &str) {
+        let Some(store) = self.session_store.clone() else {
+            return;
+        };
+        // `repo_root` 由 `bind_session` 一起设置，是会话目录的键。
+        let Some(root) = self.repo_root.clone() else {
+            return;
+        };
+        let root_key = root.to_string_lossy().into_owned();
+        // 缺失/损坏的旧快照按默认值起步（`load_snapshot` 已负责隔离损坏文件）。
+        let mut snapshot = store.load_snapshot(&root_key).unwrap_or_default();
+        snapshot.record_recent_file(path);
+        let _ = store.save_snapshot(&root_key, &snapshot);
+    }
+
     pub fn open_path(
         &mut self,
         path: &str,
@@ -323,6 +346,11 @@ impl TabHost {
         })
         .detach();
 
+        // 决策 #42：`open_path` 成功后**统一**在这里记录 recent_files。
+        // 单一写入点覆盖 QuickOpen / FindInFiles / FileTree / 定义跳转四条
+        // 路径；分散写会在「新增一条打开路径但忘了记录」时静默漏掉。
+        self.record_recent_file(path);
+
         let display = path.rsplit('/').next().unwrap_or(path).to_string();
         self.tabs.tabs.push(crate::state::Tab {
             path: path.to_string(),
@@ -372,6 +400,43 @@ impl TabHost {
         }
         self.emit_active_tab(cx);
         self.sync_blame_for_active(cx);
+        cx.notify();
+    }
+
+    /// 打开（或激活）`path` 并把光标移到指定位置。
+    ///
+    /// 位置语义与内核搜索契约对齐：`line_number` 是 **1-based**，`column`
+    /// 是 **0-based** 字节偏移；编辑器 `Position` 两者都从 0 起算，因此
+    /// 只给行号做 `-1`。这正是 `find_in_files::jump_position` 钉住的那条。
+    ///
+    /// 若文件已在某个 Tab 里，直接切过去并移动光标，不新开 Tab ——
+    /// 全局搜索点十条结果不该变成十个同名 Tab。
+    pub fn open_path_at(
+        &mut self,
+        path: &str,
+        line_number: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 用绑定的仓库根，而不是空 Path：空路径会让 `root.join(path)` 变成
+        // 相对路径，读盘必然失败，表现为「点了搜索结果什么也没发生」。
+        let Some(root) = self.repo_root.clone() else {
+            return;
+        };
+        self.open_path(path, &root, window, cx);
+        let Some(index) = self.tabs.find(path) else {
+            return;
+        };
+        self.activate(index, Some(window), cx);
+        let Some(editor) = self.tabs.tabs[index].editor.clone() else {
+            return;
+        };
+        let line = line_number.saturating_sub(1) as u32;
+        let character = column as u32;
+        editor.update(cx, |state, cx| {
+            state.set_cursor_position(Position { line, character }, window, cx);
+        });
         cx.notify();
     }
 

@@ -21,6 +21,8 @@ use crate::window_manager::ExitFlush;
 use crate::workbench::bottom_bar::BottomBar;
 use crate::workbench::changes::{ChangesEvent, ChangesPanel};
 use crate::workbench::file_tree::{FileTreeEvent, FileTreePanel};
+use crate::workbench::find_in_files::{FindInFilesEvent, FindInFilesPanel};
+use crate::workbench::recent_files::{RecentFiles as RecentFilesModal, RecentFilesEvent};
 use crate::workbench::branch_popover::{
     BranchPopover as BranchPopoverDialog, BranchPopoverEvent,
 };
@@ -84,6 +86,10 @@ pub struct Workbench {
     pub branch_popover: Option<Entity<BranchPopoverDialog>>,
     pub tag_dialog: Option<Entity<TagDialogModal>>,
     pub push_dialog: Option<Entity<PushDialogModal>>,
+    /// 最近文件弹窗（Cmd+E），与 QuickOpen 同构的顶层 overlay。
+    pub recent_files: Option<Entity<RecentFilesModal>>,
+    /// 全局搜索面板（Cmd+Shift+F）。**dock 内面板**，不是 overlay（决策 #34）。
+    pub find_in_files: Option<Entity<FindInFilesPanel>>,
     /// 从 GitGraph 右键菜单「在此提交打标签」带入的目标提交。
     ///
     /// `None` 表示从菜单/快捷键打开标签弹窗，此时标签指向 `HEAD`。
@@ -176,6 +182,8 @@ impl Workbench {
             branch_popover: None,
             tag_dialog: None,
             push_dialog: None,
+            recent_files: None,
+            find_in_files: None,
             tag_target_oid: None,
             focus: cx.focus_handle(),
             bottom_open: true,
@@ -797,6 +805,28 @@ impl Workbench {
         });
     }
 
+    /// 打开文件并跳转到指定行列（全局搜索结果、定义跳转共用）。
+    pub fn open_editor_at(
+        &mut self,
+        path: String,
+        line_number: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.repo_store.read(cx).root().map(|p| p.to_path_buf()) else {
+            return;
+        };
+        self.tab_host.update(cx, |host, cx| {
+            host.open_path_at(&path, line_number, column, window, cx);
+        });
+        let tab_id = PanelId::from(this_tab_id(&self.tab_host));
+        self.dock_area.update(cx, |area, cx| {
+            area.select_panel(tab_id, window, cx);
+        });
+        let _ = root;
+    }
+
     /// 打开拓扑图并确保历史已加载。
     pub fn open_git_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 先 ensure（建实体 + 挂 Dock）。构造期不碰 store，因此下面的
@@ -1091,6 +1121,101 @@ impl Workbench {
 
     /// 取（必要时构造）Quick Open 弹窗。
     ///
+    /// 构造并挂载全局搜索面板（`Cmd+Shift+F`）。
+    ///
+    /// 与 `ensure_quick_open` 的差别在于它**要 `add_panel`**：决策 #34 把它
+    /// 定为 dock 内面板而不是 overlay —— 全局搜索是「边看结果边跳」的
+    /// 工作流，做成 overlay 会在每次跳转后立刻关掉，用户得反复重敲查询。
+    fn ensure_find_in_files(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<FindInFilesPanel> {
+        if let Some(existing) = &self.find_in_files {
+            return existing.clone();
+        }
+        let panel = cx.new(|cx| FindInFilesPanel::with_window(window, cx));
+
+        cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, event: &FindInFilesEvent, window, cx| {
+                let FindInFilesEvent::OpenMatch {
+                    path,
+                    line_number,
+                    column,
+                } = event;
+                this.open_editor_at(path.clone(), *line_number, *column, window, cx);
+            },
+        )
+        .detach();
+
+        self.dock_area.update(cx, |area, cx| {
+            area.add_panel(panel.clone(), DockPlacement::Center, None, window, cx);
+        });
+        self.find_in_files = Some(panel.clone());
+        panel
+    }
+
+    /// 打开全局搜索面板并聚焦输入框。
+    fn open_find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.ensure_find_in_files(window, cx);
+        // 仓库可能刚切换：每次都重新对齐，保证搜的是当前仓库。
+        let root = self.repo_store.read(cx).root().map(|p| p.to_path_buf());
+        panel.update(cx, |p, cx| {
+            p.attach_repo(root, cx);
+        });
+        let panel_id = PanelId::from(panel.entity_id());
+        self.dock_area.update(cx, |area, cx| {
+            area.select_panel(panel_id, window, cx);
+        });
+        cx.notify();
+    }
+
+    /// 构造最近文件弹窗（overlay，与 QuickOpen 同构）。
+    fn ensure_recent_files(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<RecentFilesModal> {
+        if let Some(existing) = &self.recent_files {
+            return existing.clone();
+        }
+        let modal = cx.new(|cx| RecentFilesModal::with_window(window, cx));
+        cx.subscribe_in(
+            &modal,
+            window,
+            |this, _, event: &RecentFilesEvent, window, cx| match event {
+                RecentFilesEvent::OpenFile(path) => {
+                    this.open_editor_path(path.clone(), window, cx);
+                }
+                RecentFilesEvent::Dismiss => {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.recent_files = Some(modal.clone());
+        modal
+    }
+
+    /// 打开最近文件弹窗。
+    fn open_recent_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // `session_store` 归 `TabHost` 持有（它是写入方，见决策 #42），
+        // 这里只借来读一次 recent_files。
+        let store = self.tab_host.read(cx).session_store_handle();
+        let recent = store
+            .zip(self.repo_store.read(cx).root().map(|p| p.to_string_lossy().into_owned()))
+            .and_then(|(store, root)| store.load_snapshot(&root))
+            .map(|s| s.recent_files)
+            .unwrap_or_default();
+        let modal = self.ensure_recent_files(window, cx);
+        modal.update(cx, |m, cx| {
+            m.show_and_focus(recent, window, cx);
+        });
+        cx.notify();
+    }
+
     /// Quick Open 不是 Dock 面板而是顶层叠加层，因此不需要 `add_panel`。
     fn ensure_quick_open(
         &mut self,
@@ -1463,6 +1588,12 @@ impl Workbench {
                                         tree.load_files_async(root, cx);
                                     });
                                 }
+                                // 路径增删即作废全局搜索的文件索引（决策 #35）。
+                                // TTL 兜底丢失的事件，watcher 保证实时性 —— 两条
+                                // 都要，缺任一条都会出现「新建的文件搜不到」。
+                                if let Some(panel) = wb.find_in_files.clone() {
+                                    panel.read(cx).invalidate_index();
+                                }
                             }
                         });
                     }
@@ -1747,6 +1878,12 @@ impl Render for Workbench {
             .relative()
             .bg(colors.editor_bg)
             // ---- 全局 Action 分发 ----
+            .on_action(cx.listener(|this, _: &FindInFiles, window, cx| {
+                this.open_find_in_files(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RecentFiles, window, cx| {
+                this.open_recent_files(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
                 // 弹窗关闭时不构造实体：那等于「按 Esc 付出一次构造代价」。
                 let is_open = this.quick_open.as_ref().is_some_and(|qo| qo.read(cx).open);
@@ -2111,6 +2248,10 @@ impl Render for Workbench {
                 .clone()
                 .filter(|m| m.read(cx).open)
                 .map(Modal::Push),
+            self.recent_files
+                .clone()
+                .filter(|m| m.read(cx).open)
+                .map(Modal::RecentFiles),
         ]
         .into_iter()
         .flatten()
@@ -2135,6 +2276,7 @@ enum Modal {
     Branch(Entity<BranchPopoverDialog>),
     Tag(Entity<TagDialogModal>),
     Push(Entity<PushDialogModal>),
+    RecentFiles(Entity<RecentFilesModal>),
 }
 
 impl Modal {
@@ -2143,6 +2285,7 @@ impl Modal {
             Modal::Branch(e) => ("branch-popover-backdrop", e.into_any_element()),
             Modal::Tag(e) => ("tag-dialog-backdrop", e.into_any_element()),
             Modal::Push(e) => ("push-dialog-backdrop", e.into_any_element()),
+            Modal::RecentFiles(e) => ("recent-files-backdrop", e.into_any_element()),
         };
         div()
             .id(id)

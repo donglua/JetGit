@@ -359,6 +359,20 @@ fn bind_keys(cx: &mut App) {
         // Diff 导航：F7 / Shift+F7 无修饰键，两平台一致。
         KeyBinding::new("f7", NextHunk, None),
         KeyBinding::new("shift-f7", PrevHunk, None),
+        // ---- 搜索与导航（决策 §9）----
+        //
+        // `Cmd+Shift+F` 从 `Fetch` 手里接管（决策 #6）；`Fetch` 已让位到
+        // `FETCH_MOD`（`Cmd+Shift+Alt+F`），因此这里不再冲突。
+        KeyBinding::new(k(MS, "f"), FindInFiles, None),
+        KeyBinding::new(k(M, "e"), RecentFiles, None),
+        // F12 无修饰键，两平台一致。
+        KeyBinding::new("f12", GotoDefinition, None),
+        // ---- Hunk 快捷（决策 §9）----
+        //
+        // `alt-enter` 与 `shift-alt-backspace` 都不含平台主修饰键，
+        // 两个平台写法相同。
+        KeyBinding::new("alt-enter", ToggleStageHunk, None),
+        KeyBinding::new("shift-alt-backspace", RollbackHunk, None),
     ]);
 }
 
