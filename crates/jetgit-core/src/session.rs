@@ -40,6 +40,12 @@ pub struct TabSnapshot {
     pub is_dirty: bool,
 }
 
+/// `recent_files` 的容量上限（决策 #41）。
+///
+/// 每仓库独立计数：`SessionSnapshot` 按仓库分目录存放，天然就是「每仓库 30 条」。
+/// 再多用户也不会从 Cmd+E 里挑，只会更依赖 Quick Open。
+pub const MAX_RECENT_FILES: usize = 30;
+
 /// 单仓库会话快照，对应 `state.json`。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionSnapshot {
@@ -48,6 +54,28 @@ pub struct SessionSnapshot {
     pub active_index: Option<usize>,
     /// 未提交的 Commit 消息草稿。
     pub commit_draft: String,
+    /// 最近打开过的文件（仓库相对路径），最新在前，容量 [`MAX_RECENT_FILES`]。
+    ///
+    /// `#[serde(default)]` 是硬性要求：旧版 `state.json` 没有这个字段，
+    /// 缺了默认值会让整份会话反序列化失败并被当作损坏文件隔离，
+    /// 用户的 Tab 与草稿会一起消失。
+    #[serde(default)]
+    pub recent_files: Vec<String>,
+}
+
+impl SessionSnapshot {
+    /// 把 `path` 提到最近文件列表首位，去重并截断到 [`MAX_RECENT_FILES`]。
+    ///
+    /// 单纯「删旧再插头」而不是「已在首位就跳过」：用户重复打开同一个文件
+    /// 恰恰说明它此刻最重要，保持原位置会让 Cmd+E 的顺序与直觉不符。
+    pub fn record_recent_file(&mut self, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        self.recent_files.retain(|p| p != path);
+        self.recent_files.insert(0, path.to_string());
+        self.recent_files.truncate(MAX_RECENT_FILES);
+    }
 }
 
 /// 浏览器窗口几何，供 `window_manager` 恢复。
@@ -312,6 +340,7 @@ mod tests {
             ],
             active_index: Some(0),
             commit_draft: "feat: 中文提交草稿".into(),
+            recent_files: vec!["src/main.rs".into()],
         }
     }
 
@@ -428,5 +457,83 @@ mod tests {
     fn buffer_id_is_sanitized() {
         assert_eq!(sanitize_buffer_id("../../etc/passwd"), ".._.._etc_passwd");
         assert_eq!(sanitize_buffer_id(""), "buffer");
+    }
+
+    /// 旧版 `state.json` 没有 `recent_files`，必须能读成空列表而不是整份损坏。
+    ///
+    /// 这条是 `#[serde(default)]` 的回归护栏：去掉那个属性后，
+    /// 反序列化失败会让 `load_snapshot` 返回 `None` 并把用户的 Tab 与草稿
+    /// 一起当作 corrupt 文件隔离掉。
+    #[test]
+    fn old_snapshot_without_recent_files_still_loads() {
+        let dir = TempDir::new("recent_compat");
+        let store = SessionStore::new(&dir.path);
+        let state = store.state_path("/repo/legacy");
+        fs::create_dir_all(state.parent().unwrap()).unwrap();
+        fs::write(
+            &state,
+            r#"{"tabs":[{"path":"a.rs","cursor_line":3,"cursor_col":1,"scroll_top":0.0,"is_dirty":false}],"active_index":0,"commit_draft":"老草稿"}"#,
+        )
+        .unwrap();
+
+        let loaded = store
+            .load_snapshot("/repo/legacy")
+            .expect("旧格式必须仍可读");
+        assert_eq!(loaded.tabs.len(), 1);
+        assert_eq!(loaded.commit_draft, "老草稿");
+        assert!(loaded.recent_files.is_empty(), "缺失字段应回退空列表");
+        assert!(state.exists(), "旧格式不应被判定为损坏");
+    }
+
+    #[test]
+    fn record_recent_file_moves_to_front_and_dedupes() {
+        let mut snap = SessionSnapshot::default();
+        snap.record_recent_file("a.rs");
+        snap.record_recent_file("b.rs");
+        assert_eq!(snap.recent_files, vec!["b.rs", "a.rs"], "最新在前");
+
+        // 重新打开旧项应提到首位，而不是留在原位。
+        snap.record_recent_file("a.rs");
+        assert_eq!(snap.recent_files, vec!["a.rs", "b.rs"]);
+        assert_eq!(snap.recent_files.len(), 2, "不应产生重复项");
+    }
+
+    #[test]
+    fn record_recent_file_caps_at_max_and_ignores_empty() {
+        let mut snap = SessionSnapshot::default();
+        snap.record_recent_file("");
+        assert!(snap.recent_files.is_empty(), "空路径不入表");
+
+        for i in 0..MAX_RECENT_FILES + 10 {
+            snap.record_recent_file(&format!("f{i}.rs"));
+        }
+        assert_eq!(snap.recent_files.len(), MAX_RECENT_FILES);
+        // 淘汰的是最老的，保留的是最新的。
+        assert_eq!(snap.recent_files[0], format!("f{}.rs", MAX_RECENT_FILES + 9));
+        assert!(!snap.recent_files.contains(&"f0.rs".to_string()));
+    }
+
+    /// 每仓库独立：同一存储里两个仓库的最近文件互不影响。
+    #[test]
+    fn recent_files_are_per_repo() {
+        let dir = TempDir::new("recent_per_repo");
+        let store = SessionStore::new(&dir.path);
+
+        let mut alpha = SessionSnapshot::default();
+        alpha.record_recent_file("only_in_alpha.rs");
+        store.save_snapshot("/repo/alpha", &alpha).unwrap();
+
+        let mut beta = SessionSnapshot::default();
+        beta.record_recent_file("only_in_beta.rs");
+        store.save_snapshot("/repo/beta", &beta).unwrap();
+
+        assert_eq!(
+            store.load_snapshot("/repo/alpha").unwrap().recent_files,
+            vec!["only_in_alpha.rs"]
+        );
+        assert_eq!(
+            store.load_snapshot("/repo/beta").unwrap().recent_files,
+            vec!["only_in_beta.rs"]
+        );
     }
 }

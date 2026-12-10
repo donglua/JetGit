@@ -8,6 +8,7 @@
 
 pub mod error;
 pub mod git;
+pub mod search;
 pub mod session;
 pub mod text;
 pub mod watcher;
@@ -29,7 +30,10 @@ pub use git::{
     // P1 起的内核增量：进阶 Git 操作与远端同步。
     detect_in_progress_op, InProgressOp, PushOptions, PushPreview, RemoteInfo, ResetMode, TagInfo,
 };
-pub use session::{SessionStore, SessionSnapshot, TabSnapshot};
+pub use session::{SessionStore, SessionSnapshot, TabSnapshot, MAX_RECENT_FILES};
+pub use search::{
+    CancelToken, SearchEngine, SearchMatch, SearchQuery, SearchResponse, DEFAULT_MAX_MATCHES,
+};
 pub use text::encoding::{detect_encoding, DecodedText, EncodingChoice, LineEnding};
 pub use watcher::{RepoWatcher, WatchEventBatch};
 pub use write_queue::RepoWriteQueue;

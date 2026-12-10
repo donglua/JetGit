@@ -20,6 +20,15 @@ pub enum GitError {
     #[error("no selectable changes found in requested lines")]
     EmptyPatch,
 
+    /// 请求了当前实现不支持的能力。
+    ///
+    /// 眼下唯一的用途是 [`crate::search::SearchQuery::is_regex`]：该字段为
+    /// 后续接入正则预留，实现层尚未支持。**必须显式报错而不是静默忽略**——
+    /// 静默忽略会让用户以为自己在按正则搜索，实际拿到的是子串匹配结果，
+    /// 这种「看起来成功了但结果是错的」比直接失败危险得多。
+    #[error("unsupported request: {what}")]
+    Unsupported { what: String },
+
     /// 子进程在超时时间内没有退出，已被强制终止。
     ///
     /// 为什么必须是「错误」而不是 `CommandOutcome { success: false }`：
