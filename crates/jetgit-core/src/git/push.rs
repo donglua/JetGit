@@ -175,22 +175,22 @@ impl GitRepo {
             (status.branch.ahead, status.branch.behind)
         } else {
             match &target_ref {
-                Some(t) => self.count_ahead_behind(t)?,
+                Some(t) => self.count_ahead_behind(&remote, t)?,
                 // 没有远端：无法比较，按 0/0 处理，由 UI 提示去配置远端。
                 None => (0, 0),
             }
         };
 
-        // 待推提交：目标 ref 存在时取 `<target>..HEAD`，否则（首次推送）取整条历史。
+        // 待推提交：目标 ref 存在时取 `<target>..HEAD`，否则（首次推送）取
+        // 尚不在该远端上的新提交。
         let commits = if ahead == 0 {
             // 没有待推提交，不必跑 log。
             Vec::new()
         } else {
-            let range = match &target_ref {
-                Some(t) if self.ref_exists(t) => format!("{t}..HEAD"),
-                _ => "HEAD".to_string(),
-            };
-            self.commits_in_range(&range)?
+            match &target_ref {
+                Some(t) if self.ref_exists(t) => self.commits_in_range(&format!("{t}..HEAD"), None)?,
+                _ => self.commits_in_range("HEAD", (!remote.is_empty()).then_some(remote.as_str()))?,
+            }
         };
 
         Ok(PushPreview {
@@ -209,11 +209,18 @@ impl GitRepo {
     /// 左列 = 只在 target 上的提交数（即 behind），右列 = 只在 HEAD 上的
     /// （即 ahead）。**顺序容易记反**，因此这里用命名元组返回。
     ///
-    /// target 不存在（例如 remote 分支尚未 fetch 过）时返回 `(0, 0)` 而不是
-    /// 报错：首次推送就是这个形态，属于正常情况。
-    fn count_ahead_behind(&self, target: &str) -> Result<(usize, usize)> {
+    /// target 不存在（例如新分支首次推送）时，统计 `HEAD` 上尚不在
+    /// `remote` 任何已知分支上的提交数，避免返回 `ahead = 0` 导致弹窗
+    /// 误判「没有待推送提交」而禁用推送按钮。
+    fn count_ahead_behind(&self, remote: &str, target: &str) -> Result<(usize, usize)> {
         if !self.ref_exists(target) {
-            return Ok((0, 0));
+            let exclude = format!("--remotes={remote}");
+            let out = self.run_logged(&["rev-list", "--count", "HEAD", "--not", &exclude])?;
+            if !out.success {
+                return Ok((0, 0));
+            }
+            let ahead: usize = out.stdout.trim().parse().unwrap_or(0);
+            return Ok((ahead, 0));
         }
         let out = self.run_logged(&[
             "rev-list",
@@ -246,12 +253,24 @@ impl GitRepo {
     /// `history.rs` 的常量一致 —— 用控制字符而不是 `|` / `\t`，是因为提交标题
     /// 与作者名里完全可能出现后者。末尾的 `%x1e` 是关键：`--pretty=format:`
     /// 不会自动追加记录分隔符，缺了它整段输出会被当成一条记录解析。
-    fn commits_in_range(&self, range: &str) -> Result<Vec<RawCommit>> {
-        let out = self.run_logged(&[
+    fn commits_in_range(
+        &self,
+        range: &str,
+        exclude_remote: Option<&str>,
+    ) -> Result<Vec<RawCommit>> {
+        let exclude_flag = exclude_remote.map(|r| format!("--remotes={r}"));
+        let mut args: Vec<&str> = vec![
             "log",
+            "-n",
+            "200",
             "--pretty=format:%H\x1f%P\x1f%D\x1f%s\x1f%an\x1f%at%x1e",
             range,
-        ])?;
+        ];
+        if let Some(ref flag) = exclude_flag {
+            args.push("--not");
+            args.push(flag);
+        }
+        let out = self.run_logged(&args)?;
         if !out.success {
             // 首次推送时 `HEAD` 可能指向空仓库，此时 `git log` 会失败；
             // 这不是错误，只是没有提交可列。
@@ -393,5 +412,258 @@ impl GitRepo {
         // detached HEAD 时 `--abbrev-ref` 返回字面量 `HEAD`，此时直接推 HEAD
         // 是合法的（推的是当前提交），语义上也确实是用户想做的。
         Ok(if name.is_empty() { "HEAD" } else { name }.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempRepo;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static BARE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct BareRemote {
+        dir: PathBuf,
+    }
+
+    impl BareRemote {
+        fn new(tag: &str) -> Self {
+            let n = BARE_COUNTER.fetch_add(1, Ordering::SeqCst);
+            let dir = std::env::temp_dir().join(format!(
+                "jetgit_bare_{tag}_{}_{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["init", "--bare", "-b", "main"])
+                .output()
+                .expect("git init --bare");
+            assert!(out.status.success());
+            Self { dir }
+        }
+
+        fn url(&self) -> String {
+            self.dir.to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for BareRemote {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn list_remotes_and_default_remote_prefer_origin() {
+        let r = TempRepo::new("push_remotes");
+        r.commit_file("a.txt", "1\n", "init");
+        let repo = r.open();
+        assert!(repo.list_remotes().unwrap().is_empty());
+        assert_eq!(repo.default_remote().unwrap(), None);
+
+        r.git(&["remote", "add", "upstream", "https://example.com/up.git"]);
+        assert_eq!(
+            repo.default_remote().unwrap().as_deref(),
+            Some("upstream"),
+            "没有 origin 时回退第一个远端"
+        );
+
+        r.git(&["remote", "add", "origin", "https://example.com/me.git"]);
+        assert_eq!(
+            repo.default_remote().unwrap().as_deref(),
+            Some("origin"),
+            "存在 origin 时必须优先"
+        );
+        assert_eq!(repo.list_remotes().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn push_preview_and_push_with_options_roundtrip_with_bare_remote() {
+        let remote = BareRemote::new("roundtrip");
+        let r = TempRepo::new("push_roundtrip");
+        r.commit_file("a.txt", "1\n", "first");
+        r.git(&["remote", "add", "origin", &remote.url()]);
+
+        let repo = r.open();
+        // 尚未设置 upstream 且远端为空：预览应给出 ahead=1
+        let initial_preview = repo.push_preview(None).unwrap();
+        assert_eq!(initial_preview.ahead, 1, "首次推送前应显示 1 个待推提交");
+        assert_eq!(initial_preview.commits.len(), 1);
+        let init_out = repo
+            .push_with_options(&PushOptions::new("origin", "main"))
+            .unwrap();
+        assert!(init_out.success, "首次推送应成功: {}", init_out.stderr);
+
+        // 再提交两次，验证默认 upstream 预览
+        r.commit_file("a.txt", "2\n", "second");
+        r.commit_file("a.txt", "3\n", "third");
+
+        let preview = repo.push_preview(None).unwrap();
+        assert_eq!(preview.remote, "origin");
+        assert_eq!(preview.branch, "main");
+        assert_eq!(preview.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(preview.ahead, 2);
+        assert_eq!(preview.behind, 0);
+        assert_eq!(preview.commits.len(), 2);
+        assert_eq!(preview.commits[0].summary, "third");
+
+        // 推送后 ahead 归零
+        let out = repo
+            .push_with_options(&PushOptions {
+                remote: "origin".into(),
+                branch: "main".into(),
+                set_upstream: false,
+                force_with_lease: false,
+            })
+            .unwrap();
+        assert!(out.success, "{}", out.stderr);
+
+        let after = repo.push_preview(None).unwrap();
+        assert_eq!(after.ahead, 0);
+        assert!(after.commits.is_empty());
+        assert!(after.is_up_to_date());
+    }
+
+    #[test]
+    fn push_preview_counts_cross_remote_ahead_behind() {
+        let origin = BareRemote::new("origin_cross");
+        let mirror = BareRemote::new("mirror_cross");
+        let r = TempRepo::new("push_cross");
+        r.commit_file("a.txt", "1\n", "c1");
+        r.git(&["remote", "add", "origin", &origin.url()]);
+        r.git(&["remote", "add", "mirror", &mirror.url()]);
+        r.git(&["push", "-u", "origin", "main"]);
+        r.git(&["push", "mirror", "main"]);
+
+        // 再加一个本地提交，仅推到 origin，不推 mirror
+        r.commit_file("a.txt", "2\n", "c2");
+        r.git(&["push", "origin", "main"]);
+
+        let repo = r.open();
+        let on_origin = repo.push_preview(Some("origin")).unwrap();
+        assert_eq!(on_origin.ahead, 0);
+
+        let on_mirror = repo.push_preview(Some("mirror")).unwrap();
+        assert_eq!(on_mirror.remote, "mirror");
+        assert_eq!(on_mirror.ahead, 1, "相对 mirror 应领先 1 个提交");
+        assert_eq!(on_mirror.commits.len(), 1);
+    }
+
+    #[test]
+    fn force_with_lease_allows_rewritten_history_when_remote_unchanged() {
+        let remote = BareRemote::new("lease");
+        let r = TempRepo::new("push_lease");
+        r.commit_file("a.txt", "1\n", "c1");
+        r.git(&["remote", "add", "origin", &remote.url()]);
+        r.git(&["push", "-u", "origin", "main"]);
+
+        r.commit_file("a.txt", "2\n", "c2");
+        r.git(&["push", "origin", "main"]);
+
+        // 本地 amend 改写历史
+        r.write("a.txt", "2-amended\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "--amend", "-m", "c2 amended"]);
+
+        let repo = r.open();
+        // 普通推送应被远端拒绝（non-fast-forward）
+        let plain = repo
+            .push_with_options(&PushOptions {
+                remote: "origin".into(),
+                branch: "main".into(),
+                set_upstream: false,
+                force_with_lease: false,
+            })
+            .unwrap();
+        assert!(!plain.success, "非 fast-forward 普通推送应失败");
+
+        // `--force-with-lease` 在远端未被他人推进时允许推送
+        let lease = repo
+            .push_with_options(&PushOptions {
+                remote: "origin".into(),
+                branch: "main".into(),
+                set_upstream: false,
+                force_with_lease: true,
+            })
+            .unwrap();
+        assert!(lease.success, "--force-with-lease 应成功: {}", lease.stderr);
+    }
+
+    #[test]
+    fn push_tag_uses_full_ref_even_with_same_named_branch() {
+        let remote = BareRemote::new("tag_ref");
+        let r = TempRepo::new("push_tag_ref");
+        r.commit_file("a.txt", "1\n", "c1");
+        r.git(&["remote", "add", "origin", &remote.url()]);
+        r.git(&["push", "-u", "origin", "main"]);
+
+        // 故意创建一个与标签同名的分支 `v1.0`
+        r.git(&["branch", "v1.0"]);
+        let repo = r.open();
+        repo.create_tag("v1.0", None, Some("release")).unwrap();
+
+        let out = repo.push_tag("v1.0", Some("origin")).unwrap();
+        assert!(out.success, "存在同名分支时推标签也应明确成功: {}", out.stderr);
+
+        // 验证远端收到的是 refs/tags/v1.0，而不是分支
+        let ls = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&remote.dir)
+            .args(["show-ref"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&ls.stdout);
+        assert!(
+            text.contains("refs/tags/v1.0"),
+            "远端必须收到 refs/tags/v1.0: {text}"
+        );
+        assert!(
+            !text.contains("refs/heads/v1.0"),
+            "不应把同名分支误推上去: {text}"
+        );
+    }
+
+    #[test]
+    fn push_preview_on_new_branch_counts_only_unpushed_branch_commits() {
+        let remote = BareRemote::new("new_branch");
+        let r = TempRepo::new("push_new_branch");
+        r.commit_file("a.txt", "1\n", "base-1");
+        r.commit_file("a.txt", "2\n", "base-2");
+        r.git(&["remote", "add", "origin", &remote.url()]);
+        r.git(&["push", "-u", "origin", "main"]);
+
+        r.git(&["checkout", "-b", "feature/x"]);
+        r.commit_file("b.txt", "1\n", "feat-1");
+
+        let repo = r.open();
+        let preview = repo.push_preview(None).unwrap();
+        assert_eq!(preview.branch, "feature/x");
+        assert_eq!(preview.upstream, None);
+        assert_eq!(preview.ahead, 1, "只应计入 feature/x 上不在 origin 的提交");
+        assert_eq!(preview.commits.len(), 1);
+        assert_eq!(preview.commits[0].summary, "feat-1");
+    }
+
+    #[test]
+    fn push_validates_empty_inputs_and_missing_remotes() {
+        let r = TempRepo::new("push_validate");
+        r.commit_file("a.txt", "1\n", "c1");
+        let repo = r.open();
+
+        assert!(repo.push(false).is_err(), "无远端时 push 应报错");
+        assert!(repo.push_tag("v1", None).is_err(), "无远端时 push_tag 应报错");
+        assert!(
+            repo.push_with_options(&PushOptions::new("", "main"))
+                .is_err()
+        );
+        assert!(
+            repo.push_with_options(&PushOptions::new("origin", ""))
+                .is_err()
+        );
     }
 }
