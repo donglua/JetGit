@@ -32,6 +32,8 @@ use jetgit_core::{PushOptions, PushPreview, RemoteInfo};
 pub enum PushDialogEvent {
     /// 用这些选项执行推送。
     Push(PushOptions),
+    /// 切换远端，请求重算本地预览。
+    SelectRemote(String),
     /// 请求联网刷新预览。
     Refresh(Option<String>),
     /// 关闭。
@@ -52,6 +54,7 @@ pub struct PushDialog {
     pub confirming_force: bool,
     /// 预览是否已被联网刷新过（仅用于提示文案）。
     pub refreshed: bool,
+    focus: Option<FocusHandle>,
 }
 
 impl PushDialog {
@@ -64,15 +67,50 @@ impl PushDialog {
             force_with_lease: false,
             confirming_force: false,
             refreshed: false,
+            focus: None,
         }
     }
 
-    /// 在真窗口上下文中构造（GPUI 的 `cx.new` 需要）。
-    ///
-    /// 本弹窗没有输入框，因此不需要 `Window` 来建 `InputState`；
-    /// 保留这个构造器是为了与其它两个弹窗的调用形态一致。
-    pub fn new_with_context(_cx: &mut Context<Self>) -> Self {
-        Self::new()
+    /// 在真窗口上下文中构造，带焦点句柄以接收键盘导航（Esc / Enter / F / Space）。
+    pub fn with_window(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new();
+        this.focus = Some(cx.focus_handle());
+        this
+    }
+
+    /// 兼容保留。
+    pub fn new_with_context(cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new();
+        this.focus = Some(cx.focus_handle());
+        this
+    }
+
+    pub fn show_and_focus(
+        &mut self,
+        remotes: Vec<RemoteInfo>,
+        preview: Option<PushPreview>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show(remotes, preview);
+        if let Some(focus) = &self.focus {
+            focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 异步刷新远端列表回填：尽量保住当前选中远端，否则按 `origin` > 第一个选中。
+    pub fn sync_remotes(&mut self, remotes: Vec<RemoteInfo>) {
+        let prev = self.selected_remote();
+        self.remotes = remotes;
+        if self.remotes.is_empty() {
+            self.remote_index = 0;
+            return;
+        }
+        self.remote_index = prev
+            .and_then(|name| self.remotes.iter().position(|r| r.name == name))
+            .or_else(|| self.remotes.iter().position(|r| r.name == "origin"))
+            .unwrap_or(0);
     }
 
     /// 打开弹窗。
@@ -110,6 +148,7 @@ impl PushDialog {
         self.remote_index = (self.remote_index + 1) % self.remotes.len();
         // 换远端后旧预览失效：它说的是另一个远端的差异。
         self.preview = None;
+        self.refreshed = false;
         self.confirming_force = false;
     }
 
@@ -123,6 +162,7 @@ impl PushDialog {
             self.remote_index - 1
         };
         self.preview = None;
+        self.refreshed = false;
         self.confirming_force = false;
     }
 
@@ -234,9 +274,7 @@ impl PushDialog {
     /// 应用一次刷新结果。
     pub fn apply_preview(&mut self, preview: PushPreview, refreshed: bool) {
         self.preview = Some(preview);
-        if refreshed {
-            self.refreshed = true;
-        }
+        self.refreshed = refreshed;
     }
 }
 
@@ -253,7 +291,11 @@ impl Render for PushDialog {
             return div().into_any_element();
         }
 
-        let mut card = shell::card("push-dialog-card", shell::DIALOG_WIDTH, cx)
+        let mut card = shell::card("push-dialog-card", shell::DIALOG_WIDTH, cx);
+        if let Some(focus) = &self.focus {
+            card = card.track_focus(focus);
+        }
+        card = card
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 let key = ev.keystroke.key.as_str();
                 if this.force_prompt().is_some() {
@@ -291,10 +333,16 @@ impl Render for PushDialog {
                     }
                     "up" => {
                         this.move_remote_up();
+                        if let Some(r) = this.selected_remote() {
+                            cx.emit(PushDialogEvent::SelectRemote(r));
+                        }
                         cx.notify();
                     }
                     "down" => {
                         this.move_remote_down();
+                        if let Some(r) = this.selected_remote() {
+                            cx.emit(PushDialogEvent::SelectRemote(r));
+                        }
                         cx.notify();
                     }
                     " " => {
@@ -338,9 +386,16 @@ impl Render for PushDialog {
                     .text_color(if selected { colors.text } else { colors.text_muted })
                     .child(SharedString::from(r.name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.remote_index = i;
-                        this.preview = None;
-                        cx.notify();
+                        if this.remote_index != i {
+                            this.remote_index = i;
+                            this.preview = None;
+                            this.refreshed = false;
+                            this.confirming_force = false;
+                            if let Some(r) = this.selected_remote() {
+                                cx.emit(PushDialogEvent::SelectRemote(r));
+                            }
+                            cx.notify();
+                        }
                     })),
             );
         }
@@ -706,5 +761,20 @@ mod tests {
         d.hide();
         assert!(!d.open);
         assert!(!d.confirming_force);
+    }
+
+    #[test]
+    fn sync_remotes_selects_origin_when_populated_async_and_preserves_choice() {
+        let mut d = PushDialog::new();
+        // 首次打开时远端列表尚空，之后异步回填
+        d.show(Vec::new(), None);
+        d.sync_remotes(remotes());
+        assert_eq!(d.selected_remote().as_deref(), Some("origin"));
+
+        // 用户切到 upstream 后再次同步，不能被重置回 origin
+        d.move_remote_down();
+        assert_eq!(d.selected_remote().as_deref(), Some("upstream"));
+        d.sync_remotes(remotes());
+        assert_eq!(d.selected_remote().as_deref(), Some("upstream"));
     }
 }

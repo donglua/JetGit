@@ -124,6 +124,8 @@ pub struct RepoStore {
     pub remotes: Vec<jetgit_core::RemoteInfo>,
     /// Push 预览结果。`None` 表示尚未计算或已失效。
     pub push_preview: Option<Arc<jetgit_core::PushPreview>>,
+    /// 当前 `push_preview` 是否来自显式联网 `fetch` 刷新。
+    pub push_preview_refreshed: bool,
     /// Commit 消息草稿。
     pub commit_draft: String,
     /// 是否 Amend 模式。
@@ -279,6 +281,7 @@ impl RepoStore {
             tags: Vec::new(),
             remotes: Vec::new(),
             push_preview: None,
+            push_preview_refreshed: false,
             commit_draft: String::new(),
             amend_mode: false,
             commit_all: false,
@@ -325,6 +328,7 @@ impl RepoStore {
             tags: Vec::new(),
             remotes: Vec::new(),
             push_preview: None,
+            push_preview_refreshed: false,
             commit_draft: String::new(),
             amend_mode: false,
             commit_all: false,
@@ -1181,6 +1185,7 @@ impl StoreHandle {
                 if outcome.success {
                     // 推送成功后预览立即失效：ahead/behind 已变。
                     store.push_preview = None;
+                    store.push_preview_refreshed = false;
                     let handle = StoreHandle::from_store(store);
                     handle.refresh_branches(cx);
                     cx.emit(RepoEvent::Toast(if lease {
@@ -1210,9 +1215,11 @@ impl StoreHandle {
                 match res {
                     Ok(preview) => {
                         store.push_preview = Some(Arc::new(preview));
+                        store.push_preview_refreshed = false;
                     }
                     Err(err) => {
                         store.push_preview = None;
+                        store.push_preview_refreshed = false;
                         cx.emit(RepoEvent::Toast(humanize_error(&err)));
                     }
                 }
@@ -1227,52 +1234,35 @@ impl StoreHandle {
     ///
     /// fetch 是网络命令，可能很慢甚至超时；因此它是**用户显式触发**的，
     /// 不在弹窗打开时自动执行（否则离线/弱网下弹窗直接卡死）。
+    ///
+    /// 走 `spawn_write_with_result` + `run_exclusive`，确保写队列串行化、
+    /// `pending_writes` 对称扣减，且把命令结果送进 `BottomBar`。
     pub fn fetch_and_preview(&self, remote: Option<String>, cx: &mut Context<RepoStore>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
+        let cmd = match remote.as_deref() {
+            Some(name) => format!("git fetch --prune {name}"),
+            None => "git fetch --all --prune".to_string(),
         };
-        cx.spawn(async move |this, cx| {
-            let repo_bg = repo.clone();
-            let remote_bg = remote.clone();
-            let fetched = cx
-                .background_executor()
-                .spawn(async move {
-                    let r = match remote_bg.as_deref() {
-                        Some(name) => repo_bg.fetch_remote(name),
-                        None => repo_bg.fetch(),
-                    };
-                    r.map(|_| ())
-                })
-                .await;
-
-            if let Err(err) = fetched {
-                this.update(cx, |store, cx| {
-                    cx.emit(RepoEvent::Toast(humanize_error(&err)));
-                    // 刷新预览，让用户至少看到本地缓存下的数字。
-                    let handle = StoreHandle::from_store(store);
-                    handle.load_push_preview(remote, cx);
-                })
-                .ok();
-                return;
-            }
-
-            let preview = cx
-                .background_executor()
-                .spawn(async move { repo.push_preview(remote.as_deref()) })
-                .await;
-
-            this.update(cx, |store, cx| {
-                match preview {
-                    Ok(p) => store.push_preview = Some(Arc::new(p)),
-                    Err(err) => cx.emit(RepoEvent::Toast(humanize_error(&err))),
+        self.spawn_write_with_result(
+            cmd,
+            cx,
+            move |repo| {
+                let outcome = repo.run_exclusive(|| match remote.as_deref() {
+                    Some(name) => repo.fetch_remote(name),
+                    None => repo.fetch(),
+                })?;
+                if !outcome.success {
+                    return Err(GitError::CommandFailed {
+                        code: outcome.exit_code,
+                        stderr: outcome.stderr,
+                    });
                 }
-                let handle = StoreHandle::from_store(store);
-                handle.refresh_status(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+                repo.push_preview(remote.as_deref())
+            },
+            |preview, store, _| {
+                store.push_preview = Some(Arc::new(preview));
+                store.push_preview_refreshed = true;
+            },
+        );
     }
 
     /// 刷新标签列表。

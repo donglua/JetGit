@@ -388,10 +388,22 @@ impl Workbench {
 
             if let Some(dialog) = this.push_dialog.clone() {
                 if dialog.read(cx).open {
-                    let preview = store.read(cx).push_preview.as_ref().map(|p| (**p).clone());
+                    let (remotes, preview, refreshed) = {
+                        let s = store.read(cx);
+                        (
+                            s.remotes.clone(),
+                            s.push_preview.as_ref().map(|p| (**p).clone()),
+                            s.push_preview_refreshed,
+                        )
+                    };
                     dialog.update(cx, |d, cx| {
+                        d.sync_remotes(remotes);
                         if let Some(p) = preview {
-                            d.apply_preview(p, false);
+                            if d.selected_remote().is_none()
+                                || d.selected_remote().as_deref() == Some(p.remote.as_str())
+                            {
+                                d.apply_preview(p, refreshed);
+                            }
                         }
                         cx.notify();
                     });
@@ -1478,8 +1490,7 @@ impl Workbench {
             )
         };
         modal.update(cx, |d: &mut PushDialogModal, cx| {
-            d.show(remotes, preview);
-            cx.notify();
+            d.show_and_focus(remotes, preview, window, cx);
         });
 
         // 预览异步计算，算完回填到 RepoStore；弹窗下一帧读 store 显示。
@@ -1612,7 +1623,7 @@ impl Workbench {
         if let Some(existing) = &self.push_dialog {
             return existing.clone();
         }
-        let modal = cx.new(PushDialogModal::new_with_context);
+        let modal = cx.new(|cx| PushDialogModal::with_window(window, cx));
 
         cx.subscribe_in(&modal, window, |this, _, event: &PushDialogEvent, _window, cx| {
             let store_entity = this.repo_store.clone();
@@ -1623,6 +1634,12 @@ impl Workbench {
                     store_entity.update(cx, |s, cx| {
                         s.pending_writes += 1;
                         handle.push_with_options(opts, cx);
+                    });
+                }
+                PushDialogEvent::SelectRemote(remote) => {
+                    let remote = remote.clone();
+                    store_entity.update(cx, |_, cx| {
+                        handle.load_push_preview(Some(remote), cx);
                     });
                 }
                 PushDialogEvent::Refresh(remote) => {
