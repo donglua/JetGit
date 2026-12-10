@@ -1220,11 +1220,16 @@ impl Workbench {
 
             // 中栏：Diff / 编辑器共享中心 Dock。
             // 拓扑图与合并解决器惰性构造后追加到这一组。
+            //
+            // 默认激活编辑器而非 Diff：`open_editor_at` / `open_path` 打开
+            // 文件时都会 `select_panel(tab_id)` 主动切过来，因此这个初值只
+            // 影响「刚启动、还没打开文件」那一屏。旧版这一屏就是编辑器与
+            // 它的空状态提示，而不是空白的 Diff 面板。
             area.set_center(
                 DockLayout::tabs()
                     .panel_view(Arc::new(PanelHandle::new(diff_view)), cx)
                     .panel_view(Arc::new(PanelHandle::new(tab_host)), cx)
-                    .active_index(0),
+                    .active_index(1),
                 window,
                 cx,
             );
