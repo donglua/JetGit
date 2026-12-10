@@ -118,6 +118,12 @@ pub struct RepoStore {
 
     /// 分支列表，Commit 面板的分支下拉用。
     pub branches: Vec<BranchEntry>,
+    /// 标签列表，TagDialog 用。首次打开弹窗时才拉取。
+    pub tags: Vec<jetgit_core::TagInfo>,
+    /// 远端列表，PushDialog 的远端选择用。
+    pub remotes: Vec<jetgit_core::RemoteInfo>,
+    /// Push 预览结果。`None` 表示尚未计算或已失效。
+    pub push_preview: Option<Arc<jetgit_core::PushPreview>>,
     /// Commit 消息草稿。
     pub commit_draft: String,
     /// 是否 Amend 模式。
@@ -270,6 +276,9 @@ impl RepoStore {
             staged_file_diff: None,
             diff_generation: 0,
             branches: Vec::new(),
+            tags: Vec::new(),
+            remotes: Vec::new(),
+            push_preview: None,
             commit_draft: String::new(),
             amend_mode: false,
             commit_all: false,
@@ -313,6 +322,9 @@ impl RepoStore {
             staged_file_diff: None,
             diff_generation: 0,
             branches: Vec::new(),
+            tags: Vec::new(),
+            remotes: Vec::new(),
+            push_preview: None,
             commit_draft: String::new(),
             amend_mode: false,
             commit_all: false,
@@ -922,6 +934,368 @@ impl StoreHandle {
                     handle.refresh_branches(cx);
                     cx.emit(RepoEvent::Toast(format!("已切换至分支 {name_for_toast}")));
                 }
+            },
+        );
+    }
+
+    // ---------------------------------------------------------------- P1 进阶操作
+    //
+    // 以下方法全部沿用 `spawn_logged_write` 的既有形态：
+    // - 内核方法**不自带**排他锁（见 core 各模块的「锁定约定」），
+    //   这里统一用 `run_exclusive` 包裹；
+    // - 完成后由 `after_write` 刷新 status 与 diff（铁律 2：不在 `update`
+    //   闭包内嵌套二次 read/update 同一实体）。
+    //
+    // **冲突不是错误**：merge/rebase/cherry-pick/revert 遇到冲突时返回
+    // `Ok(success: false)`，`spawn_logged_write` 会把 stderr 送进 BottomBar，
+    // 而界面的「继续/中止」横幅由 `status.in_progress_op` 驱动 —— 不需要在这里
+    // 额外判断冲突。
+
+    /// 合并分支。
+    pub fn merge_branch(&self, target: String, cx: &mut Context<RepoStore>) {
+        let target_for_toast = target.clone();
+        self.spawn_logged_write(
+            cx,
+            move |repo| repo.run_exclusive(|| repo.merge_branch(&target)),
+            move |outcome, store, cx| {
+                let handle = StoreHandle::from_store(store);
+                handle.refresh_branches(cx);
+                if outcome.success {
+                    cx.emit(RepoEvent::Toast(format!("已合并 {target_for_toast}")));
+                }
+                // 冲突时 intentionally 不弹「失败」语气的提示：底部状态栏会显示
+                // in_progress_op 横幅，那才是用户需要的下一步指引。
+            },
+        );
+    }
+
+    /// 变基到目标分支。
+    pub fn rebase_onto(&self, onto: String, cx: &mut Context<RepoStore>) {
+        let onto_for_toast = onto.clone();
+        self.spawn_logged_write(
+            cx,
+            move |repo| repo.run_exclusive(|| repo.rebase(&onto)),
+            move |outcome, store, cx| {
+                let handle = StoreHandle::from_store(store);
+                handle.refresh_branches(cx);
+                if outcome.success {
+                    cx.emit(RepoEvent::Toast(format!("已变基到 {onto_for_toast}")));
+                }
+            },
+        );
+    }
+
+    /// 摘取提交。
+    pub fn cherry_pick(&self, oid: String, cx: &mut Context<RepoStore>) {
+        self.spawn_logged_write(
+            cx,
+            move |repo| repo.run_exclusive(|| repo.cherry_pick(&oid)),
+            |_, store, cx| {
+                StoreHandle::from_store(store).refresh_branches(cx);
+            },
+        );
+    }
+
+    /// 反向应用提交。`is_merge` 决定是否带 `-m 1`。
+    pub fn revert_commit(&self, oid: String, is_merge: bool, cx: &mut Context<RepoStore>) {
+        self.spawn_logged_write(
+            cx,
+            move |repo| repo.run_exclusive(|| repo.revert_commit(&oid, is_merge)),
+            |_, store, cx| {
+                StoreHandle::from_store(store).refresh_branches(cx);
+            },
+        );
+    }
+
+    /// 重置到指定提交。`ResetMode::Hard` 的二次确认由 UI 负责。
+    pub fn reset_to_commit(
+        &self,
+        oid: String,
+        mode: jetgit_core::ResetMode,
+        cx: &mut Context<RepoStore>,
+    ) {
+        self.spawn_logged_write(
+            cx,
+            move |repo| repo.run_exclusive(|| repo.reset_to_commit(&oid, mode)),
+            move |outcome, store, cx| {
+                StoreHandle::from_store(store).refresh_branches(cx);
+                if outcome.success {
+                    cx.emit(RepoEvent::Toast(match mode {
+                        jetgit_core::ResetMode::Hard => "已重置（工作区改动已丢弃）".to_string(),
+                        _ => "已重置".to_string(),
+                    }));
+                }
+            },
+        );
+    }
+
+    /// 继续当前进行中的操作（Continue Rebase / Cherry-pick / Revert / Merge）。
+    pub fn continue_operation(&self, cx: &mut Context<RepoStore>) {
+        self.spawn_logged_write(
+            cx,
+            move |repo| {
+                repo.run_exclusive(|| {
+                    let op = repo.status()?.in_progress_op;
+                    match op {
+                        Some(op) => repo.continue_operation(op),
+                        // 没有进行中的操作：明确告知，而不是让 git 报一句
+                        // `No rebase in progress?` 这种要靠猜的错误。
+                        None => Err(jetgit_core::GitError::CommandFailed {
+                            code: None,
+                            stderr: "当前没有进行中的操作".to_string(),
+                        }),
+                    }
+                })
+            },
+            |outcome, store, cx| {
+                if outcome.success {
+                    cx.emit(RepoEvent::Toast("操作已完成".to_string()));
+                }
+                StoreHandle::from_store(store).refresh_branches(cx);
+            },
+        );
+    }
+
+    /// 中止当前进行中的操作。
+    pub fn abort_operation(&self, cx: &mut Context<RepoStore>) {
+        self.spawn_logged_write(
+            cx,
+            move |repo| {
+                repo.run_exclusive(|| {
+                    let op = repo.status()?.in_progress_op;
+                    match op {
+                        Some(op) => repo.abort_operation(op),
+                        None => Err(jetgit_core::GitError::CommandFailed {
+                            code: None,
+                            stderr: "当前没有进行中的操作".to_string(),
+                        }),
+                    }
+                })
+            },
+            |outcome, store, cx| {
+                if outcome.success {
+                    cx.emit(RepoEvent::Toast("已中止当前操作".to_string()));
+                }
+                StoreHandle::from_store(store).refresh_branches(cx);
+            },
+        );
+    }
+
+    /// 新建标签。`message` 为空串表示轻量标签。
+    pub fn create_tag(
+        &self,
+        name: String,
+        message: String,
+        cx: &mut Context<RepoStore>,
+    ) {
+        let name_for_toast = name.clone();
+        self.spawn_logged_write(
+            cx,
+            move |repo| {
+                repo.run_exclusive(|| {
+                    let msg = (!message.trim().is_empty()).then_some(message.as_str());
+                    repo.create_tag(&name, None, msg)
+                })
+            },
+            move |outcome, store, cx| {
+                if outcome.success {
+                    let handle = StoreHandle::from_store(store);
+                    handle.refresh_tags(cx);
+                    cx.emit(RepoEvent::Toast(format!("已创建标签 {name_for_toast}")));
+                }
+            },
+        );
+    }
+
+    /// 删除标签。
+    pub fn delete_tag(&self, name: String, cx: &mut Context<RepoStore>) {
+        self.spawn_logged_write(
+            cx,
+            move |repo| repo.run_exclusive(|| repo.delete_tag(&name)),
+            |outcome, store, cx| {
+                if outcome.success {
+                    StoreHandle::from_store(store).refresh_tags(cx);
+                }
+            },
+        );
+    }
+
+    /// 推送标签。
+    pub fn push_tag(&self, name: String, remote: Option<String>, cx: &mut Context<RepoStore>) {
+        self.spawn_logged_write(
+            cx,
+            move |repo| {
+                repo.run_exclusive(|| repo.push_tag(&name, remote.as_deref()))
+            },
+            |outcome, _, cx| {
+                if outcome.success {
+                    cx.emit(RepoEvent::Toast("标签已推送".to_string()));
+                }
+            },
+        );
+    }
+
+    /// 按显式选项推送。
+    ///
+    /// 与旧的 `push(set_upstream)` 分开：那个是「一键推当前分支」的快捷路径，
+    /// 这个是 PushDialog 的完整路径（可选 remote、可勾 force-with-lease）。
+    pub fn push_with_options(&self, opts: jetgit_core::PushOptions, cx: &mut Context<RepoStore>) {
+        let lease = opts.force_with_lease;
+        self.spawn_logged_write(
+            cx,
+            move |repo| repo.run_exclusive(|| repo.push_with_options(&opts)),
+            move |outcome, store, cx| {
+                if outcome.success {
+                    // 推送成功后预览立即失效：ahead/behind 已变。
+                    store.push_preview = None;
+                    let handle = StoreHandle::from_store(store);
+                    handle.refresh_branches(cx);
+                    cx.emit(RepoEvent::Toast(if lease {
+                        "已强制推送（--force-with-lease）".to_string()
+                    } else {
+                        "推送完成".to_string()
+                    }));
+                }
+            },
+        );
+    }
+
+    /// 重新计算推送预览。
+    ///
+    /// **纯本地计算，不联网**（见 core 的 `push_preview` 文档）。想拿联网后的
+    /// 真实数字，用户应在弹窗里点「Fetch」按钮，那会显式触发 `fetch_and_preview`。
+    pub fn load_push_preview(&self, remote: Option<String>, cx: &mut Context<RepoStore>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { repo.push_preview(remote.as_deref()) })
+                .await;
+            this.update(cx, |store, cx| {
+                match res {
+                    Ok(preview) => {
+                        store.push_preview = Some(Arc::new(preview));
+                    }
+                    Err(err) => {
+                        store.push_preview = None;
+                        cx.emit(RepoEvent::Toast(humanize_error(&err)));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 先 fetch 再重算预览 —— 弹窗里的「刷新」按钮走这条路径。
+    ///
+    /// fetch 是网络命令，可能很慢甚至超时；因此它是**用户显式触发**的，
+    /// 不在弹窗打开时自动执行（否则离线/弱网下弹窗直接卡死）。
+    pub fn fetch_and_preview(&self, remote: Option<String>, cx: &mut Context<RepoStore>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let repo_bg = repo.clone();
+            let remote_bg = remote.clone();
+            let fetched = cx
+                .background_executor()
+                .spawn(async move {
+                    let r = match remote_bg.as_deref() {
+                        Some(name) => repo_bg.fetch_remote(name),
+                        None => repo_bg.fetch(),
+                    };
+                    r.map(|_| ())
+                })
+                .await;
+
+            if let Err(err) = fetched {
+                this.update(cx, |store, cx| {
+                    cx.emit(RepoEvent::Toast(humanize_error(&err)));
+                    // 刷新预览，让用户至少看到本地缓存下的数字。
+                    let handle = StoreHandle::from_store(store);
+                    handle.load_push_preview(remote, cx);
+                })
+                .ok();
+                return;
+            }
+
+            let preview = cx
+                .background_executor()
+                .spawn(async move { repo.push_preview(remote.as_deref()) })
+                .await;
+
+            this.update(cx, |store, cx| {
+                match preview {
+                    Ok(p) => store.push_preview = Some(Arc::new(p)),
+                    Err(err) => cx.emit(RepoEvent::Toast(humanize_error(&err))),
+                }
+                let handle = StoreHandle::from_store(store);
+                handle.refresh_status(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 刷新标签列表。
+    pub fn refresh_tags(&self, cx: &mut Context<RepoStore>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let tags = cx
+                .background_executor()
+                .spawn(async move { repo.list_tags() })
+                .await;
+            this.update(cx, |store, cx| {
+                if let Ok(tags) = tags {
+                    store.tags = tags;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 刷新远端列表。
+    pub fn refresh_remotes(&self, cx: &mut Context<RepoStore>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let remotes = cx
+                .background_executor()
+                .spawn(async move { repo.list_remotes() })
+                .await;
+            this.update(cx, |store, cx| {
+                if let Ok(remotes) = remotes {
+                    store.remotes = remotes;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 把文件加入 `.gitignore`。
+    pub fn add_to_gitignore(&self, pattern: String, cx: &mut Context<RepoStore>) {
+        self.spawn_write(
+            format!("add to .gitignore: {pattern}"),
+            cx,
+            move |repo| {
+                repo.run_exclusive(|| repo.add_to_gitignore(&pattern))?;
+                Ok(())
+            },
+            |store, cx| {
+                let handle = StoreHandle::from_store(store);
+                handle.refresh_status(cx);
             },
         );
     }
