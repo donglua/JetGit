@@ -286,6 +286,96 @@ impl GitRepo {
         Ok(parse_unified_diff(&raw).into_iter().next())
     }
 
+    /// 读取 Index（`:0:<path>`）中的原始内容。未进入 Index 时返回 `Ok(None)`。
+    ///
+    /// 与 [`crate::git::merge::GitRepo::merge_file`] 的 `read_stage` 是同一类
+    /// 语义：`git show :0:path` 失败时要区分「该路径本来就不在 Index 里」
+    /// 与「git 真出错了」。前者是正常状态（未跟踪文件、新文件），后者必须
+    /// 抛错，否则用户会看到一份内容莫名为空的文件却查不出原因。
+    pub fn read_index_blob(&self, rel_path: &str) -> Result<Option<Vec<u8>>> {
+        let spec = format!(":0:{rel_path}");
+        let mut cmd = self.git_command();
+        cmd.args(["show", &spec]);
+        let output = self.run_command(cmd, TimeoutClass::Read, &["show", &spec])?;
+        if output.status.success() {
+            return Ok(Some(output.stdout));
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("does not exist")
+            || stderr.contains("not in the index")
+            || stderr.contains("exists on disk, but not in")
+        {
+            return Ok(None);
+        }
+        Err(GitError::CommandFailed {
+            code: output.status.code(),
+            stderr: stderr.trim().to_string(),
+        })
+    }
+
+    /// 将内存中的编辑文本与 Index 基准（`:0:<path>`）直接对比生成 `FileDiff`，
+    /// 用于 Diff 右侧原地编辑时 200ms 防抖实时重算，不污染用户工作区。
+    ///
+    /// 实现走 `git diff --no-index` 比对两个临时文件，而不是在进程内跑
+    /// Myers 差分：内核已有一整套经过 CRLF / 无末尾换行 / 中文路径考验的
+    /// `parse_unified_diff`，复用它产出与 `git diff` 完全同构的 `FileDiff`，
+    /// 比再写一份容易在边界条件上分叉的本地差分器更可靠。
+    ///
+    /// 临时目录名带进程号与纳秒时间戳：连续防抖重算可能并发，固定路径会
+    /// 互相覆盖并读到半截内容。
+    pub fn diff_index_against_text(
+        &self,
+        rel_path: &str,
+        edited_text: &str,
+    ) -> Result<Option<FileDiff>> {
+        let base_bytes = self.read_index_blob(rel_path)?.unwrap_or_default();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jetgit_memdiff_{}_{}",
+            std::process::id(),
+            nonce
+        ));
+        std::fs::create_dir_all(&tmp_dir)?;
+        let old_path = tmp_dir.join("old");
+        let new_path = tmp_dir.join("new");
+        std::fs::write(&old_path, &base_bytes)?;
+        std::fs::write(&new_path, edited_text.as_bytes())?;
+
+        let mut cmd = self.git_command();
+        cmd.args([
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--unified=3",
+        ])
+        .arg(&old_path)
+        .arg(&new_path);
+        let output = self.run_command(cmd, TimeoutClass::Read, &["diff", "--no-index"])?;
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // `git diff --no-index` 有差异时退出码为 1，无差异为 0，>1 才是真错误。
+        if !output.status.success() && output.status.code() != Some(1) {
+            return Err(GitError::CommandFailed {
+                code: output.status.code(),
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            });
+        }
+        let raw = String::from_utf8(output.stdout)?;
+        let mut parsed = parse_unified_diff(&raw);
+        if let Some(mut diff) = parsed.pop() {
+            // `--no-index` 给出的路径是临时文件名，必须改回仓库相对路径，
+            // 否则行级暂存合成的补丁头会指向 `/var/folders/.../new`。
+            diff.old_path = rel_path.to_string();
+            diff.new_path = rel_path.to_string();
+            return Ok(Some(diff));
+        }
+        Ok(None)
+    }
+
     /// 整文件暂存。未跟踪文件用 `git add -N` 先纳入 Index，
     /// 之后才能用 `diff_file` + `stage_lines` 做行级暂存。
     pub fn stage_file(&self, rel_path: &str) -> Result<()> {
@@ -1517,5 +1607,101 @@ mod tests {
         assert_eq!(staged.stats(), (0, 2));
         let remaining = gr.diff_file("gone.txt", false, 3).unwrap().unwrap();
         assert_eq!(remaining.stats(), (0, 1));
+    }
+
+    /// 内存文本与 Index 基准的实时 Diff。
+    ///
+    /// 这条是 Diff 右侧「原地编辑」的地基：用户在文本框里敲字，界面要立刻
+    /// 看到「以 Index 为基准」的变化，而**绝不能**先把内容写进工作区再看
+    /// `git diff` —— 那是「边打字边改用户的文件」，一次误触就是数据损坏。
+    #[test]
+    fn diff_index_against_text_computes_diff_without_touching_worktree() {
+        let repo = TempRepo::new("diff_mem");
+        repo.write("demo.txt", "line1\nline2\nline3\n");
+        repo.commit_all("init");
+
+        let gr = GitRepo::open(repo.path()).unwrap();
+        let diff = gr
+            .diff_index_against_text("demo.txt", "line1\nline2_edited\nline3\n")
+            .unwrap()
+            .expect("should produce a FileDiff");
+
+        assert_eq!(diff.hunks.len(), 1);
+        let deletes: Vec<&str> = diff.hunks[0]
+            .lines
+            .iter()
+            .filter(|l| l.kind == DiffLineKind::Delete)
+            .map(|l| l.content.as_str())
+            .collect();
+        let adds: Vec<&str> = diff.hunks[0]
+            .lines
+            .iter()
+            .filter(|l| l.kind == DiffLineKind::Add)
+            .map(|l| l.content.as_str())
+            .collect();
+        assert_eq!(deletes, vec!["line2"]);
+        assert_eq!(adds, vec!["line2_edited"]);
+        assert_eq!(
+            fs::read_to_string(repo.path().join("demo.txt")).unwrap(),
+            "line1\nline2\nline3\n",
+            "worktree file on disk must remain untouched"
+        );
+    }
+
+    /// `read_index_blob` 在文件未进入 Index 时应返回 `Ok(None)`，
+    /// 而不是把 git 的「不存在」当成真实故障抛错。
+    #[test]
+    fn read_index_blob_returns_none_for_untracked_file() {
+        let repo = TempRepo::new("index_blob");
+        repo.write("tracked.txt", "hello\n");
+        repo.commit_all("init");
+        repo.write("untracked.txt", "nope\n");
+
+        let gr = GitRepo::open(repo.path()).unwrap();
+        assert_eq!(
+            gr.read_index_blob("tracked.txt").unwrap().as_deref(),
+            Some(b"hello\n".as_ref()),
+            "已跟踪文件应读到 Index 内容"
+        );
+        assert!(
+            gr.read_index_blob("untracked.txt").unwrap().is_none(),
+            "未入 Index 的文件应返回 None"
+        );
+    }
+
+    /// 内存文本与 Index 完全一致时必须返回 `None`（没有差异），
+    /// 否则编辑框里「什么都没改」也会画出一份空 Diff。
+    #[test]
+    fn diff_index_against_text_returns_none_when_identical() {
+        let repo = TempRepo::new("diff_mem_same");
+        repo.write("same.txt", "alpha\nbeta\n");
+        repo.commit_all("init");
+
+        let gr = GitRepo::open(repo.path()).unwrap();
+        assert!(
+            gr.diff_index_against_text("same.txt", "alpha\nbeta\n")
+                .unwrap()
+                .is_none(),
+            "内容未变时不应产生 Diff"
+        );
+    }
+
+    /// 未被跟踪的文件没有 Index 基准，其编辑内容应表现为「整文件新增」。
+    #[test]
+    fn diff_index_against_text_treats_missing_base_as_empty() {
+        let repo = TempRepo::new("diff_mem_new");
+        repo.write("seed.txt", "seed\n");
+        repo.commit_all("init");
+
+        let gr = GitRepo::open(repo.path()).unwrap();
+        let diff = gr
+            .diff_index_against_text("fresh.txt", "brand new\n")
+            .unwrap()
+            .expect("未跟踪文件的编辑内容应产生 Diff");
+        assert_eq!(diff.stats(), (1, 0), "应只有 1 行新增、0 行删除");
+        assert!(
+            !repo.path().join("fresh.txt").exists(),
+            "内存 Diff 不得在工作区落文件"
+        );
     }
 }
