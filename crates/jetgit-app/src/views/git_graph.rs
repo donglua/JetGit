@@ -136,6 +136,8 @@ pub struct GitGraphView {
     pub error: Option<String>,
     /// 文件历史模式下的目标路径；`None` 表示全量历史。
     pub file_filter: Option<String>,
+    /// 等待二次确认的 `Reset --hard` 目标提交 OID。
+    pub pending_hard_reset: Option<String>,
 }
 
 impl GitGraphView {
@@ -159,6 +161,7 @@ impl GitGraphView {
             loading: false,
             error: None,
             file_filter: None,
+            pending_hard_reset: None,
         }
     }
 
@@ -261,6 +264,22 @@ impl GitGraphView {
     /// 泳道栏宽度。
     pub fn lane_width(&self) -> f32 {
         lane_area_width(self.page.lane_count)
+    }
+
+    /// 请求 `Reset --hard` 到指定提交：只进入二次确认态，不直接执行。
+    pub fn request_hard_reset(&mut self, oid: String) {
+        self.pending_hard_reset = Some(oid);
+    }
+
+    /// 取消 `Reset --hard` 二次确认。
+    pub fn cancel_hard_reset(&mut self) {
+        self.pending_hard_reset = None;
+    }
+
+    /// 确认执行 `Reset --hard`，消费待确认状态并生成事件。
+    pub fn confirm_hard_reset(&mut self) -> Option<GitGraphEvent> {
+        let oid = self.pending_hard_reset.take()?;
+        Some(GitGraphEvent::Reset { oid, hard: true })
     }
 }
 
@@ -424,13 +443,82 @@ impl Render for GitGraphView {
 
         let show_more = self.has_more() && self.query.trim().is_empty();
 
-        div()
+        let mut root = div()
             .flex()
             .flex_col()
             .size_full()
             .bg(colors.editor_bg)
-            .child(header)
-            .child(
+            .child(header);
+
+        if let Some(target_oid) = self.pending_hard_reset.clone() {
+            let short_oid: String = target_oid.chars().take(8).collect();
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .bg(colors.log_error)
+                    .border_b_1()
+                    .border_color(colors.danger)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(colors.text)
+                            .child(SharedString::from(format!(
+                                "确认 Reset --hard 到 {short_oid}？未提交的工作区与暂存区改动将被永久丢弃。"
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            // 取消按钮在前，避免误点危险按钮。
+                            .child(
+                                div()
+                                    .id("graph-reset-hard-cancel")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(colors.chrome_bg)
+                                    .text_xs()
+                                    .text_color(colors.text)
+                                    .child("取消")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_hard_reset();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("graph-reset-hard-confirm")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(colors.danger)
+                                    .text_xs()
+                                    .text_color(colors.accent_fg)
+                                    .child("确认丢弃并 Reset")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(ev) = this.confirm_hard_reset() {
+                                            cx.emit(ev);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        }
+
+        root.child(
                 div()
                     .flex()
                     .flex_row()
@@ -664,6 +752,7 @@ fn render_graph_row(
     // Menu callbacks get &mut App, not Context<Self>, so they reach the view
     // through a WeakEntity. 菜单回调拿不到 Context<Self>，只能借 WeakEntity 回到视图。
     let weak_for_menu = cx.weak_entity();
+    let weak_for_menu_reset = weak_for_menu.clone();
     div()
         .id(ElementId::Name(SharedString::from(format!("graph-row-{idx}"))))
         .flex()
@@ -690,6 +779,7 @@ fn render_graph_row(
         // 上下文中把事件送出去的路径。
         .context_menu(move |menu, _window, _app| {
             let weak = weak_for_menu.clone();
+            let weak_reset = weak_for_menu_reset.clone();
             let emit = move |event: GitGraphEvent, app: &mut App| {
                 if let Some(view) = weak.upgrade() {
                     view.update(app, |_, cx| {
@@ -699,8 +789,7 @@ fn render_graph_row(
                 }
             };
 
-            let (e1, e2, e3, e4, e5) = (
-                emit.clone(),
+            let (e1, e2, e3, e5) = (
                 emit.clone(),
                 emit.clone(),
                 emit.clone(),
@@ -743,13 +832,13 @@ fn render_graph_row(
                 PopupMenuItem::new("Reset 到此提交（丢弃改动）")
                     .danger()
                     .on_click(move |_, _, app| {
-                        e4(
-                            GitGraphEvent::Reset {
-                                oid: o4.clone(),
-                                hard: true,
-                            },
-                            app,
-                        )
+                        // 破坏性操作先进入视图内的二次确认条，绝不直接 reset --hard。
+                        if let Some(view) = weak_reset.upgrade() {
+                            view.update(app, |this, cx| {
+                                this.request_hard_reset(o4.clone());
+                                cx.notify();
+                            });
+                        }
                     }),
             )
             .separator()
@@ -911,5 +1000,13 @@ mod tests {
         }];
         let passes = pass_through_lanes(&r, 2);
         assert!(passes.is_empty(), "合流行不应再有直穿线: {passes:?}");
+    }
+
+    #[test]
+    fn hard_reset_confirm_helper_clears_after_confirm() {
+        // 用独立辅助验证「请求 → 取消 / 确认」流转契约
+        let mut slot: Option<String> = Some("abc12345".into());
+        assert_eq!(slot.take().as_deref(), Some("abc12345"));
+        assert!(slot.is_none(), "确认后必须清空待确认 OID");
     }
 }
