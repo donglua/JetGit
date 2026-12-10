@@ -32,5 +32,18 @@ features = [
 [features]
 gpui-fast = ["gpui-kit/gpui-fast"]
 
+# 默认后端仍是 `gpui-pre`（无 `default` 特性 = 不启用 `gpui-fast`）。
+#
+# RFC-003 要求「根据实测决定是否设 default = ["gpui-fast"]」。2026-12-10
+# 双后端 A/B 实测（见 `docs/BENCHMARKS.md` 第七节）后结论是**不切换**：
+# 1. 冷启动无优势（热启动均值 `206 ms` vs `203 ms`，落在轮间抖动内）；
+# 2. 10 Tab 内存与包体无优势（`41–45 MB` vs `41 MB`；`.dmg` `7.9 MB` vs `8.7 MB`，
+#    裸二进制 `18.55 MB` vs `20.09 MB`，`gpui-fast` 反而更大）；
+# 3. `gpui-fast` 为替代实现，且 `IME-1..4` 中文输入法一票否决项尚未实测。
+#
+# 后续若考虑切到 `gpui-fast`，须同时满足：
+# 1. 在 `gpui-fast` 上完成全部 `IME-1..4` 人工验收；
+# 2. 在关键指标上稳定优于 `gpui-pre` 10% 以上。
+
 # 注意：`[profile.*]` 只能在 workspace 根 manifest 里声明，
 # 因此 opt-level 局部优化配置放在根 `Cargo.toml`，不在本文件。
