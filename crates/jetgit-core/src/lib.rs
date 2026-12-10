@@ -10,6 +10,8 @@ pub mod error;
 pub mod git;
 pub mod search;
 pub mod session;
+#[cfg(feature = "symbols")]
+pub mod symbols;
 pub mod text;
 pub mod watcher;
 pub mod write_queue;
@@ -34,6 +36,8 @@ pub use session::{SessionStore, SessionSnapshot, TabSnapshot, MAX_RECENT_FILES};
 pub use search::{
     CancelToken, SearchEngine, SearchMatch, SearchQuery, SearchResponse, DEFAULT_MAX_MATCHES,
 };
+#[cfg(feature = "symbols")]
+pub use symbols::{Lang, SymbolIndex, SymbolIndexStatus, SymbolLocation};
 pub use text::encoding::{detect_encoding, DecodedText, EncodingChoice, LineEnding};
 pub use watcher::{RepoWatcher, WatchEventBatch};
 pub use write_queue::RepoWriteQueue;
