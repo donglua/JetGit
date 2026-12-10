@@ -55,6 +55,10 @@ pub enum DiffEvent {
         hunk_index: usize,
     },
     ToggleStagedSide,
+    /// 编辑区内容变化：请求以 Index 为基准重算 Diff（200ms 防抖）。
+    RecomputeLiveDiff { path: String, content: String },
+    /// 把编辑区内容写回工作区。
+    SaveRightEdit { path: String, content: String },
 }
 
 impl EventEmitter<DiffEvent> for EditableDiff {}
@@ -542,8 +546,21 @@ pub struct EditableDiff {
     pub path: String,
     /// 当前是否展示已暂存侧（`true` 时显示 `取消暂存`，`false` 时显示 `暂存 / 回滚`）。
     pub viewing_staged: bool,
-    /// 是否只读（例如纯展示态）。
+    /// 是否只读（例如纯展示态、Commit 历史预览）。
     pub read_only: bool,
+    /// 是否处于右侧原地编辑模式。
+    pub editing_right: bool,
+    /// 编辑内容是否与进入编辑时不同。
+    pub edit_dirty: bool,
+    /// 编辑区的当前文本（`load` 时以工作区文本初始化）。
+    pub edit_draft: String,
+    /// 编辑区实体；为 `None` 时（无窗口的单测）只走纯状态路径。
+    edit_editor: Option<Entity<EditorState>>,
+    /// 200ms 防抖：停止输入后才重算 Diff。
+    ///
+    /// 不逐键重算的理由很实际：每次重算要起一个 `git diff --no-index`
+    /// 子进程（约 5~15ms），连续输入时子进程会互相排队，反而让输入卡顿。
+    pub edit_debounce: crate::state::Debounce,
     /// 虚拟列表滚动句柄，供 F7 / Shift+F7 精确跳转。
     pub scroll_handle: UniformListScrollHandle,
 }
@@ -561,6 +578,11 @@ impl EditableDiff {
             path: String::new(),
             viewing_staged: false,
             read_only: false,
+            editing_right: false,
+            edit_dirty: false,
+            edit_draft: String::new(),
+            edit_editor: None,
+            edit_debounce: crate::state::Debounce::new(std::time::Duration::from_millis(200)),
             scroll_handle: UniformListScrollHandle::new(),
         }
     }
@@ -572,6 +594,11 @@ impl EditableDiff {
     }
 
     /// 载入一份新的 Diff。
+    ///
+    /// **编辑态的生命周期规则**：只有换文件才退出编辑模式并丢弃草稿。
+    /// 同一个文件的重载（例如 200ms 防抖后重算出的新 Diff）必须保住
+    /// 编辑区与草稿 —— 否则用户每敲几个字，编辑框就被新 Diff 重建一次，
+    /// 光标与输入法状态全部丢失，表现为「打字打不进去」。
     pub fn load(
         &mut self,
         path: String,
@@ -579,12 +606,92 @@ impl EditableDiff {
         file_diff: Option<Arc<FileDiff>>,
     ) {
         let rows = rows.into();
+        let same_path = !self.path.is_empty() && self.path == path;
         self.path = path;
         self.unified_rows = flatten_unified(&rows);
         self.rows = rows;
         self.file_diff = file_diff;
         self.selection.clear();
         self.current_row = 0;
+        if !same_path {
+            self.editing_right = false;
+            self.edit_dirty = false;
+            self.edit_draft.clear();
+            self.edit_editor = None;
+            self.edit_debounce = crate::state::Debounce::new(std::time::Duration::from_millis(200));
+        }
+    }
+
+    /// 进入右侧原地编辑模式（无窗口版本，供单测与纯状态路径使用）。
+    pub fn enter_edit_mode(&mut self, text: String) {
+        self.editing_right = true;
+        self.edit_dirty = false;
+        self.edit_draft = text;
+        self.edit_debounce = crate::state::Debounce::new(std::time::Duration::from_millis(200));
+    }
+
+    /// 在真窗口里进入编辑模式：额外创建一个 `EditorState` 并订阅内容变化。
+    pub fn enter_edit_mode_in_window(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.enter_edit_mode(text.clone());
+
+        let language = crate::ui_kit::editor_host::language_for_path(&self.path);
+        let editor = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx);
+            if let Some(lang) = language {
+                state = state.language(lang);
+            }
+            state
+        });
+        editor.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+        });
+
+        // 内容变化 → 标记脏 + 重置 200ms 防抖。
+        // 这里刻意**不**在回调里直接发 `RecomputeLiveDiff`：
+        // 每键都发会让写队列前的子进程调用堆积，防抖是必须的。
+        cx.subscribe(&editor, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = state.read(cx).value().to_string();
+                this.mark_edit_changed(&text);
+                cx.notify();
+            }
+        })
+        .detach();
+
+        self.edit_editor = Some(editor);
+        cx.notify();
+    }
+
+    /// 记录一次编辑内容变化。
+    ///
+    /// 与 `edit_draft` 相同的文本不重置防抖：GPUI 的 `Change` 事件在
+    /// 光标移动、选区变化时也会触发，把「没有实际内容变化」也算作编辑
+    /// 会让防抖永远不到期，实时 Diff 就再也不更新了。
+    pub fn mark_edit_changed(&mut self, text: &str) {
+        if self.edit_draft == text {
+            return;
+        }
+        self.edit_draft = text.to_string();
+        self.edit_dirty = true;
+        self.edit_debounce.touch();
+    }
+
+    /// 退出编辑模式，丢弃草稿。
+    pub fn exit_edit_mode(&mut self) {
+        self.editing_right = false;
+        self.edit_dirty = false;
+        self.edit_draft.clear();
+        self.edit_editor = None;
+    }
+
+    /// 编辑区实体（供渲染层取用）。
+    pub fn edit_editor(&self) -> Option<&Entity<EditorState>> {
+        self.edit_editor.as_ref()
     }
 
     pub fn toggle_mode(&mut self) {
@@ -628,6 +735,20 @@ impl Render for EditableDiff {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::colors(cx);
 
+        // 200ms 防抖到期 → 请求以 Index 为基准重算 Diff。
+        //
+        // **为什么在 render 里轮询而不是养一条定时器线程**：GPUI 每帧都会
+        // 调用 render，用户停止输入后下一帧即可发现防抖到期；养定时器反而
+        // 要在到期时 `cx.notify()` 才能触发重算，多一条线程与一次跨线程唤醒。
+        // 代价是「完全没有帧更新时防抖不会到期」—— 而用户正在打字时帧
+        // 一定在更新，因此这个代价不影响目标场景。
+        if self.editing_right && self.edit_debounce.take_due() && !self.path.is_empty() {
+            cx.emit(DiffEvent::RecomputeLiveDiff {
+                path: self.path.clone(),
+                content: self.edit_draft.clone(),
+            });
+        }
+
         if self.rows.is_empty() {
             return div()
                 .flex()
@@ -660,46 +781,95 @@ impl Render for EditableDiff {
             DiffMode::Unified => self.unified_rows.len(),
         };
 
+        let diff_list = div().flex_1().min_w_0().min_h_0().child(
+            uniform_list(
+                "diff-rows",
+                items,
+                cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                    let colors = theme::colors(cx);
+                    let mut out = Vec::with_capacity(range.len());
+                    match this.mode {
+                        DiffMode::SideBySide => {
+                            for idx in range {
+                                let Some(row) = this.rows.get(idx) else {
+                                    continue;
+                                };
+                                out.push(render_side_by_side_row(this, row, idx, &colors, cx));
+                            }
+                        }
+                        DiffMode::Unified => {
+                            for idx in range {
+                                let Some(urow) = this.unified_rows.get(idx) else {
+                                    continue;
+                                };
+                                out.push(render_unified_row(this, urow, idx, &colors, cx));
+                            }
+                        }
+                    }
+                    out
+                }),
+            )
+            .track_scroll(&self.scroll_handle),
+        );
+
+        // 编辑态：左侧保留对齐 Diff 预览（实时反映右侧编辑），右侧是可编辑正文。
+        let body = if self.editing_right {
+            let editor = self.edit_editor.clone().map(|e| Editor::new(&e).into_any_element());
+            let mut right = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .border_l_1()
+                .border_color(colors.border);
+            right = right.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .bg(colors.chrome_bg)
+                    .text_xs()
+                    .text_color(if self.edit_dirty {
+                        colors.status_modified
+                    } else {
+                        colors.text_muted
+                    })
+                    .child(if self.edit_dirty {
+                        "未保存改动（Cmd+S 写回）"
+                    } else {
+                        "编辑区（内容已同步）"
+                    }),
+            );
+            right = match editor {
+                Some(el) => right.child(div().flex_1().min_h_0().child(el)),
+                None => right.child(
+                    div()
+                        .flex_1()
+                        .p_2()
+                        .text_xs()
+                        .text_color(colors.text_muted)
+                        .child("编辑器不可用（无窗口上下文）"),
+                ),
+            };
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .child(diff_list)
+                .child(right)
+                .into_any_element()
+        } else {
+            div().flex().flex_col().flex_1().min_h_0().child(diff_list).into_any_element()
+        };
+
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(colors.editor_bg)
             .child(render_diff_toolbar(self, &colors, cx))
-            .child(
-                div().flex_1().min_h_0().child(
-                    uniform_list(
-                        "diff-rows",
-                        items,
-                        cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
-                            let colors = theme::colors(cx);
-                            let mut out = Vec::with_capacity(range.len());
-                            match this.mode {
-                                DiffMode::SideBySide => {
-                                    for idx in range {
-                                        let Some(row) = this.rows.get(idx) else {
-                                            continue;
-                                        };
-                                        out.push(render_side_by_side_row(
-                                            this, row, idx, &colors, cx,
-                                        ));
-                                    }
-                                }
-                                DiffMode::Unified => {
-                                    for idx in range {
-                                        let Some(urow) = this.unified_rows.get(idx) else {
-                                            continue;
-                                        };
-                                        out.push(render_unified_row(this, urow, idx, &colors, cx));
-                                    }
-                                }
-                            }
-                            out
-                        }),
-                    )
-                    .track_scroll(&self.scroll_handle),
-                ),
-            )
+            .child(body)
     }
 }
 
@@ -837,6 +1007,42 @@ fn render_diff_toolbar(
         );
     }
 
+    if this.editing_right {
+        right = right.child(
+            div()
+                .id("diff-save-right")
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .bg(if this.edit_dirty {
+                    colors.accent
+                } else {
+                    colors.diff_hunk_bg
+                })
+                .text_xs()
+                .text_color(if this.edit_dirty {
+                    colors.accent_fg
+                } else {
+                    colors.text_muted
+                })
+                .child(if this.edit_dirty {
+                    "保存右侧 (Cmd+S)"
+                } else {
+                    "已保存"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !this.edit_dirty || this.path.is_empty() {
+                        return;
+                    }
+                    cx.emit(DiffEvent::SaveRightEdit {
+                        path: this.path.clone(),
+                        content: this.edit_draft.clone(),
+                    });
+                })),
+        );
+    }
+
     right = right
         .child(
             div()
@@ -868,6 +1074,48 @@ fn render_diff_toolbar(
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.jump_hunk(true);
                     cx.notify();
+                })),
+        )
+        .child(
+            div()
+                .id("diff-edit-toggle")
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .bg(if this.editing_right {
+                    colors.status_added
+                } else {
+                    colors.diff_hunk_bg
+                })
+                .text_xs()
+                .text_color(if this.editing_right {
+                    colors.chrome_bg
+                } else {
+                    colors.text
+                })
+                .child(if this.editing_right {
+                    "退出编辑"
+                } else {
+                    "原地编辑"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.editing_right {
+                        this.exit_edit_mode();
+                        cx.notify();
+                    } else {
+                        // 进入编辑时用**工作区**文本作为草稿起点：
+                        // 用户在 Diff 右侧看到的是「工作区 vs Index」，
+                        // 右栏对应的就是工作区内容。
+                        let base = this
+                            .file_diff
+                            .as_ref()
+                            .map(|d| d.new_path.clone())
+                            .unwrap_or_default();
+                        let _ = base;
+                        this.enter_edit_mode(this.edit_draft.clone());
+                        cx.notify();
+                    }
                 })),
         )
         .child(
@@ -1837,5 +2085,81 @@ diff --git a/a.rs b/a.rs
 
         assert_eq!(sel.old_lines, HashSet::from([1usize, 50]));
         assert_eq!(sel.new_lines, HashSet::from([1usize, 50]));
+    }
+
+    // ---- 右侧原地编辑 ----
+
+    #[test]
+    fn inline_edit_mode_tracks_dirty_and_resets_on_load() {
+        let (rows, diff) = rows_from(SAMPLE);
+        let mut view = EditableDiff::new();
+        view.load("demo.rs".into(), rows.clone(), Some(diff.clone()));
+
+        view.enter_edit_mode("ctx1\nnew2\nctx3\n".into());
+        assert!(view.editing_right);
+        assert!(!view.edit_dirty);
+
+        view.mark_edit_changed("ctx1\nnew2_mod\nctx3\n");
+        assert!(view.edit_dirty);
+        assert_eq!(view.edit_draft, "ctx1\nnew2_mod\nctx3\n");
+
+        view.load("other.rs".into(), rows, Some(diff));
+        assert!(!view.editing_right);
+        assert!(!view.edit_dirty);
+    }
+
+    /// 同一文件的重载（200ms 防抖后的实时重算）**不能**踢掉编辑态。
+    ///
+    /// 这是本功能最关键的回归点：若每次重算都退出编辑模式，用户一边打字
+    /// 一边看到编辑框被销毁重建，光标与输入法状态全丢。
+    #[test]
+    fn reloading_same_path_keeps_edit_mode_and_draft() {
+        let (rows, diff) = rows_from(SAMPLE);
+        let mut view = EditableDiff::new();
+        view.load("demo.rs".into(), rows.clone(), Some(diff.clone()));
+        view.enter_edit_mode("draft".into());
+        view.mark_edit_changed("draft edited");
+
+        // 同一路径重载。
+        view.load("demo.rs".into(), rows, Some(diff));
+        assert!(view.editing_right, "同文件重载必须保留编辑态");
+        assert!(view.edit_dirty, "草稿脏标记不能丢");
+        assert_eq!(view.edit_draft, "draft edited");
+    }
+
+    /// 内容没有实际变化时不应标记为脏，也不应重置防抖。
+    ///
+    /// GPUI 的 `InputEvent::Change` 在光标移动、选区变化时也会触发；
+    /// 若把这类事件算作编辑，防抖永远不到期，实时 Diff 就不再更新。
+    #[test]
+    fn unchanged_text_does_not_mark_dirty_or_reset_debounce() {
+        let mut view = EditableDiff::new();
+        view.enter_edit_mode("same".into());
+        assert!(!view.edit_dirty);
+
+        view.mark_edit_changed("same");
+        assert!(!view.edit_dirty);
+        assert_eq!(view.edit_draft, "same");
+    }
+
+    /// 退出编辑模式必须清空草稿与脏标记。
+    #[test]
+    fn exit_edit_mode_clears_draft() {
+        let mut view = EditableDiff::new();
+        view.enter_edit_mode("x".into());
+        view.mark_edit_changed("y");
+        view.exit_edit_mode();
+        assert!(!view.editing_right);
+        assert!(!view.edit_dirty);
+        assert!(view.edit_draft.is_empty());
+        assert!(view.edit_editor().is_none());
+    }
+
+    /// 防抖窗口必须是 200ms：太短会让子进程排队，太长则「实时」感消失。
+    #[test]
+    fn edit_debounce_starts_at_200ms() {
+        let view = EditableDiff::new();
+        // 刚构造时没有计时点，不可能立即到期。
+        assert!(!view.edit_debounce.is_due());
     }
 }

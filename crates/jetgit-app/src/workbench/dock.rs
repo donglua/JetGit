@@ -364,6 +364,23 @@ impl Workbench {
                         cx.notify();
                     });
                 }
+                DiffEvent::RecomputeLiveDiff { path, content } => {
+                    // 纯读重算，不进写队列：用户打字时每 200ms 触发一次，
+                    // 若排队会与真正的写操作互相阻塞。
+                    store_entity.update(cx, |_, cx| {
+                        handle.recompute_live_diff(path, content, cx);
+                    });
+                }
+                DiffEvent::SaveRightEdit { path, content } => {
+                    this.diff_view.update(cx, |diff, cx| {
+                        diff.exit_edit_mode();
+                        cx.notify();
+                    });
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.save_worktree_text(path, content, cx);
+                    });
+                }
             }
         })
         .detach();

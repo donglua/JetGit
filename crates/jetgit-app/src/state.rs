@@ -18,7 +18,11 @@ use std::sync::Arc;
 
 use jetgit_core::git::actions::{BranchEntry, CommandOutcome};
 use jetgit_core::git::align::{align_file_diff, AlignedDiffRow};
+use jetgit_core::git::blame::BlameLine;
 use jetgit_core::git::diff::FileDiff;
+use jetgit_core::git::history::HistoryPage;
+use jetgit_core::git::merge::MergeFile;
+use jetgit_core::git::stash::StashEntry;
 use jetgit_core::git::patch::{
     build_partial_patch, select_by_file_lines, select_entire_file, select_entire_hunk,
     PatchDirection,
@@ -129,6 +133,19 @@ pub struct RepoStore {
     /// 回滚安全网：最近 20 次行级/文件级回滚的反向恢复补丁。
     pub undo_ring: UndoRing,
 
+    /// Commit 拓扑图的历史数据（全量，未过滤）。
+    pub history_page: HistoryPage,
+    /// 历史是否已加载过（避免重复拉取）。
+    pub history_loaded: bool,
+    /// 当前选中提交的变更文件列表。
+    pub commit_diffs: Arc<Vec<FileDiff>>,
+    /// Stash 列表。
+    pub stashes: Vec<StashEntry>,
+    /// 当前打开解决冲突的文件。
+    pub merge_file: Option<MergeFile>,
+    /// 当前 Tab 的逐行 blame 数据（`ToggleBlame` 后填充）。
+    pub blame_lines: Arc<Vec<BlameLine>>,
+
     /// 是否正在加载状态（用于状态栏进度提示）。
     pub loading_status: bool,
     /// 写队列里还有多少个待执行任务。>0 时禁止并发写提示。
@@ -164,6 +181,12 @@ impl RepoStore {
             active_encoding: None,
             active_line_ending: None,
             large_file_mode: false,
+            history_page: HistoryPage::default(),
+            history_loaded: false,
+            commit_diffs: Arc::new(Vec::new()),
+            stashes: Vec::new(),
+            merge_file: None,
+            blame_lines: Arc::new(Vec::new()),
             undo_ring: UndoRing::new(),
             loading_status: false,
             pending_writes: 0,
@@ -194,6 +217,12 @@ impl RepoStore {
             active_encoding: None,
             active_line_ending: None,
             large_file_mode: false,
+            history_page: HistoryPage::default(),
+            history_loaded: false,
+            commit_diffs: Arc::new(Vec::new()),
+            stashes: Vec::new(),
+            merge_file: None,
+            blame_lines: Arc::new(Vec::new()),
             undo_ring: UndoRing::new(),
             loading_status: false,
             pending_writes: 0,
@@ -948,6 +977,418 @@ impl StoreHandle {
                     store.large_file_mode = decoded.guard.should_disable_rich_features();
                 }
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 用内存文本与 Index 基准重算 Diff（Diff 右侧原地编辑的 200ms 防抖入口）。
+    ///
+    /// 这是**纯读**操作：不写工作区、不碰 Index，因此不进 `RepoWriteQueue`。
+    /// 用户每敲一次键都会触发，若走写队列会和真正的写操作互相排队，
+    /// 表现成「打字时暂存按钮卡住」。
+    ///
+    /// 结果写回 `worktree_diff` + `diff_generation`，与 `refresh_diff` 同一
+    /// 数据通路 —— 因此防抖重算与普通刷新对 UI 完全同构，`dock.rs` 不需要
+    /// 为「实时预览」单独开一条渲染分支。
+    pub fn recompute_live_diff(
+        &self,
+        path: String,
+        content: String,
+        cx: &mut Context<RepoStore>,
+    ) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        // 与 `refresh_diff` 共用同一个序号发生器：编辑期的重算必须能作废
+        // 更早的普通刷新，否则「点开文件 → 立刻打字」会看到旧 Diff 覆盖新预览。
+        let id = self.ids.next_diff();
+        let path_for_bg = path.clone();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { repo.diff_index_against_text(&path_for_bg, &content) })
+                .await;
+
+            this.update(cx, |store, cx| {
+                if !store.ids.is_current_diff(id) {
+                    return;
+                }
+                store.active_path = Some(path);
+                match result {
+                    Ok(Some(diff)) => {
+                        store.worktree_diff = Some(Arc::new(align_file_diff(&diff)));
+                        store.active_file_diff = Some(Arc::new(diff));
+                        store.diff_error = None;
+                    }
+                    Ok(None) => {
+                        // 编辑内容与 Index 一致：没有差异，清空预览。
+                        store.worktree_diff = None;
+                        store.active_file_diff = None;
+                        store.diff_error = None;
+                    }
+                    Err(err) => {
+                        store.diff_error = Some(err.to_string());
+                    }
+                }
+                store.diff_generation = store.diff_generation.wrapping_add(1);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 把 Diff 右侧编辑的内容写回工作区。
+    ///
+    /// 写盘 + `after_write` 全部走写队列与后台线程：直接在主线程
+    /// `fs::write` 一个大文件会卡住渲染帧，而绕过 `run_exclusive`
+    /// 会和正在进行的暂存撞车。
+    pub fn save_worktree_text(
+        &self,
+        path: String,
+        content: String,
+        cx: &mut Context<RepoStore>,
+    ) {
+        let path_for_write = path.clone();
+        self.spawn_write(
+            format!("write {path}"),
+            cx,
+            move |repo| {
+                repo.run_exclusive(|| {
+                    let full = repo.root().join(&path_for_write);
+                    if let Some(parent) = full.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(&full, content.as_bytes())?;
+                    Ok(())
+                })
+            },
+            move |store, cx| {
+                cx.emit(RepoEvent::Toast(format!("已写回 {path}")));
+                let _ = store;
+            },
+        );
+    }
+
+    /// 拉取一页提交历史（供 Commit 拓扑图）。
+    ///
+    /// `append = true` 时追加到现有 `history_page`，用于「加载更多」。
+    pub fn load_history_page(
+        &self,
+        skip: usize,
+        limit: usize,
+        append: bool,
+        cx: &mut Context<RepoStore>,
+    ) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { repo.history_page(skip, limit) })
+                .await;
+            this.update(cx, |store, cx| match result {
+                Ok(page) => {
+                    if append {
+                        store.history_page.rows.extend(page.rows);
+                        store.history_page.has_more = page.has_more;
+                        store.history_page.lane_count =
+                            store.history_page.lane_count.max(page.lane_count);
+                    } else {
+                        store.history_page = page;
+                    }
+                    store.history_loaded = true;
+                    cx.notify();
+                }
+                Err(err) => {
+                    cx.emit(RepoEvent::Toast(humanize_error(&err)));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 按路径加载单文件历史（供 File History 视图）。
+    pub fn load_file_history(
+        &self,
+        path: String,
+        skip: usize,
+        limit: usize,
+        cx: &mut Context<RepoStore>,
+    ) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { repo.file_history(&path, skip, limit) })
+                .await;
+            this.update(cx, |store, cx| match result {
+                Ok(page) => {
+                    store.history_page = page;
+                    store.history_loaded = true;
+                    cx.notify();
+                }
+                Err(err) => {
+                    cx.emit(RepoEvent::Toast(humanize_error(&err)));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 加载某个提交的变更文件列表。
+    pub fn load_commit_diffs(&self, oid: String, cx: &mut Context<RepoStore>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { repo.commit_diffs(&oid) })
+                .await;
+            this.update(cx, |store, cx| match result {
+                Ok(diffs) => {
+                    store.commit_diffs = Arc::new(diffs);
+                    cx.notify();
+                }
+                Err(err) => {
+                    store.commit_diffs = Arc::new(Vec::new());
+                    cx.emit(RepoEvent::Toast(humanize_error(&err)));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 加载冲突文件的三方内容。
+    pub fn load_merge_file(&self, path: String, cx: &mut Context<RepoStore>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { repo.merge_file(&path) })
+                .await;
+            this.update(cx, |store, cx| match result {
+                Ok(file) => {
+                    store.merge_file = Some(file);
+                    cx.notify();
+                }
+                Err(err) => {
+                    cx.emit(RepoEvent::Toast(humanize_error(&err)));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 写回已解决的冲突内容并 `git add`。
+    pub fn resolve_merge_file(
+        &self,
+        path: String,
+        content: String,
+        cx: &mut Context<RepoStore>,
+    ) {
+        let path_for_write = path.clone();
+        self.spawn_write(
+            format!("git add -- {path}"),
+            cx,
+            move |repo| repo.resolve_merge(&path_for_write, &content),
+            move |store, cx| {
+                store.merge_file = None;
+                cx.emit(RepoEvent::Toast(format!("已解决并暂存 {path}")));
+            },
+        );
+    }
+
+    /// 二进制冲突二选一：`git checkout --ours/--theirs` + `git add`。
+    ///
+    /// 两步必须在**同一个** `run_exclusive` 内完成：中间被人插入一次
+    /// `git add` 就会把未选定的版本写进 Index。
+    pub fn resolve_binary_merge(
+        &self,
+        path: String,
+        accept_ours: bool,
+        cx: &mut Context<RepoStore>,
+    ) {
+        let path_for_write = path.clone();
+        let flag = if accept_ours { "--ours" } else { "--theirs" };
+        self.spawn_write(
+            format!("git checkout {flag} -- {path}"),
+            cx,
+            move |repo| {
+                repo.run_exclusive(|| {
+                    let out = repo.run_logged(&["checkout", flag, "--", &path_for_write])?;
+                    if !out.success {
+                        return Err(GitError::CommandFailed {
+                            code: out.exit_code,
+                            stderr: out.stderr,
+                        });
+                    }
+                    let added = repo.run_logged(&["add", "--", &path_for_write])?;
+                    if !added.success {
+                        return Err(GitError::CommandFailed {
+                            code: added.exit_code,
+                            stderr: added.stderr,
+                        });
+                    }
+                    Ok(())
+                })
+            },
+            move |store, cx| {
+                store.merge_file = None;
+                cx.emit(RepoEvent::Toast(format!("已解决 {path}（二进制二选一）")));
+            },
+        );
+    }
+
+    /// 刷新 Stash 列表。
+    pub fn refresh_stashes(&self, cx: &mut Context<RepoStore>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { repo.stash_list() })
+                .await;
+            this.update(cx, |store, cx| {
+                if let Ok(list) = result {
+                    store.stashes = list;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 创建一条 stash。
+    pub fn create_stash(
+        &self,
+        message: Option<String>,
+        include_untracked: bool,
+        cx: &mut Context<RepoStore>,
+    ) {
+        let msg = message.clone();
+        self.spawn_write(
+            "git stash push".to_string(),
+            cx,
+            move |repo| {
+                let out = repo.stash_save(msg.as_deref(), include_untracked)?;
+                if !out.success {
+                    return Err(GitError::CommandFailed {
+                        code: out.exit_code,
+                        stderr: out.stderr,
+                    });
+                }
+                Ok(())
+            },
+            |store, cx| {
+                cx.emit(RepoEvent::Toast("已创建 Stash".to_string()));
+                let _ = store;
+            },
+        );
+    }
+
+    /// Apply / Pop 一条 stash。
+    pub fn apply_stash(&self, index: usize, pop: bool, cx: &mut Context<RepoStore>) {
+        self.spawn_write(
+            format!("git stash {} stash@{{{index}}}", if pop { "pop" } else { "apply" }),
+            cx,
+            move |repo| {
+                let out = repo.stash_apply(index, pop)?;
+                if !out.success {
+                    return Err(GitError::CommandFailed {
+                        code: out.exit_code,
+                        stderr: out.stderr,
+                    });
+                }
+                Ok(())
+            },
+            move |_, cx| {
+                cx.emit(RepoEvent::Toast(format!(
+                    "已{} stash@{{{index}}}",
+                    if pop { "弹出" } else { "应用" }
+                )));
+            },
+        );
+    }
+
+    /// 丢弃一条 stash（不可逆，调用方负责二次确认）。
+    pub fn drop_stash(&self, index: usize, cx: &mut Context<RepoStore>) {
+        self.spawn_write(
+            format!("git stash drop stash@{{{index}}}"),
+            cx,
+            move |repo| {
+                let out = repo.stash_drop(index)?;
+                if !out.success {
+                    return Err(GitError::CommandFailed {
+                        code: out.exit_code,
+                        stderr: out.stderr,
+                    });
+                }
+                Ok(())
+            },
+            move |_, cx| {
+                cx.emit(RepoEvent::Toast(format!("已删除 stash@{{{index}}}")));
+            },
+        );
+    }
+
+    /// 预览一条 stash 的 Diff。
+    pub fn load_stash_diff(&self, index: usize, cx: &mut Context<RepoStore>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { repo.stash_show_diff(index) })
+                .await;
+            this.update(cx, |store, cx| match result {
+                Ok(diffs) => {
+                    store.commit_diffs = Arc::new(diffs);
+                    cx.notify();
+                }
+                Err(err) => cx.emit(RepoEvent::Toast(humanize_error(&err))),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 拉取单文件 blame。
+    pub fn load_blame(&self, path: String, cx: &mut Context<RepoStore>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { repo.blame_file(&path) })
+                .await;
+            this.update(cx, |store, cx| match result {
+                Ok(lines) => {
+                    store.blame_lines = Arc::new(lines);
+                    cx.notify();
+                }
+                Err(err) => {
+                    // 未跟踪文件无法 blame：清空并提示，不是致命错误。
+                    store.blame_lines = Arc::new(Vec::new());
+                    cx.emit(RepoEvent::Toast(humanize_error(&err)));
+                }
             })
             .ok();
         })
