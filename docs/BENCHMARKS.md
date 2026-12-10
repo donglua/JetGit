@@ -535,4 +535,19 @@ Apple Silicon + macOS 27 上，`gpui-fast` 不提供冷启动优势。
 P0 的 `.dmg ≤ 15 MB` 门禁以 `gpui-pre` 的 7.9 MB 为基线。本轮新增 9.12 MB
 **裸二进制**增量，但 `.dmg` 走 LZMA 压缩且语法表高度可压缩，实际增量会显著
 小于此数。**本轮无法给出精确 `.dmg` 数值**（未打包），因此该门禁维持
-「P0 已通过、P1 增量待复核」状态，不在本文件伪造结论。
+「P0 已通过、P1 增量待复核」状态，不在本文件伪造结论。后续复测结果见第十节。
+
+---
+
+## 十、P1 之后的 `.dmg` 实测（package_macos.sh）
+
+2026-12-10 在合并路线图第 2 步提前落地自包含打包脚本
+`scripts/package_macos.sh`（默认后端 `gpui-pre`），实测命令：
+`./scripts/package_macos.sh aarch64-apple-darwin arm64 v0.7.0-dev`。
+
+| 指标 | 实测值 | 对照 / 门禁 | 结论 |
+| :--- | :--- | :--- | :--- |
+| `arm64` release 裸二进制 | **28,020,240 bytes**（约 26.72 MB） | 第九节 P1 末尾 27,920,880 bytes | +99,360 bytes（含 P1 后续提交） |
+| `arm64` `.dmg`（UDZO） | **10,406,820 bytes**（**9.92 MB**） | 门禁 `≤ 15 MiB`（15,728,640 bytes） | ✅ **PASS**（余量 5.08 MiB） |
+| 相对第七节 P0 基线增量 | 9.92 MB − 7.9 MB ≈ **+2.02 MB** | 第七节 `gpui-pre` 基线 7.9 MB | 印证语法表 LZMA 高压缩比 |
+| `LSMinimumSystemVersion` | **`11.0`** | Mach-O `LC_BUILD_VERSION minos` 实测 | 已写入 `Info.plist` |
