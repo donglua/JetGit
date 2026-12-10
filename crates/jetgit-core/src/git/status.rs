@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 /// 分支头信息，来自 `git status --porcelain=v2 --branch` 的 `#` 头行。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +73,45 @@ impl FileStatusEntry {
 pub struct RepoStatus {
     pub branch: BranchInfo,
     pub entries: Vec<FileStatusEntry>,
+    /// 当前是否有进行中的多步操作（merge / rebase / cherry-pick / revert）。
+    ///
+    /// 由 [`GitRepo::status`] 在解析 porcelain 输出**之后**额外探测哨兵文件填入；
+    /// [`parse_porcelain_v2_z`] 保持纯函数，不碰文件系统，因此这里默认 `None`。
+    ///
+    /// 为什么必须区分：rebase/cherry-pick/revert 停在冲突态时，工作区看起来
+    /// 就是一堆「已修改」文件，仅凭 porcelain 无法告诉界面「现在不该按普通
+    /// Commit 结案」。
+    #[serde(default)]
+    pub in_progress_op: Option<InProgressOp>,
+}
+
+/// 进行中的多步 Git 操作。
+///
+/// 用哨兵文件判定而不是解析 `git status` 的文本提示：提示语会随 git 版本与
+/// 本地化变化（`You are currently rebasing` 在中文 locale 下完全不同），
+/// 而哨兵文件名是 git 的稳定契约。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InProgressOp {
+    /// `<git_dir>/rebase-merge/` 或 `<git_dir>/rebase-apply/` 存在。
+    Rebase,
+    /// `<git_dir>/MERGE_HEAD` 存在。
+    Merge,
+    /// `<git_dir>/CHERRY_PICK_HEAD` 存在。
+    CherryPick,
+    /// `<git_dir>/REVERT_HEAD` 存在。
+    Revert,
+}
+
+impl InProgressOp {
+    /// 人类可读的操作名，供 UI 横幅直接展示。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rebase => "Rebase",
+            Self::Merge => "Merge",
+            Self::CherryPick => "Cherry-pick",
+            Self::Revert => "Revert",
+        }
+    }
 }
 
 impl RepoStatus {
@@ -82,6 +122,36 @@ impl RepoStatus {
     pub fn conflicted_count(&self) -> usize {
         self.entries.iter().filter(|e| e.is_conflicted).count()
     }
+}
+
+/// 按优先级探测 `git_dir` 下的哨兵文件，判定进行中的多步操作。
+///
+/// **优先级顺序有实际意义**：一次 rebase 会顺带产生 `CHERRY_PICK_HEAD`
+/// （rebase 内部用 cherry-pick 机制逐个重放提交），若先判 cherry-pick 就会
+/// 把 rebase 误报成 cherry-pick，界面随之给出错误的 Continue 命令。因此
+/// rebase 的判定必须放在最前面。
+///
+/// Merge 先于 cherry-pick/revert：`git merge` 冲突后再手工打补丁时可能残留
+/// 其它 HEAD 引用，`MERGE_HEAD` 才是这次操作的语义归属。
+///
+/// 只做 `Path::exists`（`stat` 一次），不读文件内容：存在性就足以判定，
+/// 读内容既慢又会因内容格式随 git 版本变化而脆弱。
+pub fn detect_in_progress_op(git_dir: &Path) -> Option<InProgressOp> {
+    // rebase 的两个后端：`rebase-merge` 用于交互式与带提交信息重写的情形，
+    // `rebase-apply` 用于 `git am` 与传统（非交互）rebase。两者都可能是目录。
+    if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
+        return Some(InProgressOp::Rebase);
+    }
+    if git_dir.join("MERGE_HEAD").exists() {
+        return Some(InProgressOp::Merge);
+    }
+    if git_dir.join("CHERRY_PICK_HEAD").exists() {
+        return Some(InProgressOp::CherryPick);
+    }
+    if git_dir.join("REVERT_HEAD").exists() {
+        return Some(InProgressOp::Revert);
+    }
+    None
 }
 
 /// 解析 `git status --porcelain=v2 --branch -z --untracked-files=all` 的原始字节。

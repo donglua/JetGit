@@ -60,7 +60,10 @@ pub struct HistoryPage {
 }
 
 /// 解析后的原始提交记录（尚未分配泳道）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// 带上 serde derive 是因为 [`crate::git::push::PushPreview`] 直接内嵌
+/// `Vec<RawCommit>`：Push 弹窗需要把预览结果跨层传递，序列化能力必须跟着走。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawCommit {
     pub oid: String,
     pub parents: Vec<String>,

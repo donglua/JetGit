@@ -13,6 +13,9 @@ pub mod text;
 pub mod watcher;
 pub mod write_queue;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 pub use error::{GitError, Result};
 pub use git::{
     assign_lanes, build_merge_regions, parse_blame_porcelain, parse_log_output,
