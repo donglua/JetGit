@@ -67,6 +67,14 @@ impl PushDialog {
         }
     }
 
+    /// 在真窗口上下文中构造（GPUI 的 `cx.new` 需要）。
+    ///
+    /// 本弹窗没有输入框，因此不需要 `Window` 来建 `InputState`；
+    /// 保留这个构造器是为了与其它两个弹窗的调用形态一致。
+    pub fn new_with_context(_cx: &mut Context<Self>) -> Self {
+        Self::new()
+    }
+
     /// 打开弹窗。
     ///
     /// `preview` 是调用方在打开前算好的本地预览（可传 `None` 表示还在算）。

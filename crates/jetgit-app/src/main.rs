@@ -305,6 +305,15 @@ fn bind_keys(cx: &mut App) {
     // 主修饰键写法。macOS 的 GPUI 把 Cmd 映射为 `platform` 修饰位。
     const M: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
     const MS: &str = if cfg!(target_os = "macos") { "cmd-shift" } else { "ctrl-shift" };
+    // Fetch 让位给 Find in Files 后的新前缀（决策 #6 / §9）。
+    //
+    // 与 M / MS 一样按平台展开而不是写死 `cmd-`：非 macOS 上主修饰键是
+    // ctrl，写死会让那条绑定在别的平台上永远不触发。
+    const FETCH_MOD: &str = if cfg!(target_os = "macos") {
+        "cmd-shift-alt"
+    } else {
+        "ctrl-shift-alt"
+    };
 
     // `KeyBinding::new` 要 `&'static str`，而拼接必然产生临时 String。
     // 用 `Box::leak` 把拼接结果升为 `'static`：绑定只在启动时建一次，
@@ -322,15 +331,27 @@ fn bind_keys(cx: &mut App) {
         // Git
         KeyBinding::new(k(M, "r"), RefreshStatus, None),
         KeyBinding::new(k(M, "enter"), Commit, None),
-        KeyBinding::new(k(MS, "p"), Push, None),
+        // ---- P1（RFC-004）键位调整，见 decisions 文档 §9 ----
+        //
+        // `Cmd+Shift+P` 由「直接推送」改为「打开推送弹窗」：用户需要先看到
+        // ahead/behind 与待推提交再决定推不推。弹窗里按回车即完成同样的推送。
+        KeyBinding::new(k(MS, "p"), OpenPushDialog, None),
         KeyBinding::new(k(MS, "l"), Pull, None),
-        KeyBinding::new(k(MS, "f"), Fetch, None),
+        // `Cmd+Shift+F` 留给 Step 3 的 Find in Files；Fetch 让到
+        // `Cmd+Shift+Alt+F`。
+        //
+        // 平台前缀不能直接写死 `cmd-shift-alt`：非 macOS 上主修饰键是 ctrl，
+        // 因此按平台拼一份。
+        KeyBinding::new(k(FETCH_MOD, "f"), Fetch, None),
         KeyBinding::new(k(M, "z"), UndoDiscard, None),
         // 视图
         KeyBinding::new(k(MS, "d"), ToggleDiffMode, None),
         KeyBinding::new(k(M, "j"), ToggleBottomBar, None),
         KeyBinding::new(k(MS, "g"), OpenGitGraph, None),
         KeyBinding::new(k(MS, "h"), OpenFileHistory, None),
+        // 分支弹窗抢 `Cmd+B`，ToggleBlame 让到 `Cmd+Shift+B`（原本就是后者，
+        // 因此这里只需新增 `Cmd+B`）。
+        KeyBinding::new(k(M, "b"), OpenBranchPopover, None),
         KeyBinding::new(k(MS, "b"), ToggleBlame, None),
         KeyBinding::new(k(MS, "s"), ToggleStashPanel, None),
         // 退出

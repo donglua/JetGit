@@ -21,7 +21,12 @@ use crate::window_manager::ExitFlush;
 use crate::workbench::bottom_bar::BottomBar;
 use crate::workbench::changes::{ChangesEvent, ChangesPanel};
 use crate::workbench::file_tree::{FileTreeEvent, FileTreePanel};
+use crate::workbench::branch_popover::{
+    BranchPopover as BranchPopoverDialog, BranchPopoverEvent,
+};
+use crate::workbench::push_dialog::{PushDialog as PushDialogModal, PushDialogEvent};
 use crate::workbench::quick_open::{QuickOpen as QuickOpenModal, QuickOpenEvent};
+use crate::workbench::tag_dialog::{TagDialog as TagDialogModal, TagDialogEvent};
 use crate::workbench::stash::{StashEvent, StashPanel};
 use crate::workbench::status_bar::{StatusBar, StatusBarEvent};
 use crate::workbench::tabs::{TabHost, TabHostEvent};
@@ -76,6 +81,9 @@ pub struct Workbench {
     pub merge_view: Option<Entity<MergeView>>,
     pub stash_panel: Option<Entity<StashPanel>>,
     pub quick_open: Option<Entity<QuickOpenModal>>,
+    pub branch_popover: Option<Entity<BranchPopoverDialog>>,
+    pub tag_dialog: Option<Entity<TagDialogModal>>,
+    pub push_dialog: Option<Entity<PushDialogModal>>,
     pub focus: FocusHandle,
     /// 底栏是否展开。
     pub bottom_open: bool,
@@ -156,6 +164,11 @@ impl Workbench {
             merge_view,
             stash_panel,
             quick_open,
+            // 三个弹窗一律惰性构造：它们只在用户显式触发时才需要，
+            // eager 模式下也没有理由为它们付首帧代价。
+            branch_popover: None,
+            tag_dialog: None,
+            push_dialog: None,
             focus: cx.focus_handle(),
             bottom_open: true,
             last_diff_gen: 0,
@@ -322,6 +335,43 @@ impl Workbench {
                 if this.tab_host.read(cx).active_path() == blame_path {
                     this.tab_host.update(cx, |host, cx| {
                         host.set_blame_lines(blame_lines, cx);
+                    });
+                }
+            }
+
+            // P1 dialogs sync their data from the store here. They show the
+            // cached value on open and the refresh arrives asynchronously, so
+            // without this they would keep showing the snapshot from the
+            // moment they opened. Uses set_* rather than show_and_focus:
+            // the latter clears whatever filter the user is typing.
+            if let Some(popover) = this.branch_popover.clone() {
+                if popover.read(cx).open {
+                    let branches = store.read(cx).branches.clone();
+                    popover.update(cx, |p, cx| {
+                        p.set_branches(branches);
+                        cx.notify();
+                    });
+                }
+            }
+
+            if let Some(dialog) = this.tag_dialog.clone() {
+                if dialog.read(cx).open {
+                    let tags = store.read(cx).tags.clone();
+                    dialog.update(cx, |d, cx| {
+                        d.set_tags(tags);
+                        cx.notify();
+                    });
+                }
+            }
+
+            if let Some(dialog) = this.push_dialog.clone() {
+                if dialog.read(cx).open {
+                    let preview = store.read(cx).push_preview.as_ref().map(|p| (**p).clone());
+                    dialog.update(cx, |d, cx| {
+                        if let Some(p) = preview {
+                            d.apply_preview(p, false);
+                        }
+                        cx.notify();
                     });
                 }
             }
@@ -1012,6 +1062,225 @@ impl Workbench {
         modal
     }
 
+    /// 打开分支弹窗。
+    ///
+    /// 先用**当前已缓存**的分支列表立刻显示（通常已在 `attach_repo` 与
+    /// watcher 刷新中是最新的），同时发起一次异步刷新。刷新结果回到
+    /// `RepoStore.branches` 后由 `sync_modals` 回填给弹窗 —— 不在打开路径上
+    /// 同步等待 git 子进程，否则弹窗出现会有可感知的延迟。
+    fn open_branch_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let branches = self.repo_store.read(cx).branches.clone();
+        let modal = self.ensure_branch_popover(window, cx);
+        modal.update(cx, |p, cx| {
+            p.show_and_focus(branches, window, cx);
+        });
+
+        let store_entity = self.repo_store.clone();
+        store_entity.update(cx, |s, cx| {
+            StoreHandle::from_store(s).refresh_branches(cx);
+        });
+        cx.notify();
+    }
+
+    /// 打开标签弹窗。与分支弹窗同构：先显缓存再异步刷新。
+    fn open_tag_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tags = self.repo_store.read(cx).tags.clone();
+        let modal = self.ensure_tag_dialog(window, cx);
+        modal.update(cx, |d, cx| {
+            d.show_and_focus(tags, window, cx);
+        });
+
+        let store_entity = self.repo_store.clone();
+        store_entity.update(cx, |s, cx| {
+            StoreHandle::from_store(s).refresh_tags(cx);
+        });
+        cx.notify();
+    }
+
+    /// 打开推送弹窗。
+    ///
+    /// **不联网**：先用本地 refs 算一份预览立刻显示，联网刷新交给弹窗里的
+    /// 「刷新 (F)」显式触发。打开即 fetch 会在离线或 SSH 需要交互时把弹窗
+    /// 挂死两分钟，而用户正是在等它显示要推什么。
+    fn open_push_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store_entity = self.repo_store.clone();
+        store_entity.update(cx, |s, cx| {
+            StoreHandle::from_store(s).refresh_remotes(cx);
+        });
+        let modal = self.ensure_push_dialog(window, cx);
+
+        let (remotes, preview) = {
+            let store = self.repo_store.read(cx);
+            (
+                store.remotes.clone(),
+                store.push_preview.as_ref().map(|p| (**p).clone()),
+            )
+        };
+        modal.update(cx, |d: &mut PushDialogModal, cx| {
+            d.show(remotes, preview);
+            cx.notify();
+        });
+
+        // 预览异步计算，算完回填到 RepoStore；弹窗下一帧读 store 显示。
+        store_entity.update(cx, |s, cx| {
+            StoreHandle::from_store(s).load_push_preview(None, cx);
+        });
+        cx.notify();
+    }
+
+    /// 取（必要时构造）分支弹窗。
+    ///
+    /// 三个弹窗共用同一套惰性构造契约（见 struct 字段上方的三条铁律）：
+    /// 构造时只 `cx.new` + 注册订阅，**不同步触发 `repo_store.update`**；
+    /// 数据拉取由调用方在 `ensure_*` 返回之后发起。
+    fn ensure_branch_popover(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<BranchPopoverDialog> {
+        if let Some(existing) = &self.branch_popover {
+            return existing.clone();
+        }
+        let modal = cx.new(|cx| BranchPopoverDialog::with_window(window, cx));
+
+        cx.subscribe_in(
+            &modal,
+            window,
+            |this, _, event: &BranchPopoverEvent, _window, cx| {
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                match event {
+                    BranchPopoverEvent::Switch(name) => {
+                        store_entity.update(cx, |s, cx| {
+                            s.pending_writes += 1;
+                            handle.switch_branch(name.clone(), false, cx);
+                        });
+                    }
+                    BranchPopoverEvent::Create(name) => {
+                        store_entity.update(cx, |s, cx| {
+                            s.pending_writes += 1;
+                            handle.switch_branch(name.clone(), true, cx);
+                        });
+                    }
+                    BranchPopoverEvent::Delete(name) => {
+                        store_entity.update(cx, |s, cx| {
+                            s.pending_writes += 1;
+                            handle.delete_branch(name.clone(), cx);
+                        });
+                    }
+                    BranchPopoverEvent::Merge(name) => {
+                        store_entity.update(cx, |s, cx| {
+                            s.pending_writes += 1;
+                            handle.merge_branch(name.clone(), cx);
+                        });
+                    }
+                    BranchPopoverEvent::Rebase(name) => {
+                        store_entity.update(cx, |s, cx| {
+                            s.pending_writes += 1;
+                            handle.rebase_onto(name.clone(), cx);
+                        });
+                    }
+                    BranchPopoverEvent::Dismiss => {}
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+
+        self.branch_popover = Some(modal.clone());
+        modal
+    }
+
+    /// 取（必要时构造）标签弹窗。
+    fn ensure_tag_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TagDialogModal> {
+        if let Some(existing) = &self.tag_dialog {
+            return existing.clone();
+        }
+        let modal = cx.new(|cx| TagDialogModal::with_window(window, cx));
+
+        cx.subscribe_in(&modal, window, |this, _, event: &TagDialogEvent, _window, cx| {
+            let store_entity = this.repo_store.clone();
+            let handle = StoreHandle::from_store(store_entity.read(cx));
+            match event {
+                TagDialogEvent::Create { name, message } => {
+                    let (name, message) = (name.clone(), message.clone());
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.create_tag(name, message, cx);
+                    });
+                }
+                TagDialogEvent::Delete(name) => {
+                    let name = name.clone();
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.delete_tag(name, cx);
+                    });
+                }
+                TagDialogEvent::Push(name) => {
+                    let name = name.clone();
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        // 远端交给 core 的默认远端规则决定：弹窗不替用户
+                        // 猜「推哪个远端」，pin 一个会让多远端仓库出错。
+                        handle.push_tag(name, None, cx);
+                    });
+                }
+                TagDialogEvent::Dismiss => {}
+            }
+            cx.notify();
+        })
+        .detach();
+
+        self.tag_dialog = Some(modal.clone());
+        modal
+    }
+
+    /// 取（必要时构造）推送弹窗。
+    fn ensure_push_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<PushDialogModal> {
+        if let Some(existing) = &self.push_dialog {
+            return existing.clone();
+        }
+        let modal = cx.new(PushDialogModal::new_with_context);
+
+        cx.subscribe_in(&modal, window, |this, _, event: &PushDialogEvent, _window, cx| {
+            let store_entity = this.repo_store.clone();
+            let handle = StoreHandle::from_store(store_entity.read(cx));
+            match event {
+                PushDialogEvent::Push(opts) => {
+                    let opts = opts.clone();
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.push_with_options(opts, cx);
+                    });
+                }
+                PushDialogEvent::Refresh(remote) => {
+                    let remote = remote.clone();
+                    // 联网刷新：显式触发，走 fetch_and_preview。
+                    // 必须经 `update` 进入 `RepoStore` 上下文 —— 该方法要在
+                    // 实体上回填 `push_preview`。
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.fetch_and_preview(remote, cx);
+                    });
+                }
+                PushDialogEvent::Dismiss => {}
+            }
+            cx.notify();
+        })
+        .detach();
+
+        self.push_dialog = Some(modal.clone());
+        modal
+    }
+
     /// 绑定一个真实仓库并触发首轮刷新与文件监听。
     ///
     /// 换仓库时面板不重建，只换共享状态——重建会丢掉用户的栏宽调整。
@@ -1494,13 +1763,13 @@ impl Render for Workbench {
                     panel.toggle_amend(cx);
                 });
             }))
-            .on_action(cx.listener(|this, _: &Push, _window, cx| {
-                let store_entity = this.repo_store.clone();
-                let handle = StoreHandle::from_store(store_entity.read(cx));
-                store_entity.update(cx, |s, cx| {
-                    s.pending_writes += 1;
-                    handle.push(false, cx);
-                });
+            // `Cmd+Shift+P` 过去直接推送；现在改为打开推送弹窗（决策 #51）。
+            //
+            // 直接推送的问题：用户在按下之前看不到 ahead/behind、待推提交、
+            // 以及「本地已落后远端」这类关键信息，而这些恰恰决定了他该不该推。
+            // 弹窗里按回车即可完成同样的推送，成本只多一次回车。
+            .on_action(cx.listener(|this, _: &Push, window, cx| {
+                this.open_push_dialog(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Pull, _window, cx| {
                 let store_entity = this.repo_store.clone();
@@ -1518,6 +1787,36 @@ impl Render for Workbench {
                     handle.fetch(cx);
                 });
             }))
+            // ---- P1 进阶 Git 操作 ----
+            .on_action(cx.listener(|this, _: &OpenBranchPopover, window, cx| {
+                this.open_branch_popover(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenTagDialog, window, cx| {
+                this.open_tag_dialog(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenPushDialog, window, cx| {
+                this.open_push_dialog(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ContinueOperation, _window, cx| {
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                store_entity.update(cx, |s, cx| {
+                    s.pending_writes += 1;
+                    handle.continue_operation(cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &AbortOperation, _window, cx| {
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                store_entity.update(cx, |s, cx| {
+                    s.pending_writes += 1;
+                    handle.abort_operation(cx);
+                });
+            }))
+            // MergeBranch / RebaseBranch / CherryPickCommit / RevertCommit /
+            // ResetToCommit 的目标来自 GitGraph 右键菜单（选中的那个提交/分支），
+            // 作为不带参数的全局 action 无法得知目标，因此不在此处绑定。
+            // 它们由 `views/git_graph.rs` 的右键菜单直接走 StoreHandle。
             .on_action(cx.listener(|this, _: &StageSelectedLines, _window, cx| {
                 let (path, old_lines, new_lines, viewing_staged) = {
                     let d = this.diff_view.read(cx);
@@ -1723,7 +2022,69 @@ impl Render for Workbench {
             }
         }
 
+        // P1 的三个弹窗。只在**已构造且处于打开态**时挂载：
+        // 弹窗实体惰性构造，未构造时不可能打开，因此 `None` 直接等价于「不画」。
+        //
+        // 后挂的在后绘制，层级更高。三个弹窗互斥（打开一个会自己处理关闭），
+        // 因此这里的顺序只影响极端情况下的叠放，不影响正常交互。
+        for modal in [
+            self.branch_popover
+                .clone()
+                .filter(|m| m.read(cx).open)
+                .map(Modal::Branch),
+            self.tag_dialog
+                .clone()
+                .filter(|m| m.read(cx).open)
+                .map(Modal::Tag),
+            self.push_dialog
+                .clone()
+                .filter(|m| m.read(cx).open)
+                .map(Modal::Push),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            root = root.child(modal.into_overlay());
+        }
+
         root
+    }
+}
+
+/// 三个 P1 弹窗的统一包装。
+///
+/// 存在的理由：三者是三个不同的 `Entity<T>` 类型，无法直接放进同一个数组
+/// 做统一挂载。用枚举把「类型差异」收敛到一个地方，`render` 里就不必为
+/// 每个弹窗重复一遍 backdrop 的构造。
+///
+/// 遮罩的布局与 QuickOpen 完全一致（`pt(64.)` 视觉基线），刻意复用同一组
+/// 数值 —— 弹窗位置不一致是那种只有肉眼才看得出来、却会让人隐隐觉得
+/// 「界面不稳」的偏差。
+enum Modal {
+    Branch(Entity<BranchPopoverDialog>),
+    Tag(Entity<TagDialogModal>),
+    Push(Entity<PushDialogModal>),
+}
+
+impl Modal {
+    fn into_overlay(self) -> AnyElement {
+        let (id, entity): (&'static str, AnyElement) = match self {
+            Modal::Branch(e) => ("branch-popover-backdrop", e.into_any_element()),
+            Modal::Tag(e) => ("tag-dialog-backdrop", e.into_any_element()),
+            Modal::Push(e) => ("push-dialog-backdrop", e.into_any_element()),
+        };
+        div()
+            .id(id)
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(64.))
+            .child(entity)
+            .into_any_element()
     }
 }
 

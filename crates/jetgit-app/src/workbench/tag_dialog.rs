@@ -128,6 +128,28 @@ impl TagDialog {
         self.intent = TagIntent::None;
     }
 
+    /// 用最新数据替换标签列表，保留筛选与高亮。
+    ///
+    /// 与 `set_branches` 同构（见其文档）：高亮按标签名恢复而非下标，
+    /// 避免刷新后用户的下一步操作作用到另一个标签上。
+    pub fn set_tags(&mut self, tags: Vec<TagInfo>) {
+        let prev_name = self.active_name();
+        self.tags = tags;
+        let n = self.filtered().len();
+        if n == 0 {
+            self.active = 0;
+            return;
+        }
+        self.active = match prev_name {
+            Some(name) => self
+                .filtered()
+                .iter()
+                .position(|t| t.name == name)
+                .unwrap_or(0),
+            None => self.active.min(n - 1),
+        };
+    }
+
     pub fn set_query(&mut self, query: impl Into<String>) {
         self.query = query.into();
         self.active = 0;

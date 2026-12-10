@@ -123,6 +123,33 @@ impl BranchPopover {
         self.intent = BranchIntent::None;
     }
 
+    /// 用最新数据替换分支列表，**保留用户当前的筛选与高亮**。
+    ///
+    /// 与 `show_and_focus` 的区别：那个是「打开弹窗」语义，会清空查询并
+    /// 重置高亮；这个是「后台刷新回来了」语义 —— 用户可能正在输入筛选词，
+    /// 不能把它清掉。
+    ///
+    /// 高亮按**分支名**恢复而不是按下标：刷新后列表顺序可能改变
+    /// （分支被删除、上游变化导致重排），按下标恢复会悄悄跳到另一个分支上，
+    /// 而用户的下一步操作（回车/删除）正是作用在高亮项上的。
+    pub fn set_branches(&mut self, branches: Vec<BranchEntry>) {
+        let prev_name = self.active_name();
+        self.branches = branches;
+        let n = self.filtered().len();
+        if n == 0 {
+            self.active = 0;
+            return;
+        }
+        self.active = match prev_name {
+            Some(name) => self
+                .filtered()
+                .iter()
+                .position(|b| b.name == name)
+                .unwrap_or(0),
+            None => self.active.min(n - 1),
+        };
+    }
+
     pub fn set_query(&mut self, query: impl Into<String>) {
         self.query = query.into();
         self.active = 0;

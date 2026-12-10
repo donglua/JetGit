@@ -938,6 +938,23 @@ impl StoreHandle {
         );
     }
 
+    /// 删除分支（非强制）。
+    ///
+    /// 只提供 `git branch -d` 的非强制删除：未合并的分支会被 git 拒绝，
+    /// 而这正是我们想要的保护。强删需要用户明确去终端操作 —— 一次误点就
+    /// 丢掉未合并分支的风险不值得为省一次切终端而承担。
+    pub fn delete_branch(&self, name: String, cx: &mut Context<RepoStore>) {
+        self.spawn_logged_write(
+            cx,
+            move |repo| repo.run_exclusive(|| repo.delete_branch(&name, false)),
+            |outcome, store, cx| {
+                if outcome.success {
+                    StoreHandle::from_store(store).refresh_branches(cx);
+                }
+            },
+        );
+    }
+
     // ---------------------------------------------------------------- P1 进阶操作
     //
     // 以下方法全部沿用 `spawn_logged_write` 的既有形态：

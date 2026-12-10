@@ -107,6 +107,42 @@ pub mod app_actions {
             ToggleStashPanel,
         ]
     );
+
+    // RFC-004 (P1) 进阶 Git 操作。批次 B：分支 / 标签 / 推送。
+    //
+    // 仍然是每批 5 个的上限（见本模块末尾关于 SIGBUS 的说明）。
+    gpui_kit::actions!(
+        jetgit,
+        [
+            /// 打开分支弹窗（Cmd+B）。
+            OpenBranchPopover,
+            /// 打开标签弹窗。
+            OpenTagDialog,
+            /// 打开推送弹窗（Cmd+Shift+P，替代原先的直接推送）。
+            OpenPushDialog,
+            /// 把某个分支合并进当前分支。
+            MergeBranch,
+            /// 把当前分支变基到某个分支。
+            RebaseBranch,
+        ]
+    );
+
+    // 批次 C：提交级操作。
+    gpui_kit::actions!(
+        jetgit,
+        [
+            /// 摘取某个提交。
+            CherryPickCommit,
+            /// 反向应用某个提交。
+            RevertCommit,
+            /// 重置到某个提交。
+            ResetToCommit,
+            /// 继续当前进行中的操作（Rebase / Cherry-pick / Revert / Merge）。
+            ContinueOperation,
+            /// 中止当前进行中的操作。
+            AbortOperation,
+        ]
+    );
 }
 
 pub use app_actions::*;
