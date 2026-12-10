@@ -328,30 +328,32 @@ impl SearchEngine {
             .unwrap_or(4)
             .clamp(1, MAX_SEARCH_THREADS)
             .min(candidates.len());
-        let chunk_size = candidates.len().div_ceil(worker_count);
-        // 全局已命中计数：一旦到顶，所有 worker 都能立刻收手，
-        // 而不是各自把自己那一片扫完再合并。
         let found = AtomicUsize::new(0);
-
         let root = &self.root;
-        let chunks: Vec<Vec<&String>> = candidates
-            .chunks(chunk_size)
-            .map(|c| c.to_vec())
-            .collect();
+        // 用全局原子下标按文件序领任务，而不是预先静态切大块：
+        // 静态切块时第 4 块可能抢在第 1 块第二个文件之前跑完并触发 `limit`，
+        // 导致前面路径的文件被跳过、截断结果随线程调度漂移。
+        let next = AtomicUsize::new(0);
 
         let per_thread: Vec<FileScan> = std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(chunks.len());
-            for chunk in chunks {
+            let mut handles = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
                 let matcher = &matcher;
                 let found = &found;
+                let next = &next;
+                let candidates = &candidates;
                 handles.push(scope.spawn(move || {
                     let mut scan = FileScan::default();
-                    for rel in chunk {
+                    loop {
                         // 双层取消检查：令牌负责「用户又敲字了」，
                         // 计数负责「结果已经够多了」。
                         if cancel.is_cancelled() || found.load(Ordering::Relaxed) >= limit {
                             break;
                         }
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(rel) = candidates.get(idx) else {
+                            break;
+                        };
                         let Some(content) = read_searchable(root, rel) else {
                             continue;
                         };
@@ -374,34 +376,26 @@ impl SearchEngine {
 
         let mut matches = Vec::new();
         let mut files_searched = 0usize;
-        let mut truncated = false;
         for scan in per_thread {
             files_searched += scan.files_searched;
-            for item in scan.matches {
-                if matches.len() >= limit {
-                    truncated = true;
-                    break;
-                }
-                matches.push(item);
-            }
-            if truncated {
-                break;
-            }
-        }
-        // 恰好等于上限时也算截断：UI 需要提示「结果被截断」，
-        // 否则用户会以为仓库里真的只有这么多。
-        if !truncated && matches.len() >= limit {
-            truncated = true;
+            matches.extend(scan.matches);
         }
 
-        // 并行分片会打乱文件顺序；按路径与行列重排回稳定顺序，
-        // 避免同一个查询两次执行给出不同的行序。
+        // 先按路径与行列排回稳定顺序再截断：否则多线程达到 limit 时，
+        // 哪几个匹配被留下来取决于线程调度顺序。
         matches.sort_by(|a, b| {
             a.path
                 .cmp(&b.path)
                 .then_with(|| a.line_number.cmp(&b.line_number))
                 .then_with(|| a.column.cmp(&b.column))
         });
+
+        // 恰好等于上限时也算截断：UI 需要提示「结果被截断」，
+        // 否则用户会以为仓库里真的只有这么多。
+        let truncated = matches.len() >= limit;
+        if matches.len() > limit {
+            matches.truncate(limit);
+        }
 
         Ok(SearchResponse {
             matches,
@@ -1000,5 +994,23 @@ mod tests {
         assert!(!ext_matches("a/b.rs", &["ts".into()]));
         assert!(!ext_matches("noext", &["rs".into()]));
         assert!(ext_matches("noext", &[]), "空过滤放行全部");
+    }
+
+    #[test]
+    fn truncated_results_are_deterministic_across_runs() {
+        let dir = TempDir::new("trunc_det");
+        for i in 0..16 {
+            dir.write(&format!("f{i:02}.rs"), "needle\nneedle\n");
+        }
+        let eng = engine(&dir);
+        let mut q = SearchQuery::new("needle");
+        q.max_matches = 5;
+
+        let first = eng.search(&q, &CancelToken::new()).unwrap();
+        let second = eng.search(&q, &CancelToken::new()).unwrap();
+        assert!(first.truncated);
+        assert_eq!(first.matches.len(), 5);
+        assert_eq!(first.matches, second.matches);
+        assert_eq!(first.matches[0].path, "f00.rs");
     }
 }
