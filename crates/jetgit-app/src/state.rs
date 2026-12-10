@@ -359,6 +359,18 @@ impl RepoStore {
         self.repo.is_some()
     }
 
+    /// 向状态栏推送一条提示。
+    ///
+    /// 只是 [`RepoEvent::Toast`] 的薄封装：事件的消费方（`dock.rs` → `StatusBar`）
+    /// 早已就位，这里补的是「`RepoStore` 内部能直接发提示」的入口，省掉每个
+    /// 调用点都手写 `cx.emit(RepoEvent::Toast(..))`。
+    ///
+    /// 典型用途：目录选择器因缺少 `xdg-desktop-portal` 而失败时给出可读反馈，
+    /// 而不是让 Linux 用户按 `Ctrl+O` 后毫无反应。
+    pub fn toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        cx.emit(RepoEvent::Toast(msg.into()));
+    }
+
     /// 用真实仓库替换占位内容。所有派生状态一并重置。
     pub fn replace_with(&mut self, other: RepoStore) {
         *self = other;
@@ -669,7 +681,11 @@ impl StoreHandle {
             },
             move |undo, store, cx| {
                 if let Some(entry) = undo {
-                    let msg = format!("已{}（Cmd+Z 可撤销）", entry.label);
+                    let msg = format!(
+                        "已{}（{}+Z 可撤销）",
+                        entry.label,
+                        crate::platform::shortcut_hint_name()
+                    );
                     store.undo_ring.push(entry);
                     cx.emit(RepoEvent::Toast(msg));
                 } else {
@@ -757,7 +773,11 @@ impl StoreHandle {
                 })
             },
             |entry, store, cx| {
-                let msg = format!("已{}（Cmd+Z 可撤销）", entry.label);
+                let msg = format!(
+                    "已{}（{}+Z 可撤销）",
+                    entry.label,
+                    crate::platform::shortcut_hint_name()
+                );
                 store.undo_ring.push(entry);
                 cx.emit(RepoEvent::Toast(msg));
             },
@@ -837,7 +857,11 @@ impl StoreHandle {
                 })
             },
             |entry, store, cx| {
-                let msg = format!("已{}（Cmd+Z 可撤销）", entry.label);
+                let msg = format!(
+                    "已{}（{}+Z 可撤销）",
+                    entry.label,
+                    crate::platform::shortcut_hint_name()
+                );
                 store.undo_ring.push(entry);
                 cx.emit(RepoEvent::Toast(msg));
             },

@@ -1223,9 +1223,12 @@ impl Render for EditableDiff {
                         colors.text_muted
                     })
                     .child(if self.edit_dirty {
-                        "未保存改动（Cmd+S 写回）"
+                        format!(
+                            "未保存改动（{}+S 写回）",
+                            crate::platform::shortcut_hint_name()
+                        )
                     } else {
-                        "编辑区（内容已同步）"
+                        "编辑区（内容已同步）".to_string()
                     }),
             );
             right = match editor {
@@ -1423,9 +1426,12 @@ fn render_diff_toolbar(
                     colors.text_muted
                 })
                 .child(if this.edit_dirty {
-                    "保存右侧 (Cmd+S)"
+                    format!(
+                        "保存右侧 ({}+S)",
+                        crate::platform::shortcut_hint_name()
+                    )
                 } else {
-                    "已保存"
+                    "已保存".to_string()
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
                     if !this.edit_dirty || this.path.is_empty() {

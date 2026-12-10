@@ -2167,6 +2167,21 @@ fn this_tab_id(tab_host: &Entity<TabHost>) -> EntityId {
     tab_host.entity_id()
 }
 
+/// 目录选择器失败时给用户看的文案。
+///
+/// 抽成纯函数是为了可测：真实调用点需要 GPUI `Context`（`toast` 发事件），
+/// 而本仓库的测试全是普通 `#[test]`，不建 GPUI 上下文。
+///
+/// 文案必须把 Linux 的具体依赖说清楚：缺 `xdg-desktop-portal` 时
+/// `prompt_for_paths` 返回错误，原来的 `if let Ok(Ok(Some(..)))` 会把它吞掉，
+/// 用户按 `Ctrl+O` 毫无反应，无法判断是坏了还是自己没按对。
+fn path_picker_failure_message(reason: &str) -> String {
+    format!(
+        "无法打开目录选择器：{reason}（Linux 需安装 xdg-desktop-portal \
+         及桌面后端，如 xdg-desktop-portal-gtk）"
+    )
+}
+
 // ---------------------------------------------------------------------------
 // 面板的可停靠实现
 // ---------------------------------------------------------------------------
@@ -2350,19 +2365,42 @@ impl Render for Workbench {
                 });
                 cx.notify();
             }))
-            .on_action(cx.listener(|_this, _: &OpenRepo, _window, cx| {
+            .on_action(cx.listener(|this, _: &OpenRepo, _window, cx| {
                 let rx = cx.prompt_for_paths(PathPromptOptions {
                     files: false,
                     directories: true,
                     multiple: false,
                     prompt: Some(SharedString::from("选择 Git 仓库目录")),
                 });
+                // 三路匹配不能塌缩成 `if let Ok(Ok(Some(..)))`：
+                // 那样 `Ok(Err(e))` 会被静默丢弃，Linux 上缺 `xdg-desktop-portal`
+                // 时用户按 `Ctrl+O` 会毫无反应，无从判断是没反应还是坏了。
+                //
+                // 必须用 `WeakEntity` 而非 `Entity`：`this.update` 之后窗口可能已
+                // 释放 `RepoStore`，而 `Entity::update` 遇到已释放实体会 `unwrap`
+                // panic（release 下 `panic = "abort"` 就是整个进程退出）。
+                // `WeakEntity::update` 返回 `Result`，实体没了就静默跳过——
+                // 提示发不出去也不算故障。
+                let store = this.repo_store.downgrade();
                 cx.spawn(async move |this, cx| {
-                    if let Ok(Ok(Some(paths))) = rx.await {
-                        if let Some(dir) = paths.into_iter().next() {
-                            let _ = this.update(cx, |_, cx| {
-                                cx.emit(WorkbenchEvent::OpenRepo(dir));
-                            });
+                    match rx.await {
+                        Ok(Ok(Some(paths))) => {
+                            if let Some(dir) = paths.into_iter().next() {
+                                let _ = this.update(cx, |_, cx| {
+                                    cx.emit(WorkbenchEvent::OpenRepo(dir));
+                                });
+                            }
+                        }
+                        // 用户主动取消：合法意图，静默返回，不弹提示。
+                        Ok(Ok(None)) => {}
+                        Ok(Err(err)) => {
+                            let msg = path_picker_failure_message(&err.to_string());
+                            let _ = store.update(cx, |s, cx| s.toast(msg, cx));
+                        }
+                        Err(err) => {
+                            // 分发给后台任务的那一侧失败（极少见），同样要说清楚。
+                            let msg = path_picker_failure_message(&err.to_string());
+                            let _ = store.update(cx, |s, cx| s.toast(msg, cx));
                         }
                     }
                 })
@@ -2760,7 +2798,10 @@ impl Render for Workbench {
                         div()
                             .text_xs()
                             .text_color(colors.text_muted)
-                            .child("或按 Cmd+O 选择其它目录"),
+                            .child(format!(
+                                "或按 {}+O 选择其它目录",
+                                crate::platform::shortcut_hint_name()
+                            )),
                     ),
             );
         }
@@ -2871,6 +2912,21 @@ mod tests {
         assert!(LEFT_DOCK_WIDTH > px(120.), "左栏不能窄到看不见文件名");
         assert!(LEFT_DOCK_WIDTH < px(600.), "左栏不能宽到挤掉主区");
         assert!(BOTTOM_DOCK_HEIGHT > px(80.), "底栏至少要能看几行日志");
+    }
+
+    /// 目录选择器失败必须给出可操作的信息，不能是个「失败了」。
+    #[test]
+    fn path_picker_failure_names_the_missing_linux_dependency() {
+        let msg = path_picker_failure_message("no portal");
+
+        // 原始原因要原样带出，否则用户没法搜索。
+        assert!(msg.contains("no portal"), "必须保留底层错误原文：{msg}");
+        // 修复动作要能直接照做。
+        assert!(msg.contains("xdg-desktop-portal"), "必须点名缺的组件：{msg}");
+        assert!(
+            msg.contains("xdg-desktop-portal-gtk"),
+            "必须给出一个具体可安装的后端包名：{msg}"
+        );
     }
 
     #[test]

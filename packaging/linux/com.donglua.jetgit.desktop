@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=JetGit
+GenericName=Git Client
+Comment=Lightweight Git workbench
+Exec=jetgit %f
+Icon=jetgit
+Terminal=false
+Categories=Development;RevisionControl;
+# 必须与 WindowOptions.app_id（crates/jetgit-app/src/main.rs 的 APP_ID）以及
+# 本文件名 com.donglua.jetgit.desktop 三者严格一致，否则 Wayland 合成器
+# 匹配不到应用身份，任务栏会显示占位图标而不是 JetGit 图标。
+StartupWMClass=com.donglua.jetgit
+# %f 传本地路径，%u 会传 file:// URI —— 后者直接当路径用打不开含空格的目录。
+MimeType=inode/directory;
+Keywords=git;vcs;scm;repository;diff;commit;

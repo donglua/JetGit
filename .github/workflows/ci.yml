@@ -91,6 +91,77 @@ jobs:
       - name: Run jetgit-core tests
         run: cargo test -p jetgit-core
 
+  jetgit-app-linux:
+    name: jetgit-app Build & Test (Linux)
+    # **必须是 `ubuntu-22.04`，不是 `ubuntu-latest`。**
+    #
+    # 门禁要证明的是「产出的二进制能在 Debian 12 / Ubuntu 22.04 上跑」。
+    # glibc 是向后兼容而非向前兼容：在 24.04（glibc 2.39）上编出的二进制
+    # 到 22.04 会直接报 `GLIBC_2.39 not found`；反过来在 22.04（glibc 2.35）
+    # 上编出的能跑遍 22.04 及更新的发行版。
+    #
+    # **迁移窗口（已核实，勿当作永久方案）**：GitHub 自 2026-09-17 起弃用
+    # Ubuntu 22 镜像（排队变慢），2027-04-17 完全停止支持，并在 2027 年
+    # 3/4 月安排 brownout 故意让 `ubuntu-22.04` job 失败。
+    # 见 https://github.com/actions/runner-images/issues/14254
+    # 到期前的迁移方向见 `docs/LINUX.md`「CI 镜像迁移」一节。
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: ${{ hashFiles('Cargo.lock') }}-linux
+
+      # 依赖集按 `gpui-pre-linux 0.3.16` 反推：默认同时启用 `wayland` 与
+      # `x11`，两者都拉 `gpui_wgpu`，因此要 fonts + xkb + wayland + dbus
+      # + Vulkan 运行库。Zed 自身脚本里的 `libgit2-dev` / `libasound2-dev`
+      # / WebRTC 依赖本项目用不到，不装。
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config \
+            libfontconfig1-dev libfreetype-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libdbus-1-dev libssl-dev libvulkan1 mesa-vulkan-drivers
+
+      # `jetgit-core` 先跑，拿秒级反馈；GUI 在后。
+      - name: Run jetgit-core clippy & tests
+        run: |
+          cargo clippy -p jetgit-core --all-targets -- -D warnings
+          cargo test -p jetgit-core
+
+      # `jetgit-app` 的测试全部是普通 `#[test]`（实测 0 处 `#[gpui::test]`），
+      # 不需要显示服务器，因此这里不装 xvfb。若将来引入 `#[gpui::test]`，
+      # 本 job 会在此步失败——届时需要补 xvfb 或改回 macOS 单独跑。
+      - name: Run jetgit-app clippy & tests
+        run: |
+          cargo clippy -p jetgit-app --all-targets -- -D warnings
+          cargo test -p jetgit-app
+
+      # 只做编译冒烟，不产出分发件——打包与发布归属 release.yml。
+      - name: Smoke-build release binary
+        run: cargo build -p jetgit-app --release
+
+      # 脚本语法静态检查，防止 sh 语法错误进到 release 流水线才暴露。
+      #
+      # **必须一个文件一条命令**：`bash -n a.sh b.sh` 只校验第一个文件，
+      # 第二个被静默忽略（实测：`bash -n good.sh bad.sh` 退出码 0）。
+      # 写成一行会让 `package_macos.sh` 的语法错误完全逃过门禁。
+      - name: Check packaging scripts syntax
+        run: |
+          bash -n scripts/package_linux.sh
+          bash -n scripts/package_macos.sh
+
   jetgit-app:
     name: jetgit-app Test & Clippy (GPUI)
     runs-on: macos-latest

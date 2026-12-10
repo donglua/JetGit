@@ -197,6 +197,73 @@ pub fn colors(_cx: &App) -> JetGitColors {
     JetGitColors::darcula()
 }
 
+/// 全部候选等宽字体都缺失时的兜底族名。
+///
+/// `.SystemUIFont` 是 GPUI 约定的系统 UI 字体哨兵名（见 `Font::default()`），
+/// 任何平台都能解析到。它不是等宽字体——但「比例字体」远好过「解析失败 panic」
+/// 或「整个界面错位到不可读」。
+pub const FALLBACK_SYSTEM_FONT: &str = ".SystemUIFont";
+
+/// 纯选择逻辑：按候选表顺序返回首个已安装的等宽字体。
+///
+/// **刻意不接收 `App` / `Window`**：GPUI 的 `resolve_font` 需要 `App` 上下文，
+/// 而 Linux CI 上没有显示服务器（实测 `jetgit-app` 全部 310 处测试都是普通
+/// `#[test]`）。把「怎么判断是否安装」抽成 `is_installed` 闭包后，选择逻辑
+/// 就能用一个 mock 闭包完整覆盖，不依赖任何平台状态。
+///
+/// 候选表全不命中时返回 [`FALLBACK_SYSTEM_FONT`]，绝不 panic——release 构建
+/// 带 `panic = "abort"`，这里 panic 等于进程直接退出。
+pub fn pick_mono_font<F>(candidates: &[&'static str], mut is_installed: F) -> &'static str
+where
+    F: FnMut(&str) -> bool,
+{
+    candidates
+        .iter()
+        .copied()
+        .find(|name| is_installed(name))
+        .unwrap_or(FALLBACK_SYSTEM_FONT)
+}
+
+/// 进程级缓存：字体集在跑期内不变，探测只做一次。
+///
+/// 探测要枚举/查询平台字体，成本以百毫秒计；而这是启动路径上的活。
+/// `OnceLock` 让重复调用退化为一次原子读。
+static MONO_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// 判断某个候选族名在当前平台是否**真的**安装。
+///
+/// ## 为什么用哨兵对比而不是枚举字体
+///
+/// `TextSystem::all_font_names()` 会枚举全机字体，实测在 macOS 上让
+/// `ui_kit_init` 从约 5 ms 涨到约 75 ms——这是启动路径上的纯负担，而字体集
+/// 在跑期内不变，只为一次判断付这个代价不值得。
+///
+/// `resolve_font` 的回落语义正好可以用：缺失的族名**不会报错**，会被解析到
+/// `fallback_font_stack` 中的某个字体，只有连 fallback 全部失败时才 panic。
+/// 于是「候选族名解析出的 `FontId`」与「必然不存在的哨兵族名解析出的
+/// `FontId`」**相同**，即说明该候选未安装。
+///
+/// ## 关于「无字体环境会 panic」
+///
+/// 若平台连一个可用字体都没有，`resolve_font` 会 panic（release 下
+/// `panic = "abort"` 即进程退出）。此时 GPUI 在首次文本排版时同样会 panic——
+/// 本探测只是让失败**更早、更容易定位**，并没有新增一种失败场景。
+pub fn mono_font_family(cx: &App) -> &'static str {
+    // `get_or_init` 返回 `&&'static str`，return 位置的 deref coercion 会把它
+    // 收成 `&'static str`，无需显式 `*`（`clippy::explicit_auto_deref`）。
+    MONO_FONT.get_or_init(|| {
+        let text_system = cx.text_system();
+
+        // 哨兵：这个名字不可能真实存在。它的 FontId 代表「解析失败后的 fallback」。
+        // 这一次调用同时完成了字体表的一次性初始化，后续候选查询全部命中缓存。
+        let missing_id = text_system.resolve_font(&font("__jetgit_nonexistent_font__"));
+
+        pick_mono_font(crate::platform::mono_font_families(), |name| {
+            text_system.resolve_font(&font(name)) != missing_id
+        })
+    })
+}
+
 /// 在 `gpui_kit::init(cx)` 之后调用，把 Darcula 色板与字体装进 GPUI 全局主题。
 ///
 /// 分两步且顺序固定：
@@ -207,6 +274,10 @@ pub fn colors(_cx: &App) -> JetGitColors {
 ///    不会让 `colors` / `tokens` / Base 投影三者漂移的写路径。
 pub fn install(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
+
+    // 字体探测必须在进 `Theme::update` 之前完成：那个闭包是 `'static` 的，
+    // 而探测需要 `&App`。探测结果进程内缓存，重复调用只是一次原子读。
+    let mono_family = mono_font_family(cx);
 
     let palette = JetGitColors::darcula();
     Theme::update(cx, move |theme| {
@@ -232,7 +303,12 @@ pub fn install(cx: &mut App) {
         // 等宽字体：Darcula 观感的关键是「代码用等宽、界面用系统字」。
         // 不内置中文字体：避免把几 MB 字体打进包体，
         // 因此中文走系统字体回退。
-        theme.mono_font_family = "Menlo".into();
+        //
+        // 族名不写死：macOS 用 Menlo，Linux 没有事实标准（原硬编码 "Menlo"
+        // 在 Linux 上会让候选族名全部落空，最终回落成比例字体，代码、Diff
+        // 行号、拓扑泳道与 Blame 列全部错位）。候选表见
+        // `platform::mono_font_families()`。
+        theme.mono_font_family = mono_family.into();
         theme.mono_font_size = px(13.);
         theme.font_size = px(13.);
     });
@@ -276,6 +352,51 @@ pub fn status_glyph(kind: jetgit_core::git::status::FileStatusKind) -> &'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- 等宽字体选择（纯函数，无显示服务器亦可跑） ----
+
+    /// 按候选顺序取首个已安装项。这是 Linux 上「不再回落成比例字体」的关键。
+    #[test]
+    fn pick_mono_font_takes_first_installed_candidate() {
+        let picked = pick_mono_font(&["Menlo", "Monaco", "Courier New"], |name| name == "Monaco");
+        assert_eq!(picked, "Monaco");
+
+        // 两个都装了必须取表里靠前的那个，顺序即优先级。
+        let picked = pick_mono_font(&["Menlo", "Monaco"], |_| true);
+        assert_eq!(picked, "Menlo");
+    }
+
+    /// 全不命中时回退系统字体，绝不 panic。
+    ///
+    /// release 带 `panic = "abort"`，这里 panic 等于进程直接退出，
+    /// 因此「回落」是本函数的硬约束而非可选项。
+    #[test]
+    fn pick_mono_font_falls_back_when_nothing_installed() {
+        let picked = pick_mono_font(&["Menlo", "Monaco"], |_| false);
+        assert_eq!(picked, FALLBACK_SYSTEM_FONT);
+        assert_eq!(picked, ".SystemUIFont");
+    }
+
+    #[test]
+    fn pick_mono_font_handles_empty_candidate_list() {
+        let picked = pick_mono_font(&[], |_| true);
+        assert_eq!(picked, FALLBACK_SYSTEM_FONT);
+    }
+
+    /// 探测必须真的按平台候选表走，而不是写死某一族名。
+    #[test]
+    fn pick_mono_font_over_platform_candidates() {
+        let candidates = crate::platform::mono_font_families();
+
+        // 模拟「只有最后一个候选可用」，必须原样返回它而不是回退。
+        let last = *candidates.last().expect("候选表非空");
+        let picked = pick_mono_font(candidates, |name| name == last);
+        assert_eq!(picked, last);
+
+        // 模拟「一个都没装」，必须回退。
+        let picked = pick_mono_font(candidates, |_| false);
+        assert_eq!(picked, FALLBACK_SYSTEM_FONT);
+    }
 
     /// 色板必须覆盖全部 Git 状态，不能有分支漏掉（漏掉会落到编译器错误，
     /// 但这条测试锁住「新增状态时记得补颜色」的意图）。

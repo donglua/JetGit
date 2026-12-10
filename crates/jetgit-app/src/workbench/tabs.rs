@@ -1281,7 +1281,10 @@ impl Render for TabHost {
                     div()
                         .text_sm()
                         .text_color(colors.text_muted)
-                        .child("从左侧选择一个文件，或用 Cmd+P 快速打开"),
+                        .child(format!(
+                            "从左侧选择一个文件，或用 {}+P 快速打开",
+                            crate::platform::shortcut_hint_name()
+                        )),
                 );
         }
 

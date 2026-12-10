@@ -254,7 +254,10 @@ impl Render for StatusBar {
                     .bg(colors.diff_hunk_bg)
                     .text_xs()
                     .text_color(colors.accent)
-                    .child("撤销回滚 (Cmd+Z)")
+                    .child(format!(
+                        "撤销回滚 ({}+Z)",
+                        crate::platform::shortcut_hint_name()
+                    ))
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(StatusBarEvent::UndoDiscard);
                     })),

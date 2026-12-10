@@ -29,6 +29,17 @@ use jetgit_app::workbench::{Workbench, WorkbenchEvent};
 use jetgit_core::session::{SessionStore, WindowBoundsSnapshot};
 use jetgit_core::RepoWriteQueue;
 
+/// 应用标识。
+///
+/// 三处必须逐字一致，否则 Wayland 下任务栏图标与窗口分组会失效：
+/// 1. 这里的 `WindowOptions.app_id`；
+/// 2. `packaging/linux/com.donglua.jetgit.desktop` 的**文件名**；
+/// 3. 同一 `.desktop` 文件里的 `StartupWMClass`。
+///
+/// 取值沿用 macOS `CFBundleIdentifier`（`packaging/macos/Info.plist`），
+/// 两个平台的「应用身份」保持同一个反向域名。
+const APP_ID: &str = "com.donglua.jetgit";
+
 /// 应用级共享运行时：多窗口注册表 + 共享写队列 + 会话存储。
 struct AppRuntime {
     session_store: Arc<SessionStore>,
@@ -158,6 +169,10 @@ fn open_repo_window(repo_path: PathBuf, runtime: Rc<AppRuntime>, cx: &mut App) {
             title: Some(SharedString::from("JetGit")),
             ..Default::default()
         }),
+        // Wayland 合成器靠 `app_id` 关联应用图标与任务栏分组；缺失时任务栏
+        // 只显示占位图标。必须与 `packaging/linux/com.donglua.jetgit.desktop`
+        // 的文件名严格一致，否则匹配不上。macOS 忽略该字段。
+        app_id: Some(APP_ID.to_string()),
         ..Default::default()
     };
 
@@ -279,7 +294,13 @@ fn open_empty_window_for(
     runtime: Rc<AppRuntime>,
     cx: &mut App,
 ) {
-    gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+    // 空窗口同样要带 `app_id`：否则从「未打开仓库」状态启动时，
+    // Wayland 下这个窗口就没有应用身份，任务栏图标与分组都会丢。
+    let options = WindowOptions {
+        app_id: Some(APP_ID.to_string()),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, move |window, cx| {
         let view = cx.new(|cx| {
             let mut wb = Workbench::new(window, cx);
             wb.pending_init_root = pending_init_root.clone();

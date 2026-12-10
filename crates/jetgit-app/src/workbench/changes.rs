@@ -380,7 +380,10 @@ impl ChangesPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder("输入提交信息 (Cmd+Enter 提交)")
+            TextareaState::new(window, cx).placeholder(format!(
+                "输入提交信息 ({}+Enter 提交)",
+                crate::platform::shortcut_hint_name()
+            ))
         });
         cx.subscribe(&input, |this, state, event: &InputEvent, cx| match event {
             InputEvent::Change => {

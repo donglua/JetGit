@@ -35,6 +35,51 @@ impl PrimaryModifier {
     }
 }
 
+/// 用户可见文案里的主修饰键名称（不含 `+`）。
+///
+/// **为什么不复用 [`PrimaryModifier::label`]**：`label()` 返回的是画在快捷键
+/// 芯片里的符号（`"⌘"` / `"Ctrl+"`），而界面文案一直是 `"Cmd+Z"` 这种拼法。
+/// macOS 既有文案逐字为 `"Cmd+Z"`，若改用 `label()` 会变成 `"⌘+Z"`——
+/// 那是文案回归，不是平台化。因此这里独立给出 `"Cmd"` / `"Ctrl"`，
+/// 保证 macOS 输出与改动前逐字一致。
+///
+/// 用法：`format!("{}+Z 可撤销", platform::shortcut_hint_name())`。
+pub const fn shortcut_hint_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    }
+}
+
+/// 当前平台的等宽字体候选表，按优先级排列。
+///
+/// 每一档都是该平台**默认安装**的等宽族：macOS 的 Menlo、Windows 的
+/// Consolas 都是系统自带；Linux 没有事实标准，因此给四个候选覆盖
+/// Debian/Ubuntu、Fedora/Arch 与 CJK 混排场景。
+///
+/// 真实选择由 [`crate::ui_kit::theme::pick_mono_font`] 按「首个已安装」完成，
+/// 这里只负责给出候选顺序，不做任何探测——保持纯函数，便于单测。
+pub const fn mono_font_families() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        &["Menlo", "Monaco", "Courier New"]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        &["Consolas", "Cascadia Mono", "Courier New"]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        &[
+            "DejaVu Sans Mono",
+            "Noto Sans Mono",
+            "Liberation Mono",
+            "Ubuntu Mono",
+        ]
+    }
+}
+
 /// 把路径归一化成「相对路径 + `/` 分隔」的仓库内表示。
 ///
 /// 三件必须处理的事：
@@ -171,5 +216,40 @@ mod tests {
         assert!(is_git_internal(".git/objects/ab/cdef"));
         assert!(!is_git_internal("src/.gitignore"));
         assert!(!is_git_internal("git/mod.rs"));
+    }
+
+    #[test]
+    fn shortcut_hint_name_matches_platform() {
+        // macOS 文案历来是 "Cmd+Z"，其它平台应为 "Ctrl+Z"。
+        // 这条断言守住「平台化不能顺带改掉 macOS 的字面文案」。
+        let expected = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        assert_eq!(shortcut_hint_name(), expected);
+
+        // 与 `PrimaryModifier::label()` 刻意不同：后者是快捷键芯片里的符号。
+        // 若哪天有人把两者合并，macOS 文案会变成 "⌘+Z"，这里会先红。
+        if cfg!(target_os = "macos") {
+            assert_ne!(shortcut_hint_name(), PrimaryModifier::current().label());
+        }
+    }
+
+    #[test]
+    fn mono_font_families_are_non_empty_and_platform_appropriate() {
+        let families = mono_font_families();
+        assert!(!families.is_empty(), "候选表为空会让探测无条件回退系统字体");
+
+        if cfg!(target_os = "macos") {
+            assert_eq!(families[0], "Menlo", "macOS 首选必须是 Menlo 以保持既有渲染");
+        } else if cfg!(target_os = "windows") {
+            assert_eq!(families[0], "Consolas");
+        } else {
+            assert_eq!(
+                families[0], "DejaVu Sans Mono",
+                "Linux 上 DejaVu 安装率最高，应作首选"
+            );
+            assert!(
+                !families.contains(&"Menlo"),
+                "Linux 无 Menlo，候选表里出现它只会在探测时白跑一次"
+            );
+        }
     }
 }

@@ -44,6 +44,11 @@ pub mod prelude {
     // platform::* 导出到 gpui 根命名空间。
     pub use gpui_kit::{point, uniform_list, AnyWindowHandle, TaskExt as _, TitlebarOptions, WindowBounds};
 
+    // 字体构造与字体描述。只有 `ui_kit/theme.rs` 的等宽字体探测用到：
+    // 需要 `font(name)` 造一个 `Font` 交给 `TextSystem::resolve_font`
+    // 判断该族名是否真的安装（见 `theme::mono_font_family`）。
+    pub use gpui_kit::{font, Font};
+
     // 组件库。只放业务代码实际用到的。
     pub use gpui_kit::component::button::{Button, ButtonVariants as _};
     // `PanelHandle` 必须显式放行：dock 的 `DockLayout::panel()` 与
