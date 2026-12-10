@@ -283,6 +283,84 @@ impl GitRepo {
         page.has_more = has_more;
         Ok(page)
     }
+
+    /// 取单个提交的完整变更（多文件 Diff）。
+    ///
+    /// `--format=` 置空是为了只留 Diff 正文：默认的 `commit <oid>` 头与
+    /// 缩进的提交消息会被 `parse_unified_diff` 当成文件头垃圾吞进上一个
+    /// 文件的 `raw_headers`，虽然不影响 Hunk，但会污染预览。
+    ///
+    /// 根提交（无 parent）与合并提交都由 `git show` 自行处理：
+    /// 前者与空树比对，后者默认输出 combined diff（我们用 `-m` 的替代
+    /// `--first-parent` 语义会让用户困惑，因此保持 git 默认行为）。
+    pub fn commit_diffs(&self, oid: &str) -> Result<Vec<crate::git::diff::FileDiff>> {
+        let out = self.run_logged(&[
+            "show",
+            "--no-color",
+            "--no-ext-diff",
+            "--format=",
+            "--unified=3",
+            oid,
+        ])?;
+        if !out.success {
+            return Err(GitError::CommandFailed {
+                code: out.exit_code,
+                stderr: out.stderr,
+            });
+        }
+        Ok(crate::git::diff::parse_unified_diff(&out.stdout))
+    }
+
+    /// 单个文件的历史（含重命名追踪）。
+    ///
+    /// `--follow` 让重命名前后的提交都归属到同一文件；代价是它只能作用于
+    /// **单个路径**，因此这里不接受 pathspec 列表。
+    /// `--follow` 与 `--skip` 共存时 git 的分页语义仍然成立（先跟随后跳过），
+    /// 实测与普通 `log` 的 skip 一致。
+    pub fn file_history(&self, rel_path: &str, skip: usize, limit: usize) -> Result<HistoryPage> {
+        let limit = if limit == 0 { 200 } else { limit };
+        let format = format!(
+            "--pretty=format:%H{sep}%P{sep}%D{sep}%s{sep}%an{sep}%at{rec}",
+            sep = FIELD_SEP,
+            rec = RECORD_SEP
+        );
+        let skip_arg = format!("--skip={skip}");
+        // 多取 1 条精确判断是否还有下一页，与 `history_page` 同一策略。
+        let limit_arg = format!("--max-count={}", limit + 1);
+
+        let out = self.run_logged(&[
+            "log",
+            "--follow",
+            "--topo-order",
+            &skip_arg,
+            &limit_arg,
+            &format,
+            "--",
+            rel_path,
+        ])?;
+
+        // 空仓库 / 文件从未提交过：git 报「路径不存在」，这是正常空结果。
+        if !out.success {
+            if out.stderr.contains("does not have any commits")
+                || out.stderr.contains("ambiguous argument 'HEAD'")
+                || out.stderr.contains("unknown revision")
+                || out.stderr.contains("no such path")
+            {
+                return Ok(HistoryPage::default());
+            }
+            return Err(GitError::CommandFailed {
+                code: out.exit_code,
+                stderr: out.stderr,
+            });
+        }
+
+        let mut commits = parse_log_output(&out.stdout);
+        let has_more = commits.len() > limit;
+        commits.truncate(limit);
+        let mut page = assign_lanes(&commits);
+        page.has_more = has_more;
+        Ok(page)
+    }
 }
 
 #[cfg(test)]
@@ -557,5 +635,116 @@ mod tests {
             "合流后不应再有残留泳道: {:?}",
             root_row.incoming_edges
         );
+    }
+
+    /// 单个提交的 Diff 必须只包含该提交自己的改动，且不含提交消息头。
+    #[test]
+    fn commit_diffs_returns_only_that_commits_changes() {
+        let r = TempRepo::new("commit_diff");
+        r.write_commit("a.txt", "one\n", "first");
+        r.write_commit("a.txt", "one\ntwo\n", "second");
+        r.write_commit("b.txt", "brand new\n", "third");
+
+        let repo = GitRepo::open(&r.dir).unwrap();
+        let head = &repo.history_page(0, 1).unwrap().rows[0].oid;
+
+        let diffs = repo.commit_diffs(head).unwrap();
+        assert_eq!(diffs.len(), 1, "第三次提交只碰了 b.txt");
+        assert_eq!(diffs[0].new_path, "b.txt");
+        assert_eq!(diffs[0].stats(), (1, 0), "应是一行新增");
+
+        // 第二个提交只改 a.txt。
+        let second = &repo.history_page(1, 1).unwrap().rows[0].oid;
+        let diffs2 = repo.commit_diffs(second).unwrap();
+        assert_eq!(diffs2.len(), 1);
+        assert_eq!(diffs2[0].new_path, "a.txt");
+    }
+
+    /// 根提交（无 parent）也要能出 Diff。
+    #[test]
+    fn commit_diffs_handles_root_commit() {
+        let r = TempRepo::new("root_diff");
+        r.write_commit("root.txt", "hello\n", "root only");
+        let repo = GitRepo::open(&r.dir).unwrap();
+        let root_oid = &repo.history_page(0, 10).unwrap().rows[0].oid;
+        let diffs = repo.commit_diffs(root_oid).unwrap();
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].new_path, "root.txt");
+    }
+
+    /// 不存在的 oid 必须失败而不是静默返回空 Diff。
+    #[test]
+    fn commit_diffs_unknown_oid_errors() {
+        let r = TempRepo::new("bad_oid");
+        r.write_commit("a.txt", "1\n", "init");
+        let repo = GitRepo::open(&r.dir).unwrap();
+        assert!(repo
+            .commit_diffs("0000000000000000000000000000000000000000")
+            .is_err());
+    }
+
+    /// 文件历史只应包含碰过该文件的提交，按时间倒序。
+    #[test]
+    fn file_history_filters_to_touching_commits() {
+        let r = TempRepo::new("file_hist");
+        r.write_commit("a.txt", "one\n", "touch a");
+        r.write_commit("b.txt", "one\n", "touch b");
+        r.write_commit("a.txt", "two\n", "touch a again");
+
+        let repo = GitRepo::open(&r.dir).unwrap();
+        let page = repo.file_history("a.txt", 0, 50).unwrap();
+        assert_eq!(page.rows.len(), 2, "只有两次提交碰过 a.txt");
+        assert_eq!(page.rows[0].summary, "touch a again", "应是最新的在前");
+        assert_eq!(page.rows[1].summary, "touch a");
+        assert!(!page.has_more);
+    }
+
+    /// 文件历史的分页语义。
+    #[test]
+    fn file_history_paginates() {
+        let r = TempRepo::new("file_hist_page");
+        for i in 0..4 {
+            r.write_commit("a.txt", &format!("{i}\n"), &format!("c{i}"));
+        }
+        let repo = GitRepo::open(&r.dir).unwrap();
+
+        let first = repo.file_history("a.txt", 0, 2).unwrap();
+        assert_eq!(first.rows.len(), 2);
+        assert_eq!(first.rows[0].summary, "c3");
+        assert!(first.has_more);
+
+        let second = repo.file_history("a.txt", 2, 2).unwrap();
+        assert_eq!(second.rows.len(), 2);
+        assert_eq!(second.rows[0].summary, "c1");
+        assert!(!second.has_more);
+    }
+
+    /// 从未提交过的路径应返回空页而不是报错（未跟踪文件要能打开历史面板）。
+    #[test]
+    fn file_history_for_unknown_path_is_empty() {
+        let r = TempRepo::new("file_hist_missing");
+        r.write_commit("a.txt", "1\n", "init");
+        let repo = GitRepo::open(&r.dir).unwrap();
+        let page = repo.file_history("never-existed.txt", 0, 10).unwrap();
+        assert!(page.rows.is_empty());
+    }
+
+    /// `--follow` 必须把重命名前后的提交都算进同一文件的历史。
+    #[test]
+    fn file_history_follows_renames() {
+        let r = TempRepo::new("file_hist_rename");
+        r.write_commit("old_name.txt", "content\n", "before rename");
+        r.git(&["mv", "old_name.txt", "new_name.txt"]);
+        r.git(&["commit", "-m", "rename file"]);
+        r.write_commit("new_name.txt", "content\nmore\n", "after rename");
+
+        let repo = GitRepo::open(&r.dir).unwrap();
+        let page = repo.file_history("new_name.txt", 0, 50).unwrap();
+        let summaries: Vec<&str> = page.rows.iter().map(|r| r.summary.as_str()).collect();
+        assert!(
+            summaries.contains(&"before rename"),
+            "重命名前的提交应被 --follow 追踪到: {summaries:?}"
+        );
+        assert!(summaries.contains(&"after rename"));
     }
 }

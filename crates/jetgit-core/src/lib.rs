@@ -15,9 +15,10 @@ pub mod write_queue;
 
 pub use error::{GitError, Result};
 pub use git::{
-    assign_lanes, build_merge_regions, parse_log_output, BranchEntry, CommandOutcome,
-    ConflictResolution, GraphEdge, GraphRow, HistoryPage, MergeFile, MergeRegion,
-    MergeRegionKind, RawCommit, align_file_diff, inline_spans, AlignedDiffRow, AlignedRowKind, AlignedSideCell,
+    assign_lanes, build_merge_regions, parse_blame_porcelain, parse_log_output,
+    parse_stash_list, BranchEntry, BlameLine, CommandOutcome, ConflictResolution, GraphEdge,
+    GraphRow, HistoryPage, MergeFile, MergeRegion, MergeRegionKind, RawCommit, StashEntry,
+    align_file_diff, inline_spans, AlignedDiffRow, AlignedRowKind, AlignedSideCell,
     InlineSpan, build_partial_patch, parse_porcelain_v2_z, parse_unified_diff, resolve_git_program,
     select_by_file_lines, select_entire_file, select_entire_hunk, BranchInfo, DiffHunk, DiffLine,
     DiffLineKind, FileDiff, FileStatusEntry, FileStatusKind, GitRepo, LineSelection, PatchDirection,
