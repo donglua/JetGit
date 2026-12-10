@@ -77,6 +77,11 @@ pub fn language_for_path(path: &str) -> Option<&'static str> {
         // java / swift 带 `tags.scm`；kotlin 只有高亮。
         "java" => "java",
         "swift" => "swift",
+        // kotlin 高亮在可选 feature 后（实测 +5.54 MB，超门禁 13 倍）。
+        // feature 关闭时**必须**返回 None：映射出一个没编译进来的语法名，
+        // `EditorState::language("kotlin")` 会拿到空语法表，表现为
+        // 「能打开但永远不高亮」——比老实退化成纯文本更难排查。
+        #[cfg(feature = "kotlin-highlight")]
         "kt" | "kts" => "kotlin",
         // 无专用语法时的合理回退：纯文本比乱高亮好。
         // dart 暂缓（决策 #9）：gpui-kit 0.13 无对应 feature，不在此映射，
@@ -190,8 +195,18 @@ mod tests {
     fn second_batch_languages_are_highlighted() {
         assert_eq!(language_for_path("Main.java"), Some("java"));
         assert_eq!(language_for_path("App.swift"), Some("swift"));
-        assert_eq!(language_for_path("Main.kt"), Some("kotlin"));
-        assert_eq!(language_for_path("build.gradle.kts"), Some("kotlin"));
+        // kotlin 在可选 feature 后（实测 +5.54 MB）：默认关闭时如实退化成
+        // 纯文本，开启后才有语法名。
+        #[cfg(feature = "kotlin-highlight")]
+        {
+            assert_eq!(language_for_path("Main.kt"), Some("kotlin"));
+            assert_eq!(language_for_path("build.gradle.kts"), Some("kotlin"));
+        }
+        #[cfg(not(feature = "kotlin-highlight"))]
+        {
+            assert_eq!(language_for_path("Main.kt"), None);
+            assert_eq!(language_for_path("build.gradle.kts"), None);
+        }
     }
 
     /// dart 暂缓（决策 #9）：gpui-kit 0.13 没有对应 feature，
@@ -211,14 +226,16 @@ mod tests {
     fn highlight_coverage_is_wider_than_symbol_coverage() {
         use jetgit_core::symbols::Lang;
 
-        // 只高亮，不做符号。
-        for path in ["cfg.yaml", "run.sh", "NOTES.md", "Main.kt"] {
+        // 只高亮，不做符号。kotlin 另受 feature 控制，单独断言。
+        for path in ["cfg.yaml", "run.sh", "NOTES.md"] {
             assert!(
                 language_for_path(path).is_some(),
                 "{path} 应该能高亮"
             );
             assert_eq!(Lang::from_path(path), None, "{path} 不该进符号索引");
         }
+        // kotlin 无论高亮开关如何，都**不进**符号索引（无 tags.scm）。
+        assert_eq!(Lang::from_path("Main.kt"), None, "kotlin 永远没有符号索引");
 
         // 高亮 + 符号。
         for path in ["main.py", "Main.java", "App.swift", "main.rs"] {
