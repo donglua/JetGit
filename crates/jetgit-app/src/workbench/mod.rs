@@ -3,6 +3,8 @@
 pub mod bottom_bar;
 pub mod branch_popover;
 pub mod changes;
+// 定义跳转候选面板（F12 / Cmd+Click 的多结果分支，决策 #39）。
+pub mod definition_picker;
 pub mod dialog_shell;
 pub mod dock;
 pub mod file_tree;
@@ -15,6 +17,7 @@ pub mod tabs;
 
 pub use bottom_bar::BottomBar;
 pub use changes::{ChangesPanel, ChangesViewMode};
+pub use definition_picker::{DefinitionPicker, DefinitionPickerEvent};
 pub use dialog_shell as dialog;
 pub use dock::{Workbench, WorkbenchEvent};
 pub use file_tree::FileTreePanel;

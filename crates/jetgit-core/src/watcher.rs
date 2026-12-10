@@ -7,9 +7,14 @@
 //!    因此启动监听前统一 `canonicalize`。
 //! 2. **噪声洪泛。** `.git/objects`、`target`、`node_modules` 在构建或 fetch 时
 //!    会产生上万事件，必须过滤，否则状态刷新会被拖垮。
-//! 3. **外部 Git 操作感知。** 但 `.git/HEAD`、`.git/index`、`.git/MERGE_HEAD`
-//!    必须在放行名单内，否则用户在终端 `checkout` / `commit` / `merge` 后
-//!    界面不会刷新。
+//! 3. **外部 Git 操作感知。** `.git` 内部的标准哨兵文件必须在放行名单内，
+//!    否则用户在终端 `checkout` / `commit` / `merge` / `rebase` / `cherry-pick`
+//!    / `revert` / 打 tag 后界面不会刷新。完整名单见 [`is_git_state_path`]：
+//!    HEAD / index / MERGE_HEAD / CHERRY_PICK_HEAD / REVERT_HEAD / REBASE_HEAD
+//!    / ORIG_HEAD / FETCH_HEAD + `rebase-merge` / `rebase-apply` 两个后端目录
+//!    + `refs` 命名空间与 `packed-refs`。
+//!
+//!    `refs` 是按**目录**放行而不是逐个 ref 文件：ref 名由用户决定，无法穷举。
 //!
 //! 防抖采用「静默 250ms + 最长等待 1500ms」双窗口：
 //! 持续产生事件时最多等 1.5 秒就必须推一批，避免事件风暴把刷新无限推迟。

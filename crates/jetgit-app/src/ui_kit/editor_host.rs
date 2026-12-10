@@ -43,6 +43,12 @@ impl OpenPolicy {
 ///
 /// 关于 `.json` / `.jsonc`：`.json` 走 `gpui-component` 自带 `tree-sitter-json`，
 /// `.jsonc` 允许注释会令 json 语法报错，因此走 `"javascript"`；`.ets` 走 `"typescript"`。
+///
+/// **「高亮」与「符号」是两张独立的表**（决策 #7 / #8 / #9）。本函数只回答
+/// 「用哪个语法上色」，与 `jetgit_core::symbols::Lang::from_path` 的判定
+/// **不需要一致**：后者只认带 `tags.scm` 的 grammar。因此这里的返回值
+/// 可以多出 yaml / bash / markdown / kotlin 这些仅能高亮的语言——它们
+/// 能上色但没有定义索引，F12 在那些文件里会如实报「未找到定义」。
 pub fn language_for_path(path: &str) -> Option<&'static str> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
@@ -58,8 +64,23 @@ pub fn language_for_path(path: &str) -> Option<&'static str> {
         "json" => "json",
         "jsonc" => "javascript",
         "toml" => "toml",
-        // 无专用语法时的合理回退：shell 与配置文件按纯文本处理比乱高亮好，
-        // 但 Markdown / YAML 在高亮缺失时体验下降明显，因此不映射。
+        // ---- RFC-004 P1 语言扩展（决策 #7 第一批）----
+        //
+        // python 带 `tags.scm`，高亮 + 符号两者都有。
+        "py" | "pyi" => "python",
+        // yaml / bash / markdown 只有 `highlights.scm`，**只做高亮**。
+        "yaml" | "yml" => "yaml",
+        "sh" | "bash" | "zsh" => "bash",
+        "md" | "markdown" => "markdown",
+        // ---- 第二批（决策 #8）----
+        //
+        // java / swift 带 `tags.scm`；kotlin 只有高亮。
+        "java" => "java",
+        "swift" => "swift",
+        "kt" | "kts" => "kotlin",
+        // 无专用语法时的合理回退：纯文本比乱高亮好。
+        // dart 暂缓（决策 #9）：gpui-kit 0.13 无对应 feature，不在此映射，
+        // 落进 `None` 走纯文本而不是标一个不存在的语法名。
         _ => return None,
     };
     Some(lang)
@@ -142,9 +163,71 @@ mod tests {
 
     #[test]
     fn unknown_extensions_are_plain_text() {
-        assert_eq!(language_for_path("README.md"), None);
+        assert_eq!(language_for_path("README"), None);
         assert_eq!(language_for_path("LICENSE"), None);
         assert_eq!(language_for_path("a/b/"), None);
+    }
+
+    /// 第一批语言扩展（决策 #7）：四个都必须能上色。
+    ///
+    /// 这条断言守的是 gpui-kit 的 feature 开关——值本身对，但 Cargo.toml
+    /// 里漏掉 `tree-sitter-yaml` 之类的 feature 时，`EditorState::language("yaml")`
+    /// 会静默退化成纯文本，测试却仍然绿。因此这里同时钉住「名字」。
+    #[test]
+    fn first_batch_languages_are_highlighted() {
+        assert_eq!(language_for_path("a/b/main.py"), Some("python"));
+        assert_eq!(language_for_path("typings.pyi"), Some("python"));
+        assert_eq!(language_for_path("config.yaml"), Some("yaml"));
+        assert_eq!(language_for_path("ci.yml"), Some("yaml"));
+        assert_eq!(language_for_path("run.sh"), Some("bash"));
+        assert_eq!(language_for_path("hook.zsh"), Some("bash"));
+        assert_eq!(language_for_path("NOTES.md"), Some("markdown"));
+        assert_eq!(language_for_path("a/b/README.markdown"), Some("markdown"));
+    }
+
+    /// 第二批语言扩展（决策 #8）。
+    #[test]
+    fn second_batch_languages_are_highlighted() {
+        assert_eq!(language_for_path("Main.java"), Some("java"));
+        assert_eq!(language_for_path("App.swift"), Some("swift"));
+        assert_eq!(language_for_path("Main.kt"), Some("kotlin"));
+        assert_eq!(language_for_path("build.gradle.kts"), Some("kotlin"));
+    }
+
+    /// dart 暂缓（决策 #9）：gpui-kit 0.13 没有对应 feature，
+    /// 映射出一个不存在的语法名会让 `EditorState` 拿到空语法表。
+    /// 必须如实返回 `None` 走纯文本。
+    #[test]
+    fn dart_stays_plain_text_until_gpui_kit_ships_a_grammar() {
+        assert_eq!(language_for_path("main.dart"), None);
+    }
+
+    /// 「高亮」与「符号」是两张独立的表，覆盖范围刻意不同（决策 #7 / #8）。
+    ///
+    /// 这个测试把那条区别钉死：yaml / bash / markdown / kotlin 能上色但
+    /// **不进**符号索引；python / java / swift 两者都有。将来若有人「顺手」
+    /// 把 kotlin 加进 `Lang::from_path` 以为能跳转，这条会说明它本就不该。
+    #[test]
+    fn highlight_coverage_is_wider_than_symbol_coverage() {
+        use jetgit_core::symbols::Lang;
+
+        // 只高亮，不做符号。
+        for path in ["cfg.yaml", "run.sh", "NOTES.md", "Main.kt"] {
+            assert!(
+                language_for_path(path).is_some(),
+                "{path} 应该能高亮"
+            );
+            assert_eq!(Lang::from_path(path), None, "{path} 不该进符号索引");
+        }
+
+        // 高亮 + 符号。
+        for path in ["main.py", "Main.java", "App.swift", "main.rs"] {
+            assert!(language_for_path(path).is_some(), "{path} 应该能高亮");
+            assert!(
+                Lang::from_path(path).is_some(),
+                "{path} 应该能进符号索引"
+            );
+        }
     }
 
     #[test]

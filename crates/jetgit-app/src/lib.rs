@@ -31,6 +31,10 @@
 pub mod platform;
 pub mod startup_trace;
 pub mod state;
+// `symbols_host` 是符号索引（`jetgit_core::symbols`）在 app 侧的持有者：
+// 惰性建索引 + 后台线程解析 + watcher 增量更新。放在 `state` 与 `workbench`
+// 之间，因为它只依赖内核，不依赖任何视图。
+pub mod symbols_host;
 pub mod workbench;
 pub mod views;
 pub mod window_manager;
