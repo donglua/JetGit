@@ -46,6 +46,11 @@ pub const HISTORY_PAGE_SIZE: usize = 500;
 #[derive(Debug, Clone)]
 pub enum WorkbenchEvent {
     OpenRepo(PathBuf),
+    /// 在一个非 Git 目录上点「初始化 Git 仓库」（决策 #50）。
+    ///
+    /// 事件带路径而不是让 `Workbench` 自己执行 `git init`：初始化完成后要
+    /// 重建整个 `RepoStore` 并开新窗口，那是 `main.rs` 的职责，不是视图的。
+    InitRepo(PathBuf),
     QuitApp,
 }
 
@@ -100,6 +105,11 @@ pub struct Workbench {
     /// 轮询任务句柄。保存它而不是 `detach`：切仓时能主动丢弃旧轮询，
     /// 否则旧循环会一直跑到它自己发现 host 换了为止。
     symbols_poll_task: Option<Task<()>>,
+    /// 打开失败的非 Git 目录：显示空状态与「初始化 Git 仓库」按钮。
+    ///
+    /// 决策 #50 的目标是「不要让用户对着空窗口无从下手」——原行为是
+    /// `eprintln!` 后开一个完全空白的窗口。
+    pub pending_init_root: Option<PathBuf>,
     /// `Cmd+Click` 请求跳转的待处理标记。
     ///
     /// 订阅回调拿不到 `&mut Window`，而 `goto_definition_at_cursor` 需要它
@@ -206,6 +216,7 @@ impl Workbench {
             symbols_polling: false,
             symbols_poll_task: None,
             goto_definition_requested: false,
+            pending_init_root: None,
             definition_picker: None,
             tag_target_oid: None,
             focus: cx.focus_handle(),
@@ -598,7 +609,14 @@ impl Workbench {
                         handle.fetch(cx);
                     });
                 }
-                ChangesEvent::ContinueOperation => {
+                ChangesEvent::AddToGitignore(path) => {
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                store_entity.update(cx, |s, cx| {
+                    s.pending_writes += 1;
+                    handle.add_to_gitignore(path.clone(), cx);
+                });
+            }
+            ChangesEvent::ContinueOperation => {
                     let handle = StoreHandle::from_store(store_entity.read(cx));
                     store_entity.update(cx, |s, cx| {
                         s.pending_writes += 1;
@@ -2613,6 +2631,62 @@ impl Render for Workbench {
         .flatten()
         {
             root = root.child(modal.into_overlay());
+        }
+
+        // 非 Git 目录的空状态（决策 #50）。叠在最上层是因为此时 Dock 里
+        // 什么都没有，不叠上去用户看到的就是一片空白。
+        if let Some(dir) = self.pending_init_root.clone() {
+            let colors = theme::colors(cx);
+            let dir_label = dir.display().to_string();
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .bg(colors.editor_bg)
+                    .child(
+                        div()
+                            .text_lg()
+                            .text_color(colors.text)
+                            .child("这个目录还不是 Git 仓库"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(colors.text_muted)
+                            .child(SharedString::from(dir_label)),
+                    )
+                    .child(
+                        div()
+                            .id("init-repo-button")
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(colors.accent)
+                            .text_sm()
+                            .text_color(colors.accent_fg)
+                            .child("初始化 Git 仓库")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(dir) = this.pending_init_root.clone() {
+                                    this.pending_init_root = None;
+                                    cx.emit(WorkbenchEvent::InitRepo(dir));
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(colors.text_muted)
+                            .child("或按 Cmd+O 选择其它目录"),
+                    ),
+            );
         }
 
         root

@@ -328,6 +328,11 @@ pub enum ChangesEvent {
     ContinueOperation,
     AbortOperation,
     SwitchBranch(String),
+    /// 把某个未跟踪路径加进 `.gitignore`（决策 #11 / #50）。
+    ///
+    /// 只对未跟踪文件开放：已跟踪文件加 ignore 不会让它从变更里消失，
+    /// 反而会让用户误以为生效了。
+    AddToGitignore(String),
     MessageDraftChanged(String),
 }
 
@@ -909,6 +914,29 @@ impl Render for ChangesPanel {
                             }
                         })),
                 );
+
+                // 未跟踪文件才给「加入 .gitignore」：已跟踪文件加 ignore
+                // 不会让它从变更列表消失，只会造成误解。
+                if side == ChangeSide::Unstaged && !is_dir && is_untracked {
+                    let ignore_path = row.path.clone();
+                    line = line.child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "chg-ignore-{row_idx}"
+                            ))))
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(colors.text_muted)
+                            .hover(|s| s.bg(colors.diff_hunk_bg))
+                            .child("⊘")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(ChangesEvent::AddToGitignore(ignore_path.clone()));
+                            })),
+                    );
+                }
 
                 if side == ChangeSide::Unstaged && !is_dir {
                     let discard_path = row.path.clone();

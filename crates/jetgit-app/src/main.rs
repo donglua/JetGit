@@ -108,8 +108,10 @@ fn open_repo_window(repo_path: PathBuf, runtime: Rc<AppRuntime>, cx: &mut App) {
         Ok(store) => store,
         Err(err) => {
             // 打不开仓库不是致命错误：仍然开一个空窗口让用户去选别的目录。
+            // 决策 #50：不要只 eprintln 然后开个空窗口。把路径带进空状态，
+            // 让用户能一键初始化成 Git 仓库。
             eprintln!("无法打开仓库 {}：{err}", repo_path.display());
-            open_empty_window(runtime, cx);
+            open_empty_window_for(Some(repo_path), runtime, cx);
             return;
         }
     };
@@ -238,6 +240,9 @@ fn open_repo_window(repo_path: PathBuf, runtime: Rc<AppRuntime>, cx: &mut App) {
                     WorkbenchEvent::OpenRepo(path) => {
                         open_repo_window(path.clone(), rt_ev.clone(), cx);
                     }
+                    WorkbenchEvent::InitRepo(path) => {
+                        init_repo_then_open(path.clone(), rt_ev.clone(), cx);
+                    }
                     WorkbenchEvent::QuitApp => {
                         rt_ev.flush_all(cx);
                         cx.quit();
@@ -266,16 +271,29 @@ fn open_repo_window(repo_path: PathBuf, runtime: Rc<AppRuntime>, cx: &mut App) {
     .detach_and_log_err(cx);
 }
 
-/// 没有有效仓库时的空窗口（仍支持 Cmd+O 选择仓库与 Cmd+Q 退出）。
-fn open_empty_window(runtime: Rc<AppRuntime>, cx: &mut App) {
+/// 空窗口，并可带上「这个目录还不是 Git 仓库」的路径以显示初始化按钮。
+///
+/// 决策 #50：原行为是 `eprintln!` 后开一个完全空白的窗口，用户无从下手。
+fn open_empty_window_for(
+    pending_init_root: Option<PathBuf>,
+    runtime: Rc<AppRuntime>,
+    cx: &mut App,
+) {
     gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-        let view = cx.new(|cx| Workbench::new(window, cx));
+        let view = cx.new(|cx| {
+            let mut wb = Workbench::new(window, cx);
+            wb.pending_init_root = pending_init_root.clone();
+            wb
+        });
         let rt_ev = runtime.clone();
         window
             .subscribe(&view, cx, move |_, event: &WorkbenchEvent, _window, cx| {
                 match event {
                     WorkbenchEvent::OpenRepo(path) => {
                         open_repo_window(path.clone(), rt_ev.clone(), cx);
+                    }
+                    WorkbenchEvent::InitRepo(path) => {
+                        init_repo_then_open(path.clone(), rt_ev.clone(), cx);
                     }
                     WorkbenchEvent::QuitApp => {
                         rt_ev.flush_all(cx);
@@ -288,6 +306,34 @@ fn open_empty_window(runtime: Rc<AppRuntime>, cx: &mut App) {
         view
     })
     .detach_and_log_err(cx);
+}
+
+/// 在非 Git 目录上初始化仓库，成功后打开它。
+///
+/// `git init` 是同步子进程（毫秒级），但仍放到后台执行：在 Finder 启动、
+/// 磁盘正忙或目录在网络盘上时它可能明显变慢，而这条路径发生在 UI 线程。
+fn init_repo_then_open(dir: PathBuf, runtime: Rc<AppRuntime>, cx: &mut App) {
+    let dir_for_err = dir.clone();
+    cx.spawn(async move |cx| {
+        let init_dir = dir.clone();
+        let res = cx
+            .background_executor()
+            .spawn(async move { jetgit_core::GitRepo::init_repo(&init_dir) })
+            .await;
+        match res {
+            Ok(_) => {
+                // 初始化成功：关掉当前空窗口，按正常仓库打开。
+                // 用 `open_repo_window` 而不是就地复用当前 `Workbench`：
+                // `RepoStore` 需要从头构建（写队列、watcher、会话都要重来），
+                // 复用空 store 会漏掉那些初始化步骤。
+                cx.update(|cx| open_repo_window(dir, runtime, cx));
+            }
+            Err(e) => {
+                eprintln!("初始化仓库失败 {}：{e}", dir_for_err.display());
+            }
+        }
+    })
+    .detach();
 }
 
 /// 注册全部快捷键。
