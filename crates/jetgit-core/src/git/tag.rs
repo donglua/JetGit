@@ -18,6 +18,11 @@ use crate::error::{GitError, Result};
 use crate::git::actions::CommandOutcome;
 use crate::git::repo::GitRepo;
 
+// 锁定约定：与 `actions.rs` / `stash.rs` / `operations.rs` / `push.rs` 一致，
+// 本模块的方法**不自带排他锁**，由调用方（`state.rs` 的 `spawn_logged_write`）
+// 统一用 `run_exclusive` 包裹。`run_exclusive` 不可重入，内核方法若自己加锁、
+// 调用方又包一层，会对同一把 Mutex 二次加锁而死锁。
+
 /// 一个标签。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagInfo {
@@ -115,22 +120,20 @@ impl GitRepo {
             }
         }
 
-        self.run_exclusive(|| {
-            let mut args: Vec<&str> = vec!["tag"];
-            match message {
-                Some(m) => {
-                    args.push("-a");
-                    args.push(name);
-                    args.push("-m");
-                    args.push(m);
-                }
-                None => args.push(name),
+        let mut args: Vec<&str> = vec!["tag"];
+        match message {
+            Some(m) => {
+                args.push("-a");
+                args.push(name);
+                args.push("-m");
+                args.push(m);
             }
-            if let Some(t) = target {
-                args.push(t);
-            }
-            self.run_logged(&args)
-        })
+            None => args.push(name),
+        }
+        if let Some(t) = target {
+            args.push(t);
+        }
+        self.run_logged(&args)
     }
 
     /// 删除本地标签。
@@ -143,7 +146,7 @@ impl GitRepo {
                 stderr: "标签名不能为空".to_string(),
             });
         }
-        self.run_exclusive(|| self.run_logged(&["tag", "-d", name]))
+        self.run_logged(&["tag", "-d", name])
     }
 }
 

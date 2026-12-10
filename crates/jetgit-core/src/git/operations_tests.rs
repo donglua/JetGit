@@ -532,4 +532,62 @@ mod tests {
         let repo = r.open();
         assert!(repo.add_to_gitignore("   ").is_err());
     }
+
+    // ------------------------------------------------- 锁定约定回归
+
+    /// 所有新增写命令都不许自带排他锁。
+    ///
+    /// **这条测试只有在挂上写队列时才有意义。**没有队列时
+    /// `run_exclusive` 径直执行闭包（`None => f()`），重入问题完全不会暴露 ——
+    /// 上面的用例全部是这种形态，所以它们无法证明「方法没自带锁」。
+    ///
+    /// 现实中的调用路径是 `state.rs` 的 `spawn_logged_write`，它统一在外面包
+    /// 一层 `run_exclusive`；内核方法若也自己加锁，就是同一线程对同一把
+    /// `Mutex` 二次加锁 —— `std::sync::Mutex` 不可重入，直接死锁，表现为点一次
+    /// 操作后整条写队列永久卡住。
+    ///
+    /// 这里用挂队列的仓库，在 `run_exclusive` 内部逐个调用新命令。任何一次
+    /// 重入都会让本测试挂死（而不是给出一个漂亮的失败信息），因此测试本身
+    /// 放在独立线程里并设超时，超时即判定为「发生了重入」。
+    #[test]
+    fn write_commands_do_not_take_the_lock_themselves() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let r = TempRepo::new("lock_convention");
+        r.commit_file("a.txt", "base\n", "base");
+        r.git(&["checkout", "-b", "side"]);
+        r.commit_file("b.txt", "side\n", "side");
+        r.git(&["checkout", "main"]);
+
+        // 关键：挂上写队列，让 `run_exclusive` 真正加锁。
+        let queue = std::sync::Arc::new(crate::write_queue::RepoWriteQueue::new());
+        let repo = r.open().with_write_queue(queue);
+        let tag_name = format!("v-convention-{}", std::process::id());
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            // 外层持锁，模拟 `spawn_logged_write` 的真实形态。
+            let res = repo.run_exclusive(|| {
+                // 任何一个方法若自己再取一次锁，就会卡死在这里。
+                repo.create_tag(&tag_name, None, None)?;
+                repo.delete_tag(&tag_name)?;
+                repo.merge_branch("side")?;
+                repo.reset_to_commit("HEAD", crate::git::operations::ResetMode::Soft)?;
+                repo.add_to_gitignore("*.convention-tmp")?;
+                // `push_preview` 是只读的，但同样被调用方包在排他区里，一并验证。
+                let _ = repo.push_preview(None)?;
+                Ok(())
+            });
+            let _ = tx.send(res.is_ok());
+        });
+
+        match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(ok) => assert!(ok, "排他区内调用新写命令应当全部成功"),
+            Err(_) => panic!(
+                "检测到写队列重入死锁：某个新命令在 `run_exclusive` 内部又取了同一把锁。\
+                 内核方法必须不自带排他锁，由调用方统一包裹。"
+            ),
+        }
+    }
 }

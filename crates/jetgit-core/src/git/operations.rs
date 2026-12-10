@@ -16,6 +16,14 @@
 //! 一开始就用 `success: false` 表达更绕。**超时仍是 `Err`**：那才是真故障，
 //! 且写队列必须靠 `Err` 退出独占区释放锁。
 //!
+//! ## 锁定约定
+//!
+//! **本模块的方法都不自带排他锁**，与 `actions.rs` / `stash.rs` 一致：排他区
+//! 由调用方（`state.rs` 的 `spawn_logged_write`）统一用 `run_exclusive` 包裹。
+//! `run_exclusive` 明确不可重入，内核方法若自己加锁、调用方又包一层，会对同一
+//! 把 `Mutex` 二次加锁而死锁。`repo.rs` 的 `stage_lines_fresh` 是刻意的例外
+//! （它是「先读快照再写」的复合原子操作），本模块没有那种需求。
+//!
 //! ## 编辑器挂死防护
 //!
 //! 全部命令都经 `git_command()`，也就都带上了 `GIT_EDITOR=true` 与
@@ -72,7 +80,7 @@ impl GitRepo {
                 stderr: "merge 需要指定目标分支".to_string(),
             });
         }
-        self.run_exclusive(|| self.run_logged(&["merge", "--no-edit", target]))
+        self.run_logged(&["merge", "--no-edit", target])
     }
 
     // ------------------------------------------------------------ Rebase
@@ -88,7 +96,7 @@ impl GitRepo {
                 stderr: "rebase 需要指定目标分支".to_string(),
             });
         }
-        self.run_exclusive(|| self.run_logged(&["rebase", onto]))
+        self.run_logged(&["rebase", onto])
     }
 
     // ------------------------------------------------------ Cherry-pick
@@ -103,7 +111,7 @@ impl GitRepo {
                 stderr: "cherry-pick 需要指定提交".to_string(),
             });
         }
-        self.run_exclusive(|| self.run_logged(&["cherry-pick", "--no-edit", oid]))
+        self.run_logged(&["cherry-pick", "--no-edit", oid])
     }
 
     // ------------------------------------------------------------ Revert
@@ -128,13 +136,11 @@ impl GitRepo {
                 stderr: "revert 需要指定提交".to_string(),
             });
         }
-        self.run_exclusive(|| {
-            if is_merge {
-                self.run_logged(&["revert", "--no-edit", "-m", "1", oid])
-            } else {
-                self.run_logged(&["revert", "--no-edit", oid])
-            }
-        })
+        if is_merge {
+            self.run_logged(&["revert", "--no-edit", "-m", "1", oid])
+        } else {
+            self.run_logged(&["revert", "--no-edit", oid])
+        }
     }
 
     // ------------------------------------------------------------- Reset
@@ -151,7 +157,7 @@ impl GitRepo {
                 stderr: "reset 需要指定提交".to_string(),
             });
         }
-        self.run_exclusive(|| self.run_logged(&["reset", mode.as_arg(), oid]))
+        self.run_logged(&["reset", mode.as_arg(), oid])
     }
 
     // ---------------------------------------------- Continue / Abort
@@ -171,22 +177,22 @@ impl GitRepo {
     /// 就是做一次普通提交。用 `--no-edit` 复用 git 预先写好的合并信息，
     /// 否则会拉起编辑器。
     pub fn continue_operation(&self, op: InProgressOp) -> Result<CommandOutcome> {
-        self.run_exclusive(|| match op {
+        match op {
             InProgressOp::Rebase => self.run_logged(&["rebase", "--continue"]),
             InProgressOp::CherryPick => self.run_logged(&["cherry-pick", "--continue"]),
             InProgressOp::Revert => self.run_logged(&["revert", "--continue"]),
             InProgressOp::Merge => self.run_logged(&["commit", "--no-edit"]),
-        })
+        }
     }
 
     /// 中断一个停在冲突态的多步操作，仓库退回操作前状态。
     pub fn abort_operation(&self, op: InProgressOp) -> Result<CommandOutcome> {
-        self.run_exclusive(|| match op {
+        match op {
             InProgressOp::Rebase => self.run_logged(&["rebase", "--abort"]),
             InProgressOp::CherryPick => self.run_logged(&["cherry-pick", "--abort"]),
             InProgressOp::Revert => self.run_logged(&["revert", "--abort"]),
             InProgressOp::Merge => self.run_logged(&["merge", "--abort"]),
-        })
+        }
     }
 
     // ------------------------------------------------------ init / ignore
@@ -235,7 +241,7 @@ impl GitRepo {
                 stderr: "gitignore 规则不能为空".to_string(),
             });
         }
-        self.run_exclusive(|| {
+        {
             let path = self.root().join(".gitignore");
             let existing = std::fs::read_to_string(&path).unwrap_or_default();
 
@@ -259,6 +265,6 @@ impl GitRepo {
 
             std::fs::write(&path, next)?;
             Ok(true)
-        })
+        }
     }
 }

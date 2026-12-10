@@ -288,31 +288,32 @@ impl GitRepo {
     /// 远端时明确报错，而不是让 git 抛一句难懂的
     /// `fatal: 'origin' does not appear to be a git repository`。
     pub fn push(&self, set_upstream: bool) -> Result<crate::git::actions::CommandOutcome> {
-        self.run_exclusive(|| {
-            let Some(remote) = self.default_remote()? else {
-                return Err(GitError::CommandFailed {
-                    code: None,
-                    stderr: "仓库没有配置任何远端，无法推送。请先 `git remote add <name> <url>`"
-                        .to_string(),
-                });
-            };
-            let branch = self.current_branch_or_head()?;
-            let mut args: Vec<&str> = vec!["push"];
-            if set_upstream {
-                args.push("-u");
-            }
-            args.push(&remote);
-            args.push(&branch);
-            self.run_logged_with_timeout(&args, TimeoutClass::Network)
-        })
+        let Some(remote) = self.default_remote()? else {
+            return Err(GitError::CommandFailed {
+                code: None,
+                stderr: "仓库没有配置任何远端，无法推送。请先 `git remote add <name> <url>`"
+                    .to_string(),
+            });
+        };
+        let branch = self.current_branch_or_head()?;
+        let mut args: Vec<&str> = vec!["push"];
+        if set_upstream {
+            args.push("-u");
+        }
+        args.push(&remote);
+        args.push(&branch);
+        self.run_logged_with_timeout(&args, TimeoutClass::Network)
     }
 
     /// 按显式选项推送。
     ///
-    /// 走 `run_exclusive`：push 会更新 `refs/remotes`，与本地写操作竞争同一个
-    /// `.git` 目录；虽然冲突概率低于 `index`，但仍在同一把仓库锁的语义范围内。
-    /// 超时（`GitError::Timeout`）会正常退出排他区释放锁 —— 这正是鉴权挂死不
-    /// 能拖垮整条写队列的关键。
+    /// **本方法不自带排他锁**，与 `pull` / `commit` / `switch_branch` 一致：
+    /// 由调用方（`state.rs` 的 `spawn_logged_write`）统一在 `run_exclusive`
+    /// 里包裹。`run_exclusive` 明确不可重入，内核方法若自己加锁、调用方又包
+    /// 一层，会对同一把 Mutex 二次加锁而死锁。
+    ///
+    /// 超时（`GitError::Timeout`）会正常退出排他区释放锁 —— 这正是鉴权挂死
+    /// 不能拖垮整条写队列的关键。
     pub fn push_with_options(
         &self,
         opts: &PushOptions,
@@ -330,21 +331,19 @@ impl GitRepo {
             });
         }
 
-        self.run_exclusive(|| {
-            let mut args: Vec<&str> = vec!["push"];
-            if opts.set_upstream {
-                args.push("-u");
-            }
-            if opts.force_with_lease {
-                args.push("--force-with-lease");
-            }
-            args.push(&opts.remote);
-            // 用 `refs/heads/<branch>` 全名而非裸分支名：裸名在远端存在同名
-            // 标签时会触发 git 的歧义警告甚至推错引用。
-            let branch_ref = format!("refs/heads/{}", opts.branch);
-            args.push(&branch_ref);
-            self.run_logged_with_timeout(&args, TimeoutClass::Network)
-        })
+        let mut args: Vec<&str> = vec!["push"];
+        if opts.set_upstream {
+            args.push("-u");
+        }
+        if opts.force_with_lease {
+            args.push("--force-with-lease");
+        }
+        args.push(&opts.remote);
+        // 用 `refs/heads/<branch>` 全名而非裸分支名：裸名在远端存在同名
+        // 标签时会触发 git 的歧义警告甚至推错引用。
+        let branch_ref = format!("refs/heads/{}", opts.branch);
+        args.push(&branch_ref);
+        self.run_logged_with_timeout(&args, TimeoutClass::Network)
     }
 
     /// 推送单个标签。
@@ -365,20 +364,18 @@ impl GitRepo {
                 stderr: "标签名不能为空".to_string(),
             });
         }
-        self.run_exclusive(|| {
-            let remote = match remote {
-                Some(r) => r.to_string(),
-                None => self.default_remote()?.unwrap_or_default(),
-            };
-            if remote.is_empty() {
-                return Err(GitError::CommandFailed {
-                    code: None,
-                    stderr: "仓库没有配置任何远端，无法推送标签".to_string(),
-                });
-            }
-            let tag_ref = format!("refs/tags/{name}");
-            self.run_logged_with_timeout(&["push", &remote, &tag_ref], TimeoutClass::Network)
-        })
+        let remote = match remote {
+            Some(r) => r.to_string(),
+            None => self.default_remote()?.unwrap_or_default(),
+        };
+        if remote.is_empty() {
+            return Err(GitError::CommandFailed {
+                code: None,
+                stderr: "仓库没有配置任何远端，无法推送标签".to_string(),
+            });
+        }
+        let tag_ref = format!("refs/tags/{name}");
+        self.run_logged_with_timeout(&["push", &remote, &tag_ref], TimeoutClass::Network)
     }
 
     // ---------------------------------------------------------------- 内部
