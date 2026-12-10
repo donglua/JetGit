@@ -27,7 +27,8 @@ pub mod prelude {
         App, AppContext as _, Bounds, ClickEvent, Context, Div, ElementId, Entity, EntityId,
         EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyBinding,
         KeyDownEvent, Menu, MenuItem, MouseButton, ParentElement as _, PathPromptOptions, Pixels, Point, Render,
-        RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity,
+        RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Task,
+        WeakEntity,
         Window, WindowOptions,
     };
 
