@@ -20,6 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use jetgit_app::platform::menus::{self, app_actions::*};
+use jetgit_app::startup_trace::{self, stage};
 use jetgit_app::state::RepoStore;
 use jetgit_app::ui_kit::prelude::*;
 use jetgit_app::ui_kit::{self, app_data_dir};
@@ -52,12 +53,22 @@ impl AppRuntime {
 }
 
 fn main() {
+    // 启动计时器必须是第一条语句：后面每个 `mark` 都是相对这里的偏移。
+    // 未设 `JETGIT_STARTUP_TRACE` 时全部 `mark` 都是空操作（见 startup_trace）。
+    startup_trace::init();
+    startup_trace::mark(stage::MAIN_ENTER);
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
+            startup_trace::mark(stage::APP_RUN_ENTER);
+
             ui_kit::init(cx);
+            startup_trace::mark(stage::UI_KIT_INIT_DONE);
+
             bind_keys(cx);
             menus::install(cx);
+            startup_trace::mark(stage::KEYS_AND_MENUS_DONE);
 
             // 会话存储与跨窗口共享的写队列：整进程各一份。
             // 写队列必须是全局单例——每个窗口各建一份的话，
@@ -235,6 +246,21 @@ fn open_repo_window(repo_path: PathBuf, runtime: Rc<AppRuntime>, cx: &mut App) {
             })
             .detach();
 
+        // `window_opened`：NSWindow 创建 + `Workbench::new` + `attach_repo`
+        // + Tab 恢复全部完成的时刻。
+        //
+        // 口径说明（与 RFC 草案的措辞有意不同）：`gpui_kit::open_window`
+        // 内部是 `cx.spawn` + `open_window_sync`，**构建闭包在后续 tick 上
+        // 才执行**，因此把打点放在 `open_window` 返回之后会读到 0ms。
+        // 这里的时刻才是「窗口与控制树真正建好」的时间点。
+        startup_trace::mark_with(stage::WINDOW_OPENED, || {
+            // 把「这一帧到底构造了多少东西」写进日志：冷启动优化的成效
+            // 若只报一个总毫秒数，读者无法判断它是真删减还是机器抖动。
+            let (lazy_panels, materialized, lazy_tabs) = view.read(cx).startup_counts(cx);
+            format!(
+                "lazy_panels={lazy_panels} materialized_tabs={materialized} lazy_tabs={lazy_tabs}"
+            )
+        });
         view
     })
     .detach_and_log_err(cx);
@@ -258,6 +284,7 @@ fn open_empty_window(runtime: Rc<AppRuntime>, cx: &mut App) {
                 }
             })
             .detach();
+        startup_trace::mark(stage::WINDOW_OPENED);
         view
     })
     .detach_and_log_err(cx);

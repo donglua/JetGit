@@ -29,6 +29,7 @@
 //! 都要先起一个真实窗口。
 
 pub mod platform;
+pub mod startup_trace;
 pub mod state;
 pub mod workbench;
 pub mod views;

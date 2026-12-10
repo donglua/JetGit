@@ -17,7 +17,7 @@ use crate::state::{RepoEvent, RepoStore, StoreHandle};
 use crate::ui_kit::prelude::*;
 use crate::ui_kit::theme;
 use crate::views::{DiffEvent, EditableDiff, GitGraphEvent, GitGraphView, MergeView, MergeViewEvent};
-use crate::window_manager::{snapshot_tabs, ExitFlush};
+use crate::window_manager::ExitFlush;
 use crate::workbench::bottom_bar::BottomBar;
 use crate::workbench::changes::{ChangesEvent, ChangesPanel};
 use crate::workbench::file_tree::{FileTreeEvent, FileTreePanel};
@@ -59,10 +59,23 @@ pub struct Workbench {
     pub bottom_bar: Entity<BottomBar>,
     pub tab_host: Entity<TabHost>,
     pub diff_view: Entity<EditableDiff>,
-    pub graph_view: Entity<GitGraphView>,
-    pub merge_view: Entity<MergeView>,
-    pub stash_panel: Entity<StashPanel>,
-    pub quick_open: Entity<QuickOpenModal>,
+    // ---- 非首屏面板：按需构造（RFC-003 §3.2）----
+    //
+    // 首屏一定可见的六个面板（上面前六个 + 状态栏）保持 `Entity` 直接持有；
+    // 下面四个只在用户触发对应动作时才建实体。理由不是省内存，而是省**首帧
+    // 时间**：每个 `Entity` 的构造闭包都要建 `InputState`、`EditorState` 或
+    // 自带的只读 `EditableDiff`，这些工作在窗口出图之前全部要排队做完。
+    //
+    // `Option` 契约（三条不变量，见各自的 `ensure_*`）：
+    // 1. 首次调用才 `cx.new`；之后一律返回既存实体的克隆，绝不重建
+    //    （重建会丢状态，也会让 Dock 里留着一个没有实体的幽灵面板）。
+    // 2. `cx.subscribe` 只在构造时注册一次，不在每次打开时重复挂载。
+    // 3. 构造闭包内**不同步触发 `repo_store.update`**：数据拉取一律放在
+    //    `ensure_*` 返回之后由调用方发起，避免构造期重入。
+    pub graph_view: Option<Entity<GitGraphView>>,
+    pub merge_view: Option<Entity<MergeView>>,
+    pub stash_panel: Option<Entity<StashPanel>>,
+    pub quick_open: Option<Entity<QuickOpenModal>>,
     pub focus: FocusHandle,
     /// 底栏是否展开。
     pub bottom_open: bool,
@@ -105,16 +118,30 @@ impl Workbench {
         // 这里用一个「未打开仓库」的占位，由 `attach_repo` 替换。
         let repo_store = cx.new(|_| RepoStore::placeholder());
 
+        // 首屏必可见的六个面板：无条件构造。
         let left_panel = cx.new(|cx| FileTreePanel::new(repo_store.clone(), cx));
         let changes_panel = cx.new(|cx| ChangesPanel::with_window(repo_store.clone(), window, cx));
         let bottom_bar = cx.new(BottomBar::new);
         let tab_host = cx.new(|cx| TabHost::new(repo_store.clone(), window, cx));
         let diff_view = cx.new(EditableDiff::with_context);
-        let graph_view = cx.new(|cx| GitGraphView::with_window(window, cx));
-        let merge_view = cx.new(MergeView::with_context);
-        let stash_panel = cx.new(|cx| StashPanel::with_window(repo_store.clone(), window, cx));
         let status_bar = cx.new(|_cx| StatusBar::new(repo_store.clone()));
-        let quick_open = cx.new(|cx| QuickOpenModal::with_window(window, cx));
+
+        // 非首屏的四个面板默认不构造（RFC-003 §3.2）。
+        //
+        // `JETGIT_EAGER_RESTORE=1` 退回老行为：四个面板照旧在首帧前建好。
+        // 保留这条路径是为了 A/B 对照——同一份代码、只差一个环境变量，
+        // 才能把「惰性化带来的差值」与「代码版本差异」分开。
+        let eager = crate::startup_trace::eager_restore_from_env();
+        let (graph_view, merge_view, stash_panel, quick_open) = if eager {
+            (
+                Some(cx.new(|cx| GitGraphView::with_window(window, cx))),
+                Some(cx.new(MergeView::with_context)),
+                Some(cx.new(|cx| StashPanel::with_window(repo_store.clone(), window, cx))),
+                Some(cx.new(|cx| QuickOpenModal::with_window(window, cx))),
+            )
+        } else {
+            (None, None, None, None)
+        };
 
         let mut workbench = Self {
             dock_area: dock_area.clone(),
@@ -125,9 +152,9 @@ impl Workbench {
             bottom_bar: bottom_bar.clone(),
             tab_host: tab_host.clone(),
             diff_view: diff_view.clone(),
-            graph_view: graph_view.clone(),
-            merge_view: merge_view.clone(),
-            stash_panel: stash_panel.clone(),
+            graph_view,
+            merge_view,
+            stash_panel,
             quick_open,
             focus: cx.focus_handle(),
             bottom_open: true,
@@ -142,21 +169,34 @@ impl Workbench {
             watcher_stop: None,
         };
 
-        workbench.install_layout(
-            window,
-            cx,
-            &left_panel,
-            &changes_panel,
-            &bottom_bar,
-            &tab_host,
-            &diff_view,
-            &graph_view,
-            &merge_view,
-            &stash_panel,
-        );
+        workbench.install_layout(window, cx);
+        // 只有 eager 路径会在此刻挂上非首屏面板；惰性路径等 `ensure_*`。
+        workbench.attach_lazy_panels_if_eager(window, cx);
         workbench.bind_subscriptions(window, cx);
 
         workbench
+    }
+
+    /// eager 路径下把已构造的非首屏面板挂进 Dock。
+    ///
+    /// 惰性路径什么都不做：`ensure_*` 首次构造时会自己 `add_panel`。
+    fn attach_lazy_panels_if_eager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(stash) = self.stash_panel.clone() {
+            self.dock_area.update(cx, |area, cx| {
+                area.add_panel(stash, DockPlacement::Left, None, window, cx);
+            });
+        }
+        if let Some(graph) = self.graph_view.clone() {
+            self.dock_area.update(cx, |area, cx| {
+                area.add_panel(graph, DockPlacement::Center, None, window, cx);
+            });
+        }
+        if let Some(merge) = self.merge_view.clone() {
+            self.dock_area.update(cx, |area, cx| {
+                area.add_panel(merge, DockPlacement::Center, None, window, cx);
+            });
+        }
+        // QuickOpen 不是 Dock 面板，它是顶层叠加层，不需要 add_panel。
     }
 
     fn bind_subscriptions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -211,24 +251,31 @@ impl Workbench {
                 )
             };
 
+            // 拓扑图/合并解决器只在**已经存在**时同步，绝不在这里构造。
+            // 数据代数的变化一律由「先 ensure、后发起拉取」的动作产生
+            //（`open_git_graph` / `OpenFileHistory` / `OpenMerge`），因此
+            // 走到这里时面板必然已存在；`None` 只意味着用户还没打开过它，
+            // 此时无事可做——`ensure_*` 会自己从 store 补齐当前状态。
             if history_gen != this.last_history_gen {
                 this.last_history_gen = history_gen;
-                let history_page = store.read(cx).history_page.clone();
-                let graph = this.graph_view.clone();
-                graph.update(cx, |view, cx| {
-                    view.load_page(history_page);
-                    cx.notify();
-                });
+                if let Some(graph) = this.graph_view.clone() {
+                    let history_page = store.read(cx).history_page.clone();
+                    graph.update(cx, |view, cx| {
+                        view.load_page(history_page);
+                        cx.notify();
+                    });
+                }
             }
 
             if commit_diffs_gen != this.last_commit_diffs_gen {
                 this.last_commit_diffs_gen = commit_diffs_gen;
-                let commit_diffs = store.read(cx).commit_diffs.to_vec();
-                let graph = this.graph_view.clone();
-                graph.update(cx, |view, cx| {
-                    view.load_commit_diffs(commit_diffs, cx);
-                    cx.notify();
-                });
+                if let Some(graph) = this.graph_view.clone() {
+                    let commit_diffs = store.read(cx).commit_diffs.to_vec();
+                    graph.update(cx, |view, cx| {
+                        view.load_commit_diffs(commit_diffs, cx);
+                        cx.notify();
+                    });
+                }
             }
 
             if stash_diff_gen != this.last_stash_diff_gen {
@@ -246,22 +293,24 @@ impl Workbench {
 
             if merge_gen != this.last_merge_gen {
                 this.last_merge_gen = merge_gen;
-                let merge_file = store.read(cx).merge_file.clone();
-                let merge = this.merge_view.clone();
-                merge.update(cx, |view, cx| {
-                    match merge_file {
-                        Some(file) => {
-                            let same = view.file.as_ref().is_some_and(|f| f.path == file.path);
-                            if !same {
-                                view.load(file);
-                            } else {
-                                view.saving = false;
+                if let Some(merge) = this.merge_view.clone() {
+                    let merge_file = store.read(cx).merge_file.clone();
+                    merge.update(cx, |view, cx| {
+                        match merge_file {
+                            Some(file) => {
+                                let same =
+                                    view.file.as_ref().is_some_and(|f| f.path == file.path);
+                                if !same {
+                                    view.load(file);
+                                } else {
+                                    view.saving = false;
+                                }
                             }
+                            None => view.clear(),
                         }
-                        None => view.clear(),
-                    }
-                    cx.notify();
-                });
+                        cx.notify();
+                    });
+                }
             }
 
             if blame_gen != this.last_blame_gen {
@@ -305,10 +354,14 @@ impl Workbench {
             }
             RepoEvent::MergeFailed(err) => {
                 let err = err.clone();
-                this.merge_view.update(cx, |m, cx| {
-                    m.fail_saving(err);
-                    cx.notify();
-                });
+                // 失败只可能来自「已经打开过解决器」的写回路径，
+                // 因此这里 `None` 等价于无事可做，不需要构造面板。
+                if let Some(merge) = this.merge_view.clone() {
+                    merge.update(cx, |m, cx| {
+                        m.fail_saving(err);
+                        cx.notify();
+                    });
+                }
             }
             RepoEvent::Toast(msg) => {
                 let msg = msg.clone();
@@ -352,11 +405,15 @@ impl Workbench {
                     });
                 }
                 ChangesEvent::OpenMerge { path } => {
+                    // 顺序固定：先 ensure 拿到实体（构造期不碰 store），
+                    // 再发起异步拉取，最后切面板。反过来会在面板还不存在时
+                    // 拿到一个无效的 PanelId，`select_panel` 静默失效。
+                    let merge = this.ensure_merge_view(window, cx);
                     let handle = StoreHandle::from_store(store_entity.read(cx));
                     store_entity.update(cx, |_, cx| {
                         handle.load_merge_file(path, cx);
                     });
-                    let merge_id = PanelId::from(this.merge_view.entity_id());
+                    let merge_id = PanelId::from(merge.entity_id());
                     this.dock_area.update(cx, |area, cx| {
                         area.select_panel(merge_id, window, cx);
                     });
@@ -571,20 +628,6 @@ impl Workbench {
         })
         .detach();
 
-        // 监听 QuickOpen 确认事件。
-        let qo = self.quick_open.clone();
-        cx.subscribe_in(&qo, window, |this, _, event: &QuickOpenEvent, window, cx| {
-            match event {
-                QuickOpenEvent::OpenFile(path) => {
-                    this.open_editor_path(path.clone(), window, cx);
-                }
-                QuickOpenEvent::Dismiss => {
-                    cx.notify();
-                }
-            }
-        })
-        .detach();
-
         // 监听 TabHost 激活标签页变化 -> 同步状态栏编码/EOL。
         let tabs = self.tab_host.clone();
         cx.subscribe(&tabs, |this, _, event: &TabHostEvent, cx| match event {
@@ -618,97 +661,6 @@ impl Workbench {
                     sb.toast = Some(msg);
                     cx.notify();
                 });
-            }
-        })
-        .detach();
-
-        // 监听拓扑图：选中提交 → 拉 commit_diffs；加载更多 → 追加一页。
-        let graph = self.graph_view.clone();
-        cx.subscribe(&graph, |this, _, event: &GitGraphEvent, cx| match event {
-            GitGraphEvent::SelectCommit(oid) => {
-                let oid = oid.clone();
-                let store_entity = this.repo_store.clone();
-                let handle = StoreHandle::from_store(store_entity.read(cx));
-                store_entity.update(cx, |_, cx| {
-                    handle.load_commit_diffs(oid, cx);
-                });
-            }
-            GitGraphEvent::LoadMore => {
-                let store_entity = this.repo_store.clone();
-                let handle = StoreHandle::from_store(store_entity.read(cx));
-                this.history_limit = this.history_limit.saturating_add(HISTORY_PAGE_SIZE);
-                let (skip, filter) = {
-                    let g = this.graph_view.read(cx);
-                    (g.page.rows.len(), g.file_filter().map(str::to_string))
-                };
-                let limit = HISTORY_PAGE_SIZE;
-                store_entity.update(cx, |_, cx| match filter {
-                    Some(path) => handle.load_file_history(path, skip, limit, true, cx),
-                    None => handle.load_history_page(skip, limit, true, cx),
-                });
-            }
-        })
-        .detach();
-
-        // 监听合并视图：解决完成 → 写回并 git add；二进制 → 二选一。
-        let merge = self.merge_view.clone();
-        cx.subscribe(&merge, |this, _, event: &MergeViewEvent, cx| {
-            let store_entity = this.repo_store.clone();
-            let handle = StoreHandle::from_store(store_entity.read(cx));
-            match event.clone() {
-                MergeViewEvent::Resolve { path, content } => {
-                    store_entity.update(cx, |s, cx| {
-                        s.pending_writes += 1;
-                        handle.resolve_merge_file(path, content, cx);
-                    });
-                }
-                MergeViewEvent::ResolveBinary { path, accept_ours } => {
-                    store_entity.update(cx, |s, cx| {
-                        s.pending_writes += 1;
-                        handle.resolve_binary_merge(path, accept_ours, cx);
-                    });
-                }
-            }
-        })
-        .detach();
-
-        // 监听 Stash 面板。
-        let stash = self.stash_panel.clone();
-        cx.subscribe_in(&stash, window, |this, _, event: &StashEvent, window, cx| {
-            let store_entity = this.repo_store.clone();
-            let handle = StoreHandle::from_store(store_entity.read(cx));
-            match event.clone() {
-                StashEvent::Refresh => {
-                    store_entity.update(cx, |_, cx| handle.refresh_stashes(cx));
-                }
-                StashEvent::Create {
-                    message,
-                    include_untracked,
-                } => {
-                    store_entity.update(cx, |s, cx| {
-                        s.pending_writes += 1;
-                        handle.create_stash(message, include_untracked, cx);
-                    });
-                }
-                StashEvent::Preview(index) => {
-                    store_entity.update(cx, |_, cx| handle.load_stash_diff(index, cx));
-                    let diff_id = PanelId::from(this.diff_view.entity_id());
-                    this.dock_area.update(cx, |area, cx| {
-                        area.select_panel(diff_id, window, cx);
-                    });
-                }
-                StashEvent::Apply { index, pop } => {
-                    store_entity.update(cx, |s, cx| {
-                        s.pending_writes += 1;
-                        handle.apply_stash(index, pop, cx);
-                    });
-                }
-                StashEvent::Drop(index) => {
-                    store_entity.update(cx, |s, cx| {
-                        s.pending_writes += 1;
-                        handle.drop_stash(index, cx);
-                    });
-                }
             }
         })
         .detach();
@@ -768,7 +720,10 @@ impl Workbench {
 
     /// 打开拓扑图并确保历史已加载。
     pub fn open_git_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.graph_view.update(cx, |view, cx| {
+        // 先 ensure（建实体 + 挂 Dock）。构造期不碰 store，因此下面的
+        // `update` 不会与构造闭包形成嵌套重入。
+        let graph = self.ensure_graph_view(window, cx);
+        graph.update(cx, |view, cx| {
             view.set_file_filter(None);
             cx.notify();
         });
@@ -778,7 +733,7 @@ impl Workbench {
             handle.load_history_page(0, HISTORY_PAGE_SIZE, false, cx);
             handle.refresh_stashes(cx);
         });
-        let graph_id = PanelId::from(self.graph_view.entity_id());
+        let graph_id = PanelId::from(graph.entity_id());
         self.dock_area.update(cx, |area, cx| {
             area.select_panel(graph_id, window, cx);
         });
@@ -796,44 +751,43 @@ impl Workbench {
         });
     }
 
-    /// 装配三栏。拆出来是为了让 `attach_repo` 重建布局时复用。
-    #[allow(clippy::too_many_arguments)]
-    fn install_layout(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        left_panel: &Entity<FileTreePanel>,
-        changes_panel: &Entity<ChangesPanel>,
-        bottom_bar: &Entity<BottomBar>,
-        tab_host: &Entity<TabHost>,
-        diff_view: &Entity<EditableDiff>,
-        graph_view: &Entity<GitGraphView>,
-        merge_view: &Entity<MergeView>,
-        stash_panel: &Entity<StashPanel>,
-    ) {
+    /// 装配三栏。
+    ///
+    /// 只装**首屏必可见**的六个面板，全部从 `self` 上取——不做参数传递是
+    /// 刻意的：惰性化之后「装布局」与「已有哪些面板」必须严格一致，
+    /// 若参数列表还留着一份实体，就多了一处可以传错的地方。
+    ///
+    /// Stash / 拓扑图 / 合并解决器由各自的 `ensure_*` 在首次需要时
+    /// `add_panel` 追加进来。`DockArea::add_panel` 会把新面板并入目标区域
+    /// 已有的第一个 tab group，因此惰性追加的效果与一次性装配完全一致。
+    fn install_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let left_panel = self.left_panel.clone();
+        let changes_panel = self.changes_panel.clone();
+        let bottom_bar = self.bottom_bar.clone();
+        let tab_host = self.tab_host.clone();
+        let diff_view = self.diff_view.clone();
+
         self.dock_area.update(cx, |area, cx| {
-            // 左栏：变更列表 / 文件树 / Stash 同组，用 Tab 切换——
-            // 三者都是「按路径找东西」，共享同一栏比占三栏更省地方。
+            // 左栏：变更列表 / 文件树同组，用 Tab 切换——
+            // 两者都是「按路径找东西」，共享同一栏比占两栏更省地方。
+            // Stash 面板惰性构造后追加到这一组。
             area.set_dock(
                 DockPlacement::Left,
                 DockLayout::tabs()
-                    .panel(changes_panel.clone())
-                    .panel(left_panel.clone())
-                    .panel(stash_panel.clone())
+                    .panel(changes_panel)
+                    .panel(left_panel)
                     .active_index(0),
                 window,
                 cx,
             );
             area.set_dock_size(DockPlacement::Left, LEFT_DOCK_WIDTH, window, cx);
 
-            // 中栏：Diff / 编辑器 / 拓扑图 / 合并解决器共享中心 Dock，
-            // 按用户操作自动切到对应面板。
+            // 中栏：Diff / 编辑器共享中心 Dock。
+            // 拓扑图与合并解决器惰性构造后追加到这一组。
             area.set_center(
                 DockLayout::tabs()
-                    .panel(diff_view.clone())
-                    .panel(tab_host.clone())
-                    .panel(graph_view.clone())
-                    .panel(merge_view.clone())
+                    .panel(diff_view)
+                    .panel(tab_host)
                     .active_index(0),
                 window,
                 cx,
@@ -842,12 +796,199 @@ impl Workbench {
             // 底栏：只读 Git 命令日志。
             area.set_dock(
                 DockPlacement::Bottom,
-                DockLayout::tabs().panel(bottom_bar.clone()),
+                DockLayout::tabs().panel(bottom_bar),
                 window,
                 cx,
             );
             area.set_dock_size(DockPlacement::Bottom, BOTTOM_DOCK_HEIGHT, window, cx);
         });
+    }
+
+    // -----------------------------------------------------------------------
+    // 非首屏面板的惰性构造入口
+    // -----------------------------------------------------------------------
+    //
+    // 四个 `ensure_*` 共享同一套契约（RFC-003 §3.2「激活与焦点移交不变量」）：
+    //
+    // - **防实体重入**：`cx.new` 的闭包内只建视图与订阅，不碰 `repo_store`。
+    //   数据拉取（`history_page` / `stash_list` / `merge_file`）由调用方在
+    //   `ensure_*` 返回之后发起，因此构造期不存在对同一实体的嵌套 `update`。
+    // - **防重复订阅**：`cx.subscribe` 只在这里注册一次，`ensure_*` 的
+    //   `if let Some(existing)` 早返回保证它不会被二次执行。
+    // - **幂等**：重复调用返回同一个实体，绝不重建。
+
+    /// 取（必要时构造）拓扑图，并挂进中栏。
+    fn ensure_graph_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<GitGraphView> {
+        if let Some(existing) = &self.graph_view {
+            return existing.clone();
+        }
+        let view = cx.new(|cx| GitGraphView::with_window(window, cx));
+
+        // 订阅：选中提交 → 拉 commit_diffs；加载更多 → 追加一页。
+        cx.subscribe(&view, |this, _, event: &GitGraphEvent, cx| match event {
+            GitGraphEvent::SelectCommit(oid) => {
+                let oid = oid.clone();
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                store_entity.update(cx, |_, cx| {
+                    handle.load_commit_diffs(oid, cx);
+                });
+            }
+            GitGraphEvent::LoadMore => {
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                this.history_limit = this.history_limit.saturating_add(HISTORY_PAGE_SIZE);
+                let (skip, filter) = match &this.graph_view {
+                    Some(g) => {
+                        let g = g.read(cx);
+                        (g.page.rows.len(), g.file_filter().map(str::to_string))
+                    }
+                    None => (0, None),
+                };
+                let limit = HISTORY_PAGE_SIZE;
+                store_entity.update(cx, |_, cx| match filter {
+                    Some(path) => handle.load_file_history(path, skip, limit, true, cx),
+                    None => handle.load_history_page(skip, limit, true, cx),
+                });
+            }
+        })
+        .detach();
+
+        self.graph_view = Some(view.clone());
+        self.dock_area.update(cx, |area, cx| {
+            area.add_panel(view.clone(), DockPlacement::Center, None, window, cx);
+        });
+        view
+    }
+
+    /// 取（必要时构造）合并解决器，并挂进中栏。
+    fn ensure_merge_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<MergeView> {
+        if let Some(existing) = &self.merge_view {
+            return existing.clone();
+        }
+        let view = cx.new(MergeView::with_context);
+
+        cx.subscribe(&view, |this, _, event: &MergeViewEvent, cx| {
+            let store_entity = this.repo_store.clone();
+            let handle = StoreHandle::from_store(store_entity.read(cx));
+            match event.clone() {
+                MergeViewEvent::Resolve { path, content } => {
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.resolve_merge_file(path, content, cx);
+                    });
+                }
+                MergeViewEvent::ResolveBinary { path, accept_ours } => {
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.resolve_binary_merge(path, accept_ours, cx);
+                    });
+                }
+            }
+        })
+        .detach();
+
+        self.merge_view = Some(view.clone());
+        self.dock_area.update(cx, |area, cx| {
+            area.add_panel(view.clone(), DockPlacement::Center, None, window, cx);
+        });
+        view
+    }
+
+    /// 取（必要时构造）Stash 面板，并挂进左栏。
+    fn ensure_stash_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<StashPanel> {
+        if let Some(existing) = &self.stash_panel {
+            return existing.clone();
+        }
+        // 构造闭包只拿 `repo_store` 的克隆用于渲染读取，不发起任何拉取。
+        let repo_store = self.repo_store.clone();
+        let view = cx.new(|cx| StashPanel::with_window(repo_store, window, cx));
+
+        cx.subscribe_in(&view, window, |this, _, event: &StashEvent, window, cx| {
+            let store_entity = this.repo_store.clone();
+            let handle = StoreHandle::from_store(store_entity.read(cx));
+            match event.clone() {
+                StashEvent::Refresh => {
+                    store_entity.update(cx, |_, cx| handle.refresh_stashes(cx));
+                }
+                StashEvent::Create {
+                    message,
+                    include_untracked,
+                } => {
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.create_stash(message, include_untracked, cx);
+                    });
+                }
+                StashEvent::Preview(index) => {
+                    store_entity.update(cx, |_, cx| handle.load_stash_diff(index, cx));
+                    let diff_id = PanelId::from(this.diff_view.entity_id());
+                    this.dock_area.update(cx, |area, cx| {
+                        area.select_panel(diff_id, window, cx);
+                    });
+                }
+                StashEvent::Apply { index, pop } => {
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.apply_stash(index, pop, cx);
+                    });
+                }
+                StashEvent::Drop(index) => {
+                    store_entity.update(cx, |s, cx| {
+                        s.pending_writes += 1;
+                        handle.drop_stash(index, cx);
+                    });
+                }
+            }
+        })
+        .detach();
+
+        self.stash_panel = Some(view.clone());
+        self.dock_area.update(cx, |area, cx| {
+            area.add_panel(view.clone(), DockPlacement::Left, None, window, cx);
+        });
+        view
+    }
+
+    /// 取（必要时构造）Quick Open 弹窗。
+    ///
+    /// Quick Open 不是 Dock 面板而是顶层叠加层，因此不需要 `add_panel`。
+    fn ensure_quick_open(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<QuickOpenModal> {
+        if let Some(existing) = &self.quick_open {
+            return existing.clone();
+        }
+        let modal = cx.new(|cx| QuickOpenModal::with_window(window, cx));
+
+        cx.subscribe_in(&modal, window, |this, _, event: &QuickOpenEvent, window, cx| {
+            match event {
+                QuickOpenEvent::OpenFile(path) => {
+                    this.open_editor_path(path.clone(), window, cx);
+                }
+                QuickOpenEvent::Dismiss => {
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+
+        self.quick_open = Some(modal.clone());
+        modal
     }
 
     /// 绑定一个真实仓库并触发首轮刷新与文件监听。
@@ -1000,10 +1141,20 @@ impl Workbench {
             });
         }
 
-        let root = match self.repo_store.read(cx).root().map(|p| p.to_path_buf()) {
+        let root_for_eager = match self.repo_store.read(cx).root().map(|p| p.to_path_buf()) {
             Some(r) => r,
             None => return,
         };
+
+        // 惰性路径（默认）：只为 `active_index` 那一个 Tab 建 `EditorState`，
+        // 其余只落占位。`JETGIT_EAGER_RESTORE=1` 时仍走老的全量加载，
+        // 供 A/B 对照。
+        if !crate::startup_trace::eager_restore_from_env() {
+            self.tab_host.update(cx, |host, cx| {
+                host.restore_session_tabs(&snapshot, window, cx);
+            });
+            return;
+        }
 
         let active_idx = snapshot.active_index.unwrap_or(0);
         let session_store = self
@@ -1018,19 +1169,19 @@ impl Workbench {
             if crate::workbench::tabs::is_scratch_path(&tab.path) {
                 let content = session_store
                     .as_ref()
-                    .and_then(|store| store.load_draft(&root.to_string_lossy(), &tab.path))
+                    .and_then(|store| store.load_draft(&root_for_eager.to_string_lossy(), &tab.path))
                     .unwrap_or_default();
                 let path = tab.path.clone();
                 self.tab_host.update(cx, |host, cx| {
                     host.open_scratch_with_content(path, content, window, cx);
                     if i == active_idx {
-                        host.activate(host.tabs.tabs.len().saturating_sub(1), cx);
+                        host.activate(host.tabs.tabs.len().saturating_sub(1), Some(window), cx);
                     }
                 });
                 continue;
             }
             let path = tab.path.clone();
-            let root_clone = root.clone();
+            let root_clone = root_for_eager.clone();
             self.tab_host.update(cx, |host, cx| {
                 host.open_path_in_window(path, root_clone, i == active_idx, window, cx);
             });
@@ -1047,7 +1198,13 @@ impl Workbench {
             return Vec::new();
         }
         let data = self.tab_host.read(cx).collect_exit_data(cx);
-        let snapshot = snapshot_tabs(&data.tabs, data.active, commit_draft, |_| (1, 1, 0.0));
+        // `data.tabs` 已经是完整 `TabSnapshot`（惰性 Tab 原样带出它恢复时那份，
+        // 因此光标与滚动位置不丢），直接装进会话快照即可。
+        let snapshot = SessionSnapshot {
+            tabs: data.tabs,
+            active_index: data.active,
+            commit_draft,
+        };
         ExitFlush {
             store,
             repo_root: &root_key,
@@ -1055,6 +1212,25 @@ impl Workbench {
             drafts: data.drafts,
         }
         .run()
+    }
+
+    /// 启动埋点用：`(尚未构造的非首屏面板数, 已建实体的 Tab 数, 惰性 Tab 数)`。
+    ///
+    /// 三个数字合起来就是「惰性化到底省掉了多少构造」的证据：
+    /// 冷启动做完后期望 `lazy_panels = 4`、`lazy_tabs = N-1`。
+    pub fn startup_counts(&self, cx: &App) -> (usize, usize, usize) {
+        let lazy_panels = count_lazy_panels(
+            self.graph_view.is_some(),
+            self.merge_view.is_some(),
+            self.stash_panel.is_some(),
+            self.quick_open.is_some(),
+        );
+        let host = self.tab_host.read(cx);
+        (
+            lazy_panels,
+            host.materialized_tab_count(),
+            host.lazy_tab_count(),
+        )
     }
 
     /// 切换底栏开关（Cmd+J 等）。
@@ -1072,6 +1248,19 @@ impl Workbench {
         }
         cx.notify();
     }
+}
+
+/// 统计尚未构造的非首屏面板数（最多 4 个：拓扑图、合并解决器、Stash、QuickOpen）。
+fn count_lazy_panels(
+    has_graph: bool,
+    has_merge: bool,
+    has_stash: bool,
+    has_quick_open: bool,
+) -> usize {
+    [!has_graph, !has_merge, !has_stash, !has_quick_open]
+        .into_iter()
+        .filter(|unbuilt| *unbuilt)
+        .count()
 }
 
 fn this_tab_id(tab_host: &Entity<TabHost>) -> EntityId {
@@ -1181,8 +1370,17 @@ impl Focusable for Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `first_render_done`：主门禁指标。
+        //
+        // 打点位置在**函数入口**而不是返回前：GPUI 的 `render` 只是构造
+        // 元素树，真正的布局与上屏发生在它返回之后；而元素树构造完成时
+        // 「本次首帧要画什么」已经确定，剩下的工作是引擎的而非应用的。
+        // 用入口时间会低估、用下一次 tick 会高估，因此取「构造完成」这个
+        // 语义边界——本函数返回前的最后一刻与入口之间只差几十微秒。
+        crate::startup_trace::trace().mark_first_render_once();
         let colors = theme::colors(cx);
-        let qo_open = self.quick_open.read(cx).open;
+        // 弹窗未构造时不可能处于打开状态，因此 `None` 直接等价于「不画」。
+        let qo_open = self.quick_open.as_ref().is_some_and(|qo| qo.read(cx).open);
 
         let mut root = div()
             .track_focus(&self.focus)
@@ -1193,6 +1391,18 @@ impl Render for Workbench {
             .bg(colors.editor_bg)
             // ---- 全局 Action 分发 ----
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
+                // 弹窗关闭时不构造实体：那等于「按 Esc 付出一次构造代价」。
+                let is_open = this.quick_open.as_ref().is_some_and(|qo| qo.read(cx).open);
+                if is_open {
+                    if let Some(qo) = this.quick_open.clone() {
+                        qo.update(cx, |qo, cx| {
+                            qo.hide();
+                            cx.notify();
+                        });
+                    }
+                    cx.notify();
+                    return;
+                }
                 let candidates = {
                     let tree = this.left_panel.read(cx);
                     if tree.loaded {
@@ -1203,13 +1413,9 @@ impl Render for Workbench {
                         Vec::new()
                     }
                 };
-                this.quick_open.update(cx, |qo, cx| {
-                    if qo.open {
-                        qo.hide();
-                        cx.notify();
-                    } else {
-                        qo.show_and_focus(candidates, window, cx);
-                    }
+                let qo = this.ensure_quick_open(window, cx);
+                qo.update(cx, |qo, cx| {
+                    qo.show_and_focus(candidates, window, cx);
                 });
                 cx.notify();
             }))
@@ -1393,10 +1599,11 @@ impl Render for Workbench {
                     });
                 match conflicted {
                     Some(path) => {
+                        let merge = this.ensure_merge_view(window, cx);
                         let store_entity = this.repo_store.clone();
                         let handle = StoreHandle::from_store(store_entity.read(cx));
                         store_entity.update(cx, |_, cx| handle.load_merge_file(path, cx));
-                        let merge_id = PanelId::from(this.merge_view.entity_id());
+                        let merge_id = PanelId::from(merge.entity_id());
                         this.dock_area.update(cx, |area, cx| {
                             area.select_panel(merge_id, window, cx);
                         });
@@ -1423,7 +1630,8 @@ impl Render for Workbench {
                 });
                 match path {
                     Some(p) => {
-                        this.graph_view.update(cx, |view, cx| {
+                        let graph = this.ensure_graph_view(window, cx);
+                        graph.update(cx, |view, cx| {
                             view.set_file_filter(Some(p.clone()));
                             cx.notify();
                         });
@@ -1432,7 +1640,7 @@ impl Render for Workbench {
                         store_entity.update(cx, |_, cx| {
                             handle.load_file_history(p, 0, HISTORY_PAGE_SIZE, false, cx);
                         });
-                        let graph_id = PanelId::from(this.graph_view.entity_id());
+                        let graph_id = PanelId::from(graph.entity_id());
                         this.dock_area.update(cx, |area, cx| {
                             area.select_panel(graph_id, window, cx);
                         });
@@ -1446,13 +1654,23 @@ impl Render for Workbench {
                 }
             }))
             .on_action(cx.listener(|this, _: &CreateStash, window, cx| {
-                this.stash_panel.update(cx, |panel, cx| {
+                // 「新建 Stash」隐含着要看到结果，所以这里连面板一起打开并切过去。
+                let stash = this.ensure_stash_panel(window, cx);
+                stash.update(cx, |panel, cx| {
                     panel.open_create(window, cx);
                 });
+                let stash_id = PanelId::from(stash.entity_id());
+                this.dock_area.update(cx, |area, cx| {
+                    area.select_panel(stash_id, window, cx);
+                });
+                let store_entity = this.repo_store.clone();
+                let handle = StoreHandle::from_store(store_entity.read(cx));
+                store_entity.update(cx, |_, cx| handle.refresh_stashes(cx));
             }))
             .on_action(cx.listener(|this, _: &ToggleStashPanel, window, cx| {
                 // 切到 Stash 面板，并顺带刷新列表（可能被外部 git 命令改过）。
-                let stash_id = PanelId::from(this.stash_panel.entity_id());
+                let stash = this.ensure_stash_panel(window, cx);
+                let stash_id = PanelId::from(stash.entity_id());
                 this.dock_area.update(cx, |area, cx| {
                     area.select_panel(stash_id, window, cx);
                 });
@@ -1467,19 +1685,21 @@ impl Render for Workbench {
             .child(self.status_bar.clone());
 
         if qo_open {
-            root = root.child(
-                div()
-                    .id("quick-open-backdrop")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .flex()
-                    .items_start()
-                    .justify_center()
-                    .pt(px(64.))
-                    .child(self.quick_open.clone()),
-            );
+            if let Some(qo) = self.quick_open.clone() {
+                root = root.child(
+                    div()
+                        .id("quick-open-backdrop")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .flex()
+                        .items_start()
+                        .justify_center()
+                        .pt(px(64.))
+                        .child(qo),
+                );
+            }
         }
 
         root
@@ -1533,6 +1753,13 @@ fn build_stash_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lazy_panel_counter_tracks_unbuilt_non_first_screen_panels() {
+        assert_eq!(count_lazy_panels(false, false, false, false), 4);
+        assert_eq!(count_lazy_panels(true, false, false, false), 3);
+        assert_eq!(count_lazy_panels(true, true, true, true), 0);
+    }
 
     /// 布局常量必须为正且落在合理区间——写反会导致 dock 尺寸为 0 直接不可见。
     #[test]

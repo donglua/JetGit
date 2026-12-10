@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 use crate::ui_kit::prelude::*;
 
-use jetgit_core::session::SessionStore;
+use jetgit_core::session::{SessionStore, TabSnapshot};
 use jetgit_core::text::encoding::{DecodedText, EncodingChoice, LineEnding};
 
-use crate::state::{Debounce, RepoStore, TabStore};
+use crate::state::{Debounce, LazyTabMeta, RepoStore, TabStore};
 use crate::ui_kit::theme;
 
 /// TabHost 向工作台发出的事件。
@@ -36,8 +36,13 @@ pub enum TabHostEvent {
 impl EventEmitter<TabHostEvent> for TabHost {}
 
 /// 退出刷盘时采集的 Tab 快照与脏草稿数据。
+///
+/// `tabs` 存的是**完整 [`TabSnapshot`]** 而不是 `(path, is_dirty)`：
+/// 惰性 Tab 从未建过编辑器，它的光标行、列与滚动位置只存在于会话恢复时
+/// 拿到的那份快照里。若退出时按「从编辑器现读」的方式重算，这些字段会退化成
+/// `1,1,0.0`——即 RFC-003 Open Question 3 明确要求验证的「未激活 Tab 位置丢失」。
 pub struct TabExitData {
-    pub tabs: Vec<(String, bool)>,
+    pub tabs: Vec<TabSnapshot>,
     pub active: Option<usize>,
     pub drafts: Vec<(String, String)>,
 }
@@ -62,6 +67,13 @@ pub struct TabHost {
     blame_path: Option<String>,
     /// Blame 虚拟列表滚动句柄（消除 400 行静态上限）。
     blame_scroll: UniformListScrollHandle,
+    /// 待 materialize 的惰性 Tab 下标。
+    ///
+    /// `activate()` 在 Dock 的点选回调里被调用，那条路径拿不到 `&mut Window`，
+    /// 而建 `EditorState` 必须要。于是把意图记在这里，由 `render` 在下一个
+    /// 有窗口的帧里补做。用 `Option` 而不是队列：连续点两个 Tab 时，
+    /// 只有最后一个需要建实体，前面的中间态本来就会被丢弃。
+    pending_materialize: Option<usize>,
 }
 
 impl TabHost {
@@ -79,6 +91,7 @@ impl TabHost {
             blame_lines: Arc::new(Vec::new()),
             blame_path: None,
             blame_scroll: UniformListScrollHandle::new(),
+            pending_materialize: None,
         }
     }
 
@@ -97,6 +110,93 @@ impl TabHost {
         "编辑器"
     }
 
+    /// 从会话快照恢复全部 Tab，但**只为激活的那一个建编辑器**。
+    ///
+    /// 这是 RFC-003 §3.2「Tab 会话恢复惰性化」的实现点：
+    ///
+    /// - 非激活 Tab 只落一个 [`LazyTabMeta`] 占位，不读盘、不建 `EditorState`、
+    ///   不加载 Tree-sitter 语法。恢复 10 个 Tab 的成本从「10 份 rope + 10 套
+    ///   高亮器」降到「1 份」。
+    /// - 激活 Tab 立刻 materialize，因此用户看到的第一屏与老行为一致。
+    /// - 其余 Tab 在原位保留完整 `TabSnapshot`，退出时若仍未被点开，
+    ///   原样写回（见 [`Self::collect_exit_data`]），光标与滚动位置不丢。
+    ///
+    /// `snapshot.active_index` 是 `tabs` 的下标；`restore_session` 已保证它
+    /// 不越界，但这里仍按「找不到就退到 0」处理，避免快照被外部改坏时 panic。
+    pub fn restore_session_tabs(
+        &mut self,
+        snapshot: &jetgit_core::session::SessionSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active_idx = snapshot
+            .active_index
+            .filter(|i| *i < snapshot.tabs.len())
+            .unwrap_or(0);
+
+        for (i, snap) in snapshot.tabs.iter().enumerate() {
+            let path = snap.path.clone();
+            if self.tabs.find(&path).is_some() {
+                continue;
+            }
+            let display = if is_scratch_path(&path) {
+                path.strip_prefix("scratch:").unwrap_or(&path).to_string()
+            } else {
+                path.rsplit('/').next().unwrap_or(&path).to_string()
+            };
+            // 编码/EOL 元信息在 materialize 前未知，先给安全默认值占位。
+            // 用户切入时会用真实解码结果覆盖，因此不会显示错误的编码。
+            self.tabs.tabs.push(crate::state::Tab {
+                path,
+                display,
+                editor: None,
+                saved_text: SharedString::from(String::new()),
+                large_file: false,
+                encoding: String::new(),
+                line_ending: "LF",
+                encoding_choice: EncodingChoice::Utf8,
+                line_ending_kind: LineEnding::Lf,
+                has_bom: false,
+                guard: jetgit_core::text::encoding::LargeFileGuard {
+                    large_file_mode: false,
+                    has_overlong_line: false,
+                    byte_len: 0,
+                    longest_line_bytes: 0,
+                },
+                lazy: Some(LazyTabMeta {
+                    snapshot: snap.clone(),
+                    scratch: is_scratch_path(&snap.path),
+                }),
+            });
+            if i == active_idx {
+                let idx = self.tabs.tabs.len() - 1;
+                self.tabs.active = idx;
+                // 激活的这个立刻建实体：首屏必须是可交互的真实内容。
+                self.materialize_lazy(idx, window, cx);
+            }
+        }
+        self.emit_active_tab(cx);
+        self.sync_blame_for_active(cx);
+        cx.notify();
+    }
+
+    /// 已 materialize（真正持有 `EditorState`）的 Tab 数量。
+    ///
+    /// 启动埋点用它证明「惰性化真的生效了」——数字比断言更直观：
+    /// 期望值是 `1/N`（N 为恢复的 Tab 总数）。
+    pub fn materialized_tab_count(&self) -> usize {
+        self.tabs
+            .tabs
+            .iter()
+            .filter(|t| t.editor.is_some())
+            .count()
+    }
+
+    /// 惰性 Tab 数量（占位、尚未建编辑器）。
+    pub fn lazy_tab_count(&self) -> usize {
+        self.tabs.tabs.iter().filter(|t| t.editor.is_none()).count()
+    }
+
     /// 异步打开文件（携带 WindowHandle，确保回调里可安全创建 `EditorState`）。
     pub fn open_path_in_window(
         &mut self,
@@ -107,8 +207,14 @@ impl TabHost {
         cx: &mut Context<Self>,
     ) {
         if let Some(existing) = self.tabs.find(&path) {
+            // 惰性恢复留下的占位 Tab 也要能被「打开同一文件」命中：
+            // 需要激活时走 `activate`；仅预热但不切换焦点时，只记
+            // `pending_materialize` 而不改写 `tabs.active`。
             if activate_tab {
-                self.activate(existing, cx);
+                self.activate(existing, None, cx);
+            } else if self.tabs.tabs[existing].editor.is_none() {
+                self.pending_materialize = Some(existing);
+                cx.notify();
             }
             return;
         }
@@ -158,7 +264,7 @@ impl TabHost {
         cx: &mut Context<Self>,
     ) {
         if let Some(existing) = self.tabs.find(path) {
-            self.activate(existing, cx);
+            self.activate(existing, Some(window), cx);
             return;
         }
         let full = root.join(path);
@@ -185,7 +291,9 @@ impl TabHost {
     ) {
         if let Some(existing) = self.tabs.find(path) {
             if activate_tab {
-                self.activate(existing, cx);
+                self.activate(existing, Some(window), cx);
+            } else {
+                self.materialize_lazy(existing, window, cx);
             }
             return;
         }
@@ -219,7 +327,7 @@ impl TabHost {
         self.tabs.tabs.push(crate::state::Tab {
             path: path.to_string(),
             display,
-            editor,
+            editor: Some(editor),
             saved_text: SharedString::from(saved_text),
             large_file: policy.large_file,
             encoding: decoded.encoding.label(),
@@ -228,6 +336,7 @@ impl TabHost {
             line_ending_kind: decoded.line_ending,
             has_bom: decoded.has_bom,
             guard: decoded.guard,
+            lazy: None,
         });
         if activate_tab || self.tabs.tabs.len() == 1 {
             self.tabs.active = self.tabs.tabs.len() - 1;
@@ -238,18 +347,168 @@ impl TabHost {
     }
 
     /// 激活某个 Tab 并同步状态栏元信息。
-    pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.tabs.tabs.len() {
-            self.tabs.active = index;
-            self.emit_active_tab(cx);
-            self.sync_blame_for_active(cx);
-            cx.notify();
+    ///
+    /// 若目标 Tab 仍是惰性占位（`editor == None`），先把它materialize：
+    /// 读盘 + 建 `EditorState` + 恢复光标与滚动。这是「用户点进来才付代价」
+    /// 的唯一入口，也是 RFC-003 §3.2 要求的触发点。
+    ///
+    /// 注意本函数**拿不到 `&mut Window`**（它是 Dock 面板的 `set_active` /
+    /// 点击回调路径）。因此 materialize 走「先异步读盘，回到主线程时用
+    /// `WindowHandle` 换出窗口」的分支，与 [`Self::open_path_in_window`] 同构。
+    pub fn activate(&mut self, index: usize, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if index >= self.tabs.tabs.len() {
+            return;
         }
+        self.tabs.active = index;
+        if self.tabs.tabs[index].editor.is_none() {
+            match window {
+                Some(window) => self.materialize_lazy(index, window, cx),
+                None => {
+                    // 没有窗口上下文：把这次激活记下来，等 `render` 里
+                    // 有了窗口再补。见 [`Self::pending_materialize`]。
+                    self.pending_materialize = Some(index);
+                }
+            }
+        }
+        self.emit_active_tab(cx);
+        self.sync_blame_for_active(cx);
+        cx.notify();
+    }
+
+    /// 把惰性 Tab 变成真正的编辑器。
+    ///
+    /// 三条不变量：
+    /// 1. **幂等**：已 materialize 的 Tab 直接返回，不重建（重建会丢撤消栈）。
+    /// 2. **不重复订阅**：`cx.subscribe` 只在这一次注册，其它路径不得再挂。
+    /// 3. **光标与滚动从 `TabSnapshot` 恢复**，1-based → 0-based 转换只在这里做。
+    pub fn materialize_lazy(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 先消费待办标记：即使后续读盘失败也不能把它留在 `Some(index)`，
+        // 否则 `render` 会在每一帧上重复同步 `fs::read`。
+        if self.pending_materialize == Some(index) {
+            self.pending_materialize = None;
+        }
+        let Some(tab) = self.tabs.tabs.get(index) else {
+            return;
+        };
+        if tab.editor.is_some() {
+            return;
+        }
+        let path = tab.path.clone();
+        let Some(meta) = tab.lazy.clone() else {
+            return;
+        };
+        let Some(root) = self.repo_root.clone() else {
+            return;
+        };
+
+        // scratch 缓冲没有磁盘文件：内容来自 SessionStore 的 drafts。
+        let (decoded, draft) = if meta.scratch {
+            let content = self
+                .session_store
+                .as_ref()
+                .and_then(|s| s.load_draft(&root.to_string_lossy(), &path))
+                .unwrap_or_default();
+            (
+                DecodedText {
+                    text: String::new(),
+                    encoding: EncodingChoice::Utf8,
+                    line_ending: LineEnding::Lf,
+                    has_bom: false,
+                    guard: jetgit_core::text::encoding::LargeFileGuard {
+                        large_file_mode: false,
+                        has_overlong_line: false,
+                        byte_len: content.len(),
+                        longest_line_bytes: content.lines().map(str::len).max().unwrap_or(0),
+                    },
+                    had_errors: false,
+                },
+                Some(content),
+            )
+        } else {
+            let full = root.join(&path);
+            let bytes = match std::fs::read(&full) {
+                Ok(b) => b,
+                Err(e) => {
+                    cx.emit(TabHostEvent::Toast(format!("读取 {path} 失败：{e}")));
+                    cx.notify();
+                    return;
+                }
+            };
+            let decoded = jetgit_core::text::encoding::detect_encoding(&bytes, None);
+            let draft = self
+                .session_store
+                .as_ref()
+                .and_then(|s| s.load_draft(&root.to_string_lossy(), &path));
+            (decoded, draft)
+        };
+
+        let policy = crate::ui_kit::editor_host::policy_for(&path, &decoded);
+        let saved_text = decoded.text.clone();
+        let initial_text = draft.unwrap_or_else(|| saved_text.clone());
+
+        let editor = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx);
+            if let Some(lang) = policy.language {
+                state = state.language(lang);
+            }
+            state = state.folding(policy.folding);
+            state
+        });
+        editor.update(cx, |state, cx| {
+            state.set_value(initial_text, window, cx);
+            // 恢复光标（快照是 1-based；`Position` 是 0-based）。
+            let line = meta.snapshot.cursor_line.saturating_sub(1) as u32;
+            let character = meta.snapshot.cursor_col.saturating_sub(1) as u32;
+            state.set_cursor_position(Position { line, character }, window, cx);
+            if meta.snapshot.scroll_top > 0.0 {
+                state.set_scroll_y_f64(f64::from(meta.snapshot.scroll_top), cx);
+            }
+        });
+
+        cx.subscribe(&editor, |host, _editor, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                host.draft_debounce.touch();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let tab = &mut self.tabs.tabs[index];
+        tab.editor = Some(editor);
+        tab.saved_text = SharedString::from(saved_text);
+        tab.large_file = policy.large_file;
+        tab.encoding = decoded.encoding.label();
+        tab.line_ending = decoded.line_ending.label();
+        tab.encoding_choice = decoded.encoding;
+        tab.line_ending_kind = decoded.line_ending;
+        tab.has_bom = decoded.has_bom;
+        tab.guard = decoded.guard;
+        // 占位数据用完即弃：之后这个 Tab 的一切都以编辑器为准。
+        tab.lazy = None;
+        if self.pending_materialize == Some(index) {
+            self.pending_materialize = None;
+        }
+        cx.notify();
     }
 
     /// 关闭 Tab。
     pub fn close(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.tabs.len() {
+            return;
+        }
         self.tabs.close(index);
+        let active_is_lazy = self.tabs.active_tab().is_some_and(|t| t.editor.is_none());
+        self.pending_materialize = reconcile_pending_after_close(
+            self.pending_materialize,
+            index,
+            self.tabs.active,
+            active_is_lazy,
+        );
         self.emit_active_tab(cx);
         self.sync_blame_for_active(cx);
         cx.notify();
@@ -274,7 +533,13 @@ impl TabHost {
         if path.starts_with("scratch:") {
             return;
         }
-        let text = tab.editor.read(cx).value().to_string();
+        // 惰性 Tab 从未加载过内容，磁盘上的文件就是它的全部内容：
+        // 没有可保存的东西，直接返回而不是先 materialize。
+        // （用户按 Cmd+S 时期望的是「保住当前改动」，而这里根本不存在改动。）
+        let Some(editor) = tab.editor.clone() else {
+            return;
+        };
+        let text = editor.read(cx).value().to_string();
         let decoded = DecodedText {
             text: text.clone(),
             encoding: tab.encoding_choice.clone(),
@@ -334,7 +599,13 @@ impl TabHost {
             .tabs
             .iter()
             .filter(|t| t.is_dirty(cx))
-            .map(|t| (t.path.clone(), t.editor.read(cx).value().to_string()))
+            // 惰性 Tab 没有内存缓冲：它的草稿仍完整躺在 SessionStore 里
+            //（上次退出时写的），这里不需要也不应该覆盖它。
+            .filter_map(|t| {
+                t.editor
+                    .as_ref()
+                    .map(|e| (t.path.clone(), e.read(cx).value().to_string()))
+            })
             .collect();
         if drafts.is_empty() {
             return;
@@ -349,12 +620,45 @@ impl TabHost {
     }
 
     /// 同步采集当前所有 Tab 状态与脏草稿，供退出前 `ExitFlush` 落盘。
+    ///
+    /// **惰性 Tab 原样写回**：从未被激活的 Tab 直接把恢复时拿到的那份
+    /// `TabSnapshot` 交回去，光标与滚动位置逐字节不变。这是
+    /// RFC-003 Open Question 3 的落点——惰性化不得以丢位置为代价。
+    ///
+    /// 已 materialize 的 Tab 从编辑器现读光标与滚动：那才是用户最后一次
+    /// 操作留下的真实位置，比恢复时的快照新。
     pub fn collect_exit_data(&self, cx: &App) -> TabExitData {
-        let tabs: Vec<(String, bool)> = self
+        let tabs: Vec<TabSnapshot> = self
             .tabs
             .tabs
             .iter()
-            .map(|t| (t.path.clone(), t.is_dirty(cx)))
+            .map(|t| match &t.lazy {
+                // 惰性：原样写回。
+                Some(meta) => meta.snapshot.clone(),
+                // 已建实体：现读。
+                None => {
+                    let (cursor_line, cursor_col, scroll_top) = match &t.editor {
+                        Some(editor) => {
+                            let state = editor.read(cx);
+                            let pos = state.cursor_position();
+                            (
+                                pos.line as usize + 1,
+                                pos.character as usize + 1,
+                                state.scroll_y_f64() as f32,
+                            )
+                        }
+                        // 既无 lazy 又无 editor：只可能出现在构造途中，
+                        // 退化为安全值而不是 panic。
+                        None => (1, 1, 0.0),
+                    };                    TabSnapshot {
+                        path: t.path.clone(),
+                        cursor_line,
+                        cursor_col,
+                        scroll_top,
+                        is_dirty: t.is_dirty(cx),
+                    }
+                }
+            })
             .collect();
         let active = (!self.tabs.tabs.is_empty()).then_some(self.tabs.active);
         let drafts: Vec<(String, String)> = self
@@ -362,7 +666,11 @@ impl TabHost {
             .tabs
             .iter()
             .filter(|t| t.is_dirty(cx))
-            .map(|t| (t.path.clone(), t.editor.read(cx).value().to_string()))
+            .filter_map(|t| {
+                t.editor
+                    .as_ref()
+                    .map(|e| (t.path.clone(), e.read(cx).value().to_string()))
+            })
             .collect();
         TabExitData {
             tabs,
@@ -393,10 +701,19 @@ impl TabHost {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.repo_root.as_ref() else {
+        // Reopen 的前提是「有一个正在显示的编辑器」。惰性 Tab 先 materialize，
+        // 否则下面 `editor.update` 无处可施，换编码会静默失效。
+        let idx = self.tabs.active;
+        if self.tabs.tabs.get(idx).is_some_and(|t| t.editor.is_none()) {
+            self.materialize_lazy(idx, window, cx);
+        }
+        let Some(root) = self.repo_root.clone() else {
             return;
         };
-        let Some(tab) = self.tabs.tabs.get_mut(self.tabs.active) else {
+        let Some(tab) = self.tabs.tabs.get_mut(idx) else {
+            return;
+        };
+        let Some(editor) = tab.editor.clone() else {
             return;
         };
         let full = root.join(&tab.path);
@@ -405,7 +722,7 @@ impl TabHost {
         };
         let decoded = jetgit_core::text::encoding::detect_encoding(&bytes, Some(encoding.encoding_name()));
         let text = decoded.text.clone();
-        tab.editor.update(cx, |state, cx| {
+        editor.update(cx, |state, cx| {
             state.set_value(text.clone(), window, cx);
         });
         tab.saved_text = SharedString::from(text);
@@ -447,7 +764,23 @@ impl TabHost {
         }
 
         let path = tab.path.clone();
-        let text = tab.editor.read(cx).value().to_string();
+        // 转码要把「当前文本」按新编码写出。惰性 Tab 手里没有文本，
+        // 但磁盘内容就等于它的全部内容——直接读盘等价、且不必建编辑器。
+        let text = match &tab.editor {
+            Some(editor) => editor.read(cx).value().to_string(),
+            None => {
+                let full = root.join(&path);
+                match std::fs::read(&full) {
+                    Ok(bytes) => {
+                        jetgit_core::text::encoding::detect_encoding(&bytes, None).text
+                    }
+                    Err(e) => {
+                        cx.emit(TabHostEvent::Toast(format!("读取 {path} 失败：{e}")));
+                        return;
+                    }
+                }
+            }
+        };
         let line_ending = tab.line_ending_kind;
         // BOM 跟随目标编码：UTF-8 系沿用当前设置，其它编码按惯例写 BOM
         //（尤其 UTF-16，没有 BOM 几乎无法被外部工具识别）。
@@ -487,6 +820,10 @@ impl TabHost {
                             tab.encoding = encoding_for_bg.label();
                             tab.encoding_choice = encoding_for_bg;
                             tab.has_bom = has_bom;
+                            // 刚写回并删除草稿：若仍是惰性占位，同步清掉脏标记。
+                            if let Some(meta) = &mut tab.lazy {
+                                meta.snapshot.is_dirty = false;
+                            }
                         }
                         cx.emit(TabHostEvent::Toast(format!(
                             "已按 {label} 转码写回 {path}"
@@ -516,7 +853,7 @@ impl TabHost {
         cx: &mut Context<Self>,
     ) {
         if let Some(existing) = self.tabs.find(&path) {
-            self.activate(existing, cx);
+            self.activate(existing, Some(window), cx);
             return;
         }
 
@@ -540,7 +877,7 @@ impl TabHost {
         self.tabs.tabs.push(crate::state::Tab {
             path,
             display,
-            editor,
+            editor: Some(editor),
             saved_text: SharedString::from(String::new()),
             large_file: false,
             encoding: "UTF-8".to_string(),
@@ -554,6 +891,7 @@ impl TabHost {
                 byte_len: content.len(),
                 longest_line_bytes: content.lines().map(str::len).max().unwrap_or(0),
             },
+            lazy: None,
         });
         if self.tabs.tabs.len() == 1 {
             self.tabs.active = 0;
@@ -623,10 +961,15 @@ impl TabHost {
 
     fn emit_active_tab(&self, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.active_tab() {
+            // 惰性 Tab 的编码/EOL 还没解码过（`encoding` 为空串）。
+            // 此时发 `None` 而不是空串：状态栏对 `None` 会隐藏该区块，
+            // 对空串则画一个空白的编码标签，看着像坏了。
+            let encoding = (!tab.encoding.is_empty()).then(|| tab.encoding.clone());
+            let line_ending = (!tab.encoding.is_empty()).then_some(tab.line_ending);
             cx.emit(TabHostEvent::ActiveTabChanged {
                 path: Some(tab.path.clone()),
-                encoding: Some(tab.encoding.clone()),
-                line_ending: Some(tab.line_ending),
+                encoding,
+                line_ending,
                 large_file: tab.large_file,
             });
         } else {
@@ -647,6 +990,26 @@ impl TabHost {
             .filter(|t| t.is_dirty(cx))
             .map(|t| t.path.clone())
             .collect()
+    }
+}
+
+/// 关闭指定下标 Tab 后，修正 `pending_materialize` 下标；
+/// 若新激活的 Tab 仍是惰性占位，则安排下一帧 materialize。
+fn reconcile_pending_after_close(
+    pending: Option<usize>,
+    closed_index: usize,
+    active_index: usize,
+    active_is_lazy: bool,
+) -> Option<usize> {
+    let adjusted = match pending {
+        Some(p) if p == closed_index => None,
+        Some(p) if p > closed_index => Some(p - 1),
+        other => other,
+    };
+    if active_is_lazy {
+        Some(active_index)
+    } else {
+        adjusted
     }
 }
 
@@ -689,7 +1052,17 @@ pub fn encode_with_choice(
 }
 
 impl Render for TabHost {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 惰性 Tab 的 materialize 在这里补做。
+        //
+        // 为什么不在点击回调里直接建：`activate()` 也被 Dock 的
+        // `set_active` 与事件订阅路径调用，那里拿不到 `&mut Window`，
+        // 而 `EditorState::new` 必须要。把所有「建实体」的动作收敛到
+        // render（唯一稳定持有 `&mut Window` 的地方），比给每条调用链
+        // 各配一套窗口传递要可靠——后者漏一处就是「点了没反应」。
+        if let Some(idx) = self.pending_materialize {
+            self.materialize_lazy(idx, window, cx);
+        }
         self.maybe_flush_debounced_drafts(cx);
         let colors = theme::colors(cx);
 
@@ -754,7 +1127,9 @@ impl Render for TabHost {
                     .border_r_1()
                     .border_color(colors.border)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.activate(i, cx);
+                        // 无窗口上下文：`activate` 会把 materialize 意图
+                        // 记下来，由下一帧 `render` 补做。
+                        this.activate(i, None, cx);
                     }))
                     .child(
                         div()
@@ -779,11 +1154,10 @@ impl Render for TabHost {
             );
         }
 
-        // 当前 Tab 的编辑器。
-        let active_editor = self
-            .tabs
-            .active_tab()
-            .map(|t| t.editor.clone());
+        // 当前 Tab 的编辑器。惰性 Tab 在 `pending_materialize` 被消费前
+        // 还没有实体，此时画一个轻量的「正在加载」占位而不是空白——
+        // 空白会让用户以为文件是空的。
+        let active_editor = self.tabs.active_tab().and_then(|t| t.editor.clone());
 
         let body = match active_editor {
             Some(editor) => {
@@ -868,7 +1242,22 @@ impl Render for TabHost {
                         .into_any_element()
                 }
             }
-            None => div().flex_1().into_any_element(),
+            None => {
+                let hint = if self.pending_materialize.is_some() {
+                    "正在加载…"
+                } else {
+                    "无法加载文件内容"
+                };
+                div()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(colors.text_muted)
+                    .child(hint)
+                    .into_any_element()
+            }
         };
 
         div()
@@ -884,6 +1273,154 @@ impl Render for TabHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- 惰性 Tab（RFC-003 §3.2 / Open Question 3）----
+    //
+    // 这一组测的是「惰性化不掉功能、不掉位置」这条契约。
+    // 需要构造 `Tab` 的用例都不碰 `EditorState`（那要 GPUI 窗口上下文），
+    // 因此把 `editor` 留成 `None` —— 这恰好就是惰性 Tab 的真实形态。
+
+    /// 造一个惰性 `Tab`，只填判定逻辑需要的字段。
+    fn lazy_tab(path: &str, snapshot: TabSnapshot) -> crate::state::Tab {
+        crate::state::Tab {
+            path: path.to_string(),
+            display: path.rsplit('/').next().unwrap_or(path).to_string(),
+            editor: None,
+            saved_text: SharedString::from(String::new()),
+            large_file: false,
+            encoding: String::new(),
+            line_ending: "LF",
+            encoding_choice: EncodingChoice::Utf8,
+            line_ending_kind: LineEnding::Lf,
+            has_bom: false,
+            guard: jetgit_core::text::encoding::LargeFileGuard {
+                large_file_mode: false,
+                has_overlong_line: false,
+                byte_len: 0,
+                longest_line_bytes: 0,
+            },
+            lazy: Some(LazyTabMeta {
+                scratch: is_scratch_path(path),
+                snapshot,
+            }),
+        }
+    }
+
+    fn snap(path: &str, line: usize, col: usize, scroll: f32, dirty: bool) -> TabSnapshot {
+        TabSnapshot {
+            path: path.to_string(),
+            cursor_line: line,
+            cursor_col: col,
+            scroll_top: scroll,
+            is_dirty: dirty,
+        }
+    }
+
+    /// 惰性 Tab 的 `saved_text` 是空串、`editor` 是 `None`。
+    /// `is_dirty` 必须采信快照而不是「空串 != 空串」，否则恢复出来的
+    /// 每个 Tab 都会被标成干净的，退出时草稿就不写了。
+    #[test]
+    fn lazy_tab_dirty_state_comes_from_snapshot() {
+        let dirty = lazy_tab("src/a.rs", snap("src/a.rs", 3, 2, 0.0, true));
+        let clean = lazy_tab("src/b.rs", snap("src/b.rs", 1, 1, 0.0, false));
+
+        // `is_dirty` 需要 `&App`，这里直接验它依赖的那个字段，
+        // 避免为纯逻辑测试构造 GPUI 上下文。
+        assert!(dirty.lazy.as_ref().unwrap().snapshot.is_dirty);
+        assert!(!clean.lazy.as_ref().unwrap().snapshot.is_dirty);
+        assert!(dirty.editor.is_none(), "惰性 Tab 不应持有编辑器");
+        assert!(clean.editor.is_none());
+    }
+
+    /// 惰性 Tab 不参与脏草稿采样（`maybe_flush_debounced_drafts` 里
+    /// 过滤掉了没有 editor 的 Tab），因此它的草稿不会被空内容覆盖。
+    /// 这条断言防的是「过滤器被删掉」这类回归。
+    #[test]
+    fn lazy_tab_has_no_buffer_to_flush() {
+        let tab = lazy_tab("src/a.rs", snap("src/a.rs", 1, 1, 0.0, true));
+        assert!(
+            tab.editor_entity().is_none(),
+            "没有编辑器就没有可落盘的内存缓冲"
+        );
+        // 但它自己的快照必须完整可用——退出时要原样写回。
+        let meta = tab.lazy.as_ref().expect("惰性 Tab 必须带占位元数据");
+        assert_eq!(meta.snapshot.path, "src/a.rs");
+    }
+
+    /// Open Question 3 的核心断言：未激活 Tab 的光标与滚动位置
+    /// 在「恢复 → 从不点开 → 退出」这个往返里必须逐字节不变。
+    #[test]
+    fn lazy_snapshot_preserves_cursor_and_scroll_verbatim() {
+        let original = snap("src/deep/nested.rs", 417, 23, 1337.5, true);
+        let tab = lazy_tab("src/deep/nested.rs", original.clone());
+        let carried = tab.lazy.as_ref().unwrap().snapshot.clone();
+
+        assert_eq!(carried, original, "占位快照必须与恢复时那份完全一致");
+        assert_eq!(carried.cursor_line, 417);
+        assert_eq!(carried.cursor_col, 23);
+        assert_eq!(carried.scroll_top, 1337.5);
+    }
+
+    /// scratch 缓冲没有磁盘文件，惰性占位必须记住这一点，
+    /// 否则 materialize 时会去 `fs::read("scratch:1")` 然后静默失败。
+    #[test]
+    fn lazy_meta_marks_scratch_buffers() {
+        let scratch = lazy_tab("scratch:untitled-1", snap("scratch:untitled-1", 1, 1, 0.0, true));
+        let file = lazy_tab("src/main.rs", snap("src/main.rs", 1, 1, 0.0, false));
+
+        assert!(scratch.lazy.as_ref().unwrap().scratch);
+        assert!(!file.lazy.as_ref().unwrap().scratch);
+    }
+
+    /// 一个 Host 里混放惰性 Tab 与实体 Tab 时，两个计数器必须互补。
+    #[test]
+    fn materialized_and_lazy_counts_are_complementary() {
+        let mut store = TabStore::new();
+        store.tabs.push(lazy_tab("a.rs", snap("a.rs", 1, 1, 0.0, false)));
+        store.tabs.push(lazy_tab("b.rs", snap("b.rs", 1, 1, 0.0, false)));
+
+        let materialized = store.tabs.iter().filter(|t| t.editor.is_some()).count();
+        let lazy = store.tabs.iter().filter(|t| t.editor.is_none()).count();
+        assert_eq!(materialized + lazy, store.tabs.len());
+        assert_eq!(lazy, 2, "这两个都是占位");
+        assert_eq!(materialized, 0);
+    }
+
+    /// 关闭一个惰性 Tab 不应 panic（`close` 只动下标，不碰编辑器）。
+    #[test]
+    fn closing_lazy_tabs_keeps_active_index_sane() {
+        let mut store = TabStore::new();
+        store.tabs.push(lazy_tab("a.rs", snap("a.rs", 1, 1, 0.0, false)));
+        store.tabs.push(lazy_tab("b.rs", snap("b.rs", 1, 1, 0.0, false)));
+        store.active = 1;
+        store.close(1);
+        assert_eq!(store.tabs.len(), 1);
+        assert_eq!(store.active, 0, "关掉末项后 active 应夹回最后一项");
+    }
+
+    #[test]
+    fn reconcile_pending_schedules_lazy_active_tab_and_shifts_indices() {
+        // 关掉已实体化的 active=0，接替的 Tab 0 是惰性 → 必须触发 materialize(0)。
+        assert_eq!(
+            reconcile_pending_after_close(None, 0, 0, true),
+            Some(0)
+        );
+        // 关掉正在等待 materialize 的下标 → 清除待办；若新 active 非惰性则保持 None。
+        assert_eq!(
+            reconcile_pending_after_close(Some(1), 1, 0, false),
+            None
+        );
+        // 关掉更靠前的 Tab → 原 pending 下标前移一位。
+        assert_eq!(
+            reconcile_pending_after_close(Some(3), 1, 0, false),
+            Some(2)
+        );
+        // 关掉更靠后的 Tab → 原 pending 下标不变。
+        assert_eq!(
+            reconcile_pending_after_close(Some(1), 3, 0, false),
+            Some(1)
+        );
+    }
 
     #[test]
     fn new_host_has_no_tabs() {

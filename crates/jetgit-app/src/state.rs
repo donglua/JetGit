@@ -387,6 +387,10 @@ impl StoreHandle {
                         store.status = Some(Arc::new(status));
                         store.status_error = None;
                         store.status_generation = store.status_generation.wrapping_add(1);
+                        // `initial_status_ready`：业务数据首屏就绪时刻。
+                        // 只在首轮成功回填时打一次（闩锁在 trace 内部），
+                        // 否则每次写后刷新都会重复打点。
+                        crate::startup_trace::trace().mark_initial_status_once();
                     }
                     Err(err) => {
                         // 保留上一次成功状态，只记录错误。
@@ -1694,12 +1698,24 @@ impl Default for UndoRing {
 }
 
 /// 一个打开的文件 Tab。
+///
+/// `editor` 是 `Option`：会话恢复时**只有 `active_index` 指向的那一个 Tab**
+/// 会立刻建 `EditorState` 并加载 Tree-sitter 语法，其余 Tab 只留
+/// [`LazyTabMeta`] 占位（RFC-003 §3.2「Tab 会话恢复惰性化」）。
+///
+/// 为什么惰性化值得把 `editor` 变成 `Option`：一个 `EditorState` 会持有一份
+/// `ropey::Rope`、一套高亮器与折叠状态。恢复 10 个 Tab 就是 10 份，其中 9 份
+/// 在用户点进去之前完全不可见——它们直接顶在首帧路径上。
 pub struct Tab {
     /// 仓库相对路径；未保存的临时缓冲区用 `scratch:<n>` 形式。
     pub path: String,
     /// 显示名（文件名，不含目录）。
     pub display: String,
-    pub editor: Entity<EditorState>,
+    /// 编辑器实体；惰性 Tab 在首次激活前为 `None`。
+    ///
+    /// 所有读取它的地方都必须先过 [`Tab::editor_entity`]，不要直接 `unwrap`：
+    /// 未激活的 Tab 在退出时仍要被原样写回快照。
+    pub editor: Option<Entity<EditorState>>,
     /// 打开时的原始内容，用于判断 `is_dirty`。
     pub saved_text: SharedString,
     /// 是否大文件降级模式（关高亮与折叠）。
@@ -1711,12 +1727,39 @@ pub struct Tab {
     pub line_ending_kind: LineEnding,
     pub has_bom: bool,
     pub guard: LargeFileGuard,
+    /// 惰性占位元数据；`Some` 表示编辑器尚未建好。
+    pub lazy: Option<LazyTabMeta>,
+}
+
+/// 惰性 Tab 的占位数据。
+///
+/// 保存**原始会话快照**而不是「重新推导」的等价物，是为了让退出时能原样写回：
+/// 用户上次在这个 Tab 里的光标行、列与滚动位置，在它从未被点开过的前提下
+/// 必须逐字节保持不变。这正是 RFC-003 Open Question 3 要求的验证点。
+#[derive(Debug, Clone, PartialEq)]
+pub struct LazyTabMeta {
+    /// 会话恢复时的原始快照。退出时若仍未激活，整份写回。
+    pub snapshot: jetgit_core::session::TabSnapshot,
+    /// 是否 `scratch:` 草稿缓冲（激活时从 SessionStore 取内容而不是读盘）。
+    pub scratch: bool,
 }
 
 impl Tab {
+    /// 取编辑器实体。惰性 Tab 返回 `None`。
+    pub fn editor_entity(&self) -> Option<&Entity<EditorState>> {
+        self.editor.as_ref()
+    }
+
     /// 当前是否有未保存修改。
+    ///
+    /// 惰性 Tab 没有编辑器可读，只能采信会话快照里的 `is_dirty`：
+    /// 那份标记是上次退出时算出来的，且对应草稿仍完整躺在 SessionStore 里，
+    /// 所以它不仅是个近似值，而是唯一的真相来源。
     pub fn is_dirty(&self, cx: &App) -> bool {
-        self.editor.read(cx).value() != self.saved_text
+        match &self.editor {
+            Some(editor) => editor.read(cx).value() != self.saved_text,
+            None => self.lazy.as_ref().is_some_and(|m| m.snapshot.is_dirty),
+        }
     }
 
     /// 显示名加脏标记，供 Tab 条渲染。
