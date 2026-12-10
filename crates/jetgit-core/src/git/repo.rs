@@ -64,7 +64,7 @@ pub enum TimeoutClass {
 /// - `GCM_INTERACTIVE=never`：Git Credential Manager 的交互开关。
 /// - `SSH_ASKPASS_REQUIRE=never`：新版 OpenSSH 用显式开关才认 askpass，
 ///   这里明确关闭，避免某些发行版默认启用。
-fn inject_noninteractive_env(cmd: &mut Command) {
+pub(crate) fn inject_noninteractive_env(cmd: &mut Command) {
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "echo")
         .env("GCM_INTERACTIVE", "never")

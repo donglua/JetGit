@@ -209,18 +209,19 @@ impl GitRepo {
         if !dir.exists() {
             std::fs::create_dir_all(dir)?;
         }
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["init", "-b", "main"])
-            .output()?;
+        let git_program =
+            crate::git::repo::resolve_git_program(None).unwrap_or_else(|| "git".to_string());
+        let mut cmd = std::process::Command::new(&git_program);
+        cmd.arg("-C").arg(dir).args(["init", "-b", "main"]);
+        crate::git::repo::inject_noninteractive_env(&mut cmd);
+        let out = cmd.output()?;
         if !out.status.success() {
             return Err(GitError::CommandFailed {
                 code: out.status.code(),
                 stderr: String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
             });
         }
-        Self::open(dir)
+        Self::open_with_git(dir, git_program)
     }
 
     /// 往 `.gitignore` 追加一条规则（已存在则不重复追加）。
@@ -241,30 +242,28 @@ impl GitRepo {
                 stderr: "gitignore 规则不能为空".to_string(),
             });
         }
+        let path = self.root().join(".gitignore");
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+
+        // 去重：逐行比较，忽略行尾空白。
+        if existing
+            .lines()
+            .any(|line| line.trim_end() == trimmed)
         {
-            let path = self.root().join(".gitignore");
-            let existing = std::fs::read_to_string(&path).unwrap_or_default();
-
-            // 去重：逐行比较，忽略行尾空白。
-            if existing
-                .lines()
-                .any(|line| line.trim_end() == trimmed)
-            {
-                return Ok(false);
-            }
-
-            // 探测 EOL：文件里出现过 `\r\n` 就沿用 CRLF。
-            let eol = if existing.contains("\r\n") { "\r\n" } else { "\n" };
-
-            let mut next = existing;
-            if !next.is_empty() && !next.ends_with('\n') {
-                next.push_str(eol);
-            }
-            next.push_str(trimmed);
-            next.push_str(eol);
-
-            std::fs::write(&path, next)?;
-            Ok(true)
+            return Ok(false);
         }
+
+        // 探测 EOL：文件里出现过 `\r\n` 就沿用 CRLF。
+        let eol = if existing.contains("\r\n") { "\r\n" } else { "\n" };
+
+        let mut next = existing;
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push_str(eol);
+        }
+        next.push_str(trimmed);
+        next.push_str(eol);
+
+        std::fs::write(&path, next)?;
+        Ok(true)
     }
 }
