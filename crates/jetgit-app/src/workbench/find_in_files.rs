@@ -311,6 +311,10 @@ impl BasePanel for FindInFilesPanel {
 }
 
 impl Panel for FindInFilesPanel {
+    fn tab_name(&self, _cx: &App) -> Option<SharedString> {
+        Some(SharedString::from("在文件中查找"))
+    }
+
     fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         "在文件中查找"
     }

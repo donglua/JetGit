@@ -46,9 +46,14 @@ pub mod prelude {
 
     // 组件库。只放业务代码实际用到的。
     pub use gpui_kit::component::button::{Button, ButtonVariants as _};
+    // `PanelHandle` 必须显式放行：dock 的 `DockLayout::panel()` 与
+    // `DockArea::add_panel()` 收裸 `Entity<P>` 后会 `Arc::new(panel)`，
+    // 渲染侧拿不到本 crate 的标题而回落到 `panel_name()`，Tab 上就会显示
+    // `jetgit-changes` 这类内部注册名。带标题的注册路径只有
+    // `panel_view()` / `add_panel_view()`，它们的入参是 `PanelHandle`。
     pub use gpui_kit::component::dock::{
         BasePanel, DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, Panel, PanelEvent,
-        PanelId, PanelStyle,
+        PanelHandle, PanelId, PanelStyle,
     };
     pub use gpui_kit::component::input::{
         Editor, EditorState, Input, InputEvent, InputState, Position, Textarea, TextareaState,

@@ -242,21 +242,39 @@ impl Workbench {
 
     /// eager 路径下把已构造的非首屏面板挂进 Dock。
     ///
-    /// 惰性路径什么都不做：`ensure_*` 首次构造时会自己 `add_panel`。
+    /// 惰性路径什么都不做：`ensure_*` 首次构造时会自己 `add_panel_view`。
     fn attach_lazy_panels_if_eager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(stash) = self.stash_panel.clone() {
             self.dock_area.update(cx, |area, cx| {
-                area.add_panel(stash, DockPlacement::Left, None, window, cx);
+                area.add_panel_view(
+                    Arc::new(PanelHandle::new(stash)),
+                    DockPlacement::Left,
+                    None,
+                    window,
+                    cx,
+                );
             });
         }
         if let Some(graph) = self.graph_view.clone() {
             self.dock_area.update(cx, |area, cx| {
-                area.add_panel(graph, DockPlacement::Center, None, window, cx);
+                area.add_panel_view(
+                    Arc::new(PanelHandle::new(graph)),
+                    DockPlacement::Center,
+                    None,
+                    window,
+                    cx,
+                );
             });
         }
         if let Some(merge) = self.merge_view.clone() {
             self.dock_area.update(cx, |area, cx| {
-                area.add_panel(merge, DockPlacement::Center, None, window, cx);
+                area.add_panel_view(
+                    Arc::new(PanelHandle::new(merge)),
+                    DockPlacement::Center,
+                    None,
+                    window,
+                    cx,
+                );
             });
         }
         // QuickOpen 不是 Dock 面板，它是顶层叠加层，不需要 add_panel。
@@ -1178,14 +1196,22 @@ impl Workbench {
         let diff_view = self.diff_view.clone();
 
         self.dock_area.update(cx, |area, cx| {
+            // 面板一律经 `PanelHandle` 包装后再交给 dock。
+            //
+            // `DockLayout::panel()` / `DockArea::add_panel()` 收裸 `Entity<P>`
+            // 后直接 `Arc::new(panel)`，dock 侧就拿不到本 crate 的
+            // `PanelHandle`，渲染只能回落到 `panel_name()` —— 结果是 Tab 上
+            // 显示 `jetgit-changes` 这类内部注册名。`panel_view()` /
+            // `add_panel_view()` 才是保留标题的注册路径。
+            //
             // 左栏：变更列表 / 文件树同组，用 Tab 切换——
             // 两者都是「按路径找东西」，共享同一栏比占两栏更省地方。
             // Stash 面板惰性构造后追加到这一组。
             area.set_dock(
                 DockPlacement::Left,
                 DockLayout::tabs()
-                    .panel(changes_panel)
-                    .panel(left_panel)
+                    .panel_view(Arc::new(PanelHandle::new(changes_panel)), cx)
+                    .panel_view(Arc::new(PanelHandle::new(left_panel)), cx)
                     .active_index(0),
                 window,
                 cx,
@@ -1196,8 +1222,8 @@ impl Workbench {
             // 拓扑图与合并解决器惰性构造后追加到这一组。
             area.set_center(
                 DockLayout::tabs()
-                    .panel(diff_view)
-                    .panel(tab_host)
+                    .panel_view(Arc::new(PanelHandle::new(diff_view)), cx)
+                    .panel_view(Arc::new(PanelHandle::new(tab_host)), cx)
                     .active_index(0),
                 window,
                 cx,
@@ -1206,7 +1232,7 @@ impl Workbench {
             // 底栏：只读 Git 命令日志。
             area.set_dock(
                 DockPlacement::Bottom,
-                DockLayout::tabs().panel(bottom_bar),
+                DockLayout::tabs().panel_view(Arc::new(PanelHandle::new(bottom_bar)), cx),
                 window,
                 cx,
             );
@@ -1318,7 +1344,13 @@ impl Workbench {
 
         self.graph_view = Some(view.clone());
         self.dock_area.update(cx, |area, cx| {
-            area.add_panel(view.clone(), DockPlacement::Center, None, window, cx);
+            area.add_panel_view(
+                Arc::new(PanelHandle::new(view.clone())),
+                DockPlacement::Center,
+                None,
+                window,
+                cx,
+            );
         });
         view
     }
@@ -1356,7 +1388,13 @@ impl Workbench {
 
         self.merge_view = Some(view.clone());
         self.dock_area.update(cx, |area, cx| {
-            area.add_panel(view.clone(), DockPlacement::Center, None, window, cx);
+            area.add_panel_view(
+                Arc::new(PanelHandle::new(view.clone())),
+                DockPlacement::Center,
+                None,
+                window,
+                cx,
+            );
         });
         view
     }
@@ -1415,7 +1453,13 @@ impl Workbench {
 
         self.stash_panel = Some(view.clone());
         self.dock_area.update(cx, |area, cx| {
-            area.add_panel(view.clone(), DockPlacement::Left, None, window, cx);
+            area.add_panel_view(
+                Arc::new(PanelHandle::new(view.clone())),
+                DockPlacement::Left,
+                None,
+                window,
+                cx,
+            );
         });
         view
     }
@@ -1452,7 +1496,13 @@ impl Workbench {
         .detach();
 
         self.dock_area.update(cx, |area, cx| {
-            area.add_panel(panel.clone(), DockPlacement::Center, None, window, cx);
+            area.add_panel_view(
+                Arc::new(PanelHandle::new(panel.clone())),
+                DockPlacement::Center,
+                None,
+                window,
+                cx,
+            );
         });
         self.find_in_files = Some(panel.clone());
         panel
@@ -2136,6 +2186,14 @@ macro_rules! dockable_panel_impls {
         }
 
         impl Panel for $ty {
+            /// 折叠成窄条时只剩这条标签，必须是给人看的文案。
+            ///
+            /// 不返回 `None` 会让渲染回落到 `panel_name()`，也就是
+            /// `jetgit-changes` 这样的内部注册名直接显示在 Tab 上。
+            fn tab_name(&self, _cx: &App) -> Option<SharedString> {
+                Some(SharedString::from($title))
+            }
+
             fn title(
                 &mut self,
                 _window: &mut Window,
@@ -2172,6 +2230,10 @@ macro_rules! optional_focus_panel_impls {
         }
 
         impl Panel for $ty {
+            fn tab_name(&self, _cx: &App) -> Option<SharedString> {
+                Some(SharedString::from($title))
+            }
+
             fn title(
                 &mut self,
                 _window: &mut Window,
@@ -2202,6 +2264,10 @@ impl BasePanel for EditableDiff {
 }
 
 impl Panel for EditableDiff {
+    fn tab_name(&self, _cx: &App) -> Option<SharedString> {
+        Some(SharedString::from("Diff"))
+    }
+
     fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         "Diff"
     }
