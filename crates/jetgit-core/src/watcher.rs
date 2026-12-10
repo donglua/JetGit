@@ -249,6 +249,17 @@ fn is_git_state_path(rel: &str) -> bool {
         ".git/REBASE_HEAD",
         ".git/ORIG_HEAD",
         ".git/FETCH_HEAD",
+        // rebase 的两个后端目录：`rebase-merge`（交互式 / 重写提交信息）与
+        // `rebase-apply`（`git am` 与传统 rebase）。它们**是目录**，git 在
+        // 进入与退出 rebase 时整体增删，因此事件路径可能落在目录本身或其
+        // 内部文件上（如 `rebase-merge/git-rebase-todo`）；前缀匹配已覆盖两者。
+        //
+        // 没有这两条时，用户在终端 `git rebase` 后界面不会刷新，状态栏会一直
+        // 停在旧分支上，直到下一次无关的文件改动把 watcher 撞醒。
+        ".git/rebase-merge",
+        ".git/rebase-apply",
+        // 引用命名空间整体放行：分支切换、tag 增删、远端更新都落在这些目录下。
+        // 放行目录（而非逐个 ref 文件）是因为 ref 名由用户决定，无法穷举。
         ".git/refs",
         ".git/packed-refs",
     ];
@@ -338,6 +349,47 @@ mod tests {
         }
         assert!(!is_git_state_path("src/main.rs"));
         assert!(!is_git_state_path(".git/objects/ab/cdef"));
+    }
+
+    /// rebase 的两个后端目录（本身与内部文件）都必须被放行。
+    ///
+    /// 这两条是 P1 补的缺口：缺了它们，用户在终端 `git rebase` 后界面
+    /// 不会刷新，会一直停在旧状态。
+    #[test]
+    fn rebase_backend_directories_are_flagged() {
+        for p in [
+            // 目录本身（git 进入 / 退出 rebase 时增删）
+            ".git/rebase-merge",
+            ".git/rebase-apply",
+            // 目录内部文件（rebase 进行中 git 会反复改写这些）
+            ".git/rebase-merge/git-rebase-todo",
+            ".git/rebase-merge/done",
+            ".git/rebase-apply/applying",
+            ".git/rebase-apply/patch",
+        ] {
+            assert!(is_git_state_path(p), "{p} 应被识别为 rebase 状态文件");
+        }
+
+        // 反例：只是名字以 rebase 开头，但不是那两个目录。
+        for p in [".git/rebase-merge-notes", ".git/rebase", "rebase-merge"] {
+            assert!(!is_git_state_path(p), "{p} 不应被识别为 rebase 状态文件");
+        }
+    }
+
+    /// `refs/` 下的任意深度都是状态文件，但 `refs` 之外的相似名不是。
+    #[test]
+    fn refs_namespace_is_flagged_but_similar_names_are_not() {
+        for p in [
+            ".git/refs",
+            ".git/refs/heads/main",
+            ".git/refs/remotes/origin/feature/x",
+            ".git/refs/tags/v1.0.0",
+        ] {
+            assert!(is_git_state_path(p), "{p} 应被识别为 refs 状态文件");
+        }
+        for p in [".git/refs-backup", ".git/refstash"] {
+            assert!(!is_git_state_path(p), "{p} 不应被识别为 refs 状态文件");
+        }
     }
 
     #[test]
